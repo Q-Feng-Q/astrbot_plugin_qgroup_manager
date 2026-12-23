@@ -28,7 +28,7 @@ from .semantics import Semantic
 NAME = "astrbot_plugin_qgroup_manager"
 
 
-@register(NAME, "Q-Feng-Q", "Q群管理工具", "v0.4.0")
+@register(NAME, "Q-Feng-Q", "Q群管理工具", "v0.5.0")
 class QGroupManager(Star):
     def __init__(self, context: Context, config=None):
         super().__init__(context)
@@ -50,7 +50,9 @@ class QGroupManager(Star):
 
     async def initialize(self):
         self.context.register_web_api(f"/{NAME}/state", self.state, ["GET"], "群管面板")
-        self.context.register_web_api(f"/{NAME}/action", self.action, ["POST"], "群管操作")
+        self.context.register_web_api(
+            f"/{NAME}/action", self.action, ["POST"], "群管操作"
+        )
 
         self.worker = asyncio.create_task(self.activities.run())
 
@@ -71,7 +73,10 @@ class QGroupManager(Star):
             return json_response({"status": "ok", "data": result})
         except Exception:
             return json_response(
-                {"status": "error", "message": "请求失败，请检查配置、权限或刷新后重试"},
+                {
+                    "status": "error",
+                    "message": "请求失败，请检查配置、权限或刷新后重试",
+                },
                 status_code=400,
             )
 
@@ -82,14 +87,23 @@ class QGroupManager(Star):
         raw = getattr(event.message_obj, "raw_message", None)
         if not isinstance(raw, Mapping):
             raw = getattr(raw, "raw_message", None)
-        if not isinstance(raw, Mapping) or raw.get("post_type") not in ("request", "notice"):
+        if not isinstance(raw, Mapping) or raw.get("post_type") not in (
+            "request",
+            "notice",
+        ):
             return
         if raw.get("request_type") == "friend" and raw.get("user_id"):
-            self.private.friend(int(event.get_self_id()), int(raw["user_id"]), raw.get("flag"))
+            self.private.friend(
+                int(event.get_self_id()), int(raw["user_id"]), raw.get("flag")
+            )
             return
         if not raw.get("group_id") or not raw.get("user_id"):
             return
-        bot, gid, uid = int(event.get_self_id()), int(raw["group_id"]), int(raw["user_id"])
+        bot, gid, uid = (
+            int(event.get_self_id()),
+            int(raw["group_id"]),
+            int(raw["user_id"]),
+        )
         if bot == uid or (raw.get("self_id") and int(raw["self_id"]) != bot):
             return
         scope = f"{bot}:{gid}"
@@ -112,11 +126,21 @@ class QGroupManager(Star):
                 if not state.enabled or state.simulate:
                     return
                 await self.store.changed_membership(
-                    OneBot(call, gid), self.manager, self.config, bot, uid, field, raw.get("time")
+                    OneBot(call, gid),
+                    self.manager,
+                    self.config,
+                    bot,
+                    uid,
+                    field,
+                    raw.get("time"),
                 )
-                reply = safe(self.store.config(scope)[field].replace("{qq}", str(uid)), 300)
+                reply = safe(
+                    self.store.config(scope)[field].replace("{qq}", str(uid)), 300
+                )
             if reply:
-                await OneBot(call, gid).request("send_group_msg", message=reply, auto_escape=True)
+                await OneBot(call, gid).request(
+                    "send_group_msg", message=reply, auto_escape=True
+                )
         except Exception as exc:
             logger.warning(f"群管事件处理失败 {type(exc).__name__}")
 
@@ -213,7 +237,13 @@ class QGroupManager(Star):
             return self.store.report(scope, actor, "日", query == "我的统计")
         if query in ("群信息", "状态"):
             return await self.manager.handle(
-                event.bot.api.call_action, self.config, bot, gid, actor, event.is_admin(), [query]
+                event.bot.api.call_action,
+                self.config,
+                bot,
+                gid,
+                actor,
+                event.is_admin(),
+                [query],
             )
         return "查询不可用"
 
@@ -308,10 +338,39 @@ class QGroupManager(Star):
             if reply:
                 yield event.plain_result(reply)
             return
-        if args[0] in ("发言榜", "我的统计"):
+        if args[0] in ("发言榜", "我的统计", "群聊统计", "群统计"):
             if not resolve(self.config, bot, gid, "stats").enabled or actor_rule(
                 self.config, bot, gid, actor
             ):
+                return
+            if args[0] in ("群聊统计", "群统计"):
+                from astrbot.api.message_components import Image
+
+                from .dashboard import picture, snapshot, summary
+
+                try:
+                    rank = await OneBot(event.bot.api.call_action, gid).rank(actor)
+                except Exception:
+                    rank = 0
+                if rank < 2:
+                    yield event.plain_result("仅本群群主或管理员可查看群聊统计")
+                    return
+                if not self.store.config(scope)["stats"]:
+                    yield event.plain_result("本群未开启统计")
+                    return
+                periods = {"7天": 7, "近7天": 7, "30天": 30, "近30天": 30}
+                days = periods.get("".join(args[1:]) or "7天")
+                if not days:
+                    yield event.plain_result("请使用 群聊统计 或 群聊统计 30天")
+                    return
+                data = await asyncio.to_thread(snapshot, self.store, scope, days)
+                try:
+                    result = event.chain_result(
+                        [Image.fromBytes(await asyncio.to_thread(picture, data))]
+                    )
+                except Exception:
+                    result = event.plain_result(summary(data))
+                yield result
                 return
             if self.store.config(scope)["stats"]:
                 reply = self.store.report(
@@ -337,7 +396,9 @@ class QGroupManager(Star):
                         result = (
                             event.image_result(path)
                             if kind == "png"
-                            else event.chain_result([File(name="发言统计.pdf", file=path)])
+                            else event.chain_result(
+                                [File(name="发言统计.pdf", file=path)]
+                            )
                         )
                     except Exception:
                         result = event.plain_result(reply)

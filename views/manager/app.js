@@ -4,6 +4,7 @@ function node(tag,text='',cls=''){
  const e=document.createElement(tag);e.className=cls;e.textContent=text;return e
 }
 const paths={
+ dashboard:'M3 3v18h18 M7 16v-5 M12 16V5 M17 16V8',
  home:'M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z',
  settings:'M3 6h5m4 0h9M3 18h11m4 0h3M3 12h10m4 0h4M8 4h4v4H8zM13 10h4v4h-4zM14 16h4v4h-4z',
  review:'M8 5H5v16h14V5h-3M9 3h6v4H9zM8 14l3 3 5-6',
@@ -28,7 +29,7 @@ let api,state,scope='*',draft={},page='home',section=0,dirty=false,timer,busy=fa
 function note(text){clearTimeout(timer);$('status').hidden=false;$('status').textContent=text;timer=setTimeout(()=>$('status').hidden=true,3600)}
 const run=fn=>async()=>{try{await fn()}catch(e){note(e.message||'操作失败')}}
 function button(text,fn,cls=''){const b=node('button',text,cls);b.type='button';b.onclick=run(fn);return b}
-const pages={home:'工作台',settings:'群设置',test:'规则试跑',audit:'操作审计'}
+const pages={home:'工作台',dashboard:'群聊统计',settings:'群设置',test:'规则试跑',audit:'操作审计'}
 const sections=[
  ['消息防护','builtin words exempt flood window night'],
  ['处罚与投票','punish recall escalate repeat seconds votes'],
@@ -49,6 +50,7 @@ function group(k){
  e.append(node('div',Array.from(groupName(k))[0],'avatar '+['','purple','green','amber'][keys().indexOf(k)%4]),pair(groupName(k),gid));return e
 }
 function change(k,where=page){
+ if(where==='dashboard'&&k==='*')k=keys()[0]||'*'
  if(busy)return
  if(k!==scope){
   if(dirty&&!confirm('放弃当前范围的未保存修改？')){$('scope').value=scope;return}
@@ -221,6 +223,7 @@ function render(){
  $('crumb').textContent=pages[page]
  $('title').textContent=page==='home'?'群管概览':pages[page]
  $('sub').textContent=({
+  dashboard:'群主或管理员可在本群发送「@机器人 群聊统计」或「@机器人 群聊统计 30天」查看同款图片。',
   home:'查看群组状态、审核通知与近期操作',
   settings:scope==='*'?'编辑默认模板。保存后，跟随模板的群组将同步更新。':'仅保存本群修改的字段，未修改项跟随默认模板。',
 
@@ -229,14 +232,40 @@ function render(){
  })[page]
  $('scope').replaceChildren(new Option(['settings','test'].includes(page)?'默认模板':'全部群组','*'))
  for(const k of keys())$('scope').add(new Option(groupName(k)+' · '+k.split(':')[1],k))
+ if(page==='dashboard'&&keys().length)$('scope').remove(0)
  $('scope').value=scope
  for(const id of Object.keys(pages))$(id).hidden=id!==page
  nav()
+ if(page==='dashboard')drawDashboard()
  if(page==='home')home()
  if(page==='settings')fields()
 
  if(page==='audit')audit()
  $('result').textContent=''
+}
+let days=7, chartRequest=0
+$('week').onclick=()=>{days=7;drawDashboard()}
+$('month').onclick=()=>{days=30;drawDashboard()}
+async function drawDashboard(){
+ const id=++chartRequest, chart=$('chart'), link=$('download')
+ link.hidden=true;link.removeAttribute('href')
+ $('week').classList.toggle('primary',days===7)
+ $('month').classList.toggle('primary',days===30)
+ if(scope==='*'){chart.textContent='暂无可查看的群组';return}
+ if(!state.groups[scope].effective.stats){
+  chart.replaceChildren(node('p','本群未开启发言统计。开启后开始记录，无法补录历史消息。'),button('前往发言统计设置',()=>{section=sections.findIndex(s=>s[0]==='发言统计');change(scope,'settings')}))
+  return
+ }
+ chart.textContent='正在生成统计图…'
+ try{
+  const data=await api.apiPost('action',{action:'dashboard',scope,days})
+  if(id!==chartRequest||page!=='dashboard')return
+  if(!data.png){chart.textContent=data.text;return}
+  const img=new Image()
+  img.src='data:image/png;base64,'+data.png;img.alt=data.text
+  chart.replaceChildren(img)
+  link.href=img.src;link.download='群聊统计-'+scope.split(':')[1]+'-'+days+'天.png';link.hidden=false
+ }catch{if(id===chartRequest)chart.textContent='生成失败，请刷新后重试'}
 }
 async function refresh(preserve=false){
  if(!preserve&&dirty&&!confirm('刷新将放弃未保存的修改，继续？'))return
@@ -244,7 +273,7 @@ async function refresh(preserve=false){
  if(preserve&&dirty){
   if(next.groups[scope]?.rev!==state.groups[scope].rev){note('配置已变化，请先处理未保存的修改');return}
  }else{
-  if(!next.groups[scope])scope='*'
+  if(!next.groups[scope])scope=page==='dashboard'?Object.keys(next.groups).find(k=>k!=='*')||'*':'*'
   draft={...next.groups[scope].values};dirty=false
  }
  state=next;render()
@@ -302,4 +331,5 @@ run(async()=>{
  if(!api)throw Error('请在 AstrBot 插件页打开')
  if(api.ready)await api.ready()
  await refresh()
+ if(location.hash==='#dashboard')change(scope,'dashboard')
 })()

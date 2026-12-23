@@ -9,6 +9,8 @@ from .operations import WORDS
 ACTIONS = {
     **WORDS,
     **ACTIVITY_WORDS,
+    "群聊统计": "stats",
+    "群统计": "stats",
     "发言榜": "stats",
     "我的统计": "stats",
     "通过入群": "join",

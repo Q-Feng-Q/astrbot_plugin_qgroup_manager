@@ -86,7 +86,7 @@ footer{position:sticky;bottom:10px;padding:12px 18px;box-shadow:0 5px 24px #1e3a
 #categories button{font-weight:500}
 #status{top:74px}
 @media(max-width:850px){
- nav{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:4px}
+ nav{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:4px}
  nav button{width:100%;flex-direction:column;align-items:center;justify-content:center;gap:3px;font-size:12px;padding:7px 0}
  .brand{font-size:15px}.brand img{flex:none}
  #categories{flex-wrap:nowrap;overflow:auto;padding-bottom:4px}
@@ -109,3 +109,10 @@ footer{position:sticky;bottom:10px;padding:12px 18px;box-shadow:0 5px 24px #1e3a
 .route-guide{padding:18px 22px;background:#f5f8ff;border-top:1px solid var(--line)}
 .route-guide p{margin-top:7px;line-height:1.8}.route-guide button{margin:12px 10px 0 0}
 .field textarea[name=review_users]{min-height:112px}
+
+#dashboard{max-width:900px;margin:auto}
+#dashboard .actions{padding:0 0 14px}
+#download{margin-left:auto;color:#2355db;text-decoration:none}
+#chart{white-space:pre-line;line-height:2}
+#chart img{display:block;width:100%;border-radius:18px}
+@media(max-width:520px){#tabs button{font-size:12px;padding:8px 0;white-space:nowrap}}

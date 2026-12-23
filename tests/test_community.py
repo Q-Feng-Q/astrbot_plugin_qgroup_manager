@@ -43,6 +43,28 @@ class Suite(unittest.IsolatedAsyncioTestCase):
             self.call, self.config, 10001, 12345, uid, False, text.split(), mid
         )
 
+    async def test_dashboard_period(self):
+        from astrbot_plugin_qgroup_manager.dashboard import snapshot
+
+        now = datetime(2026, 2, 2, 0, 1, tzinfo=TZ)
+        with self.store.db() as db:
+            db.executemany(
+                "INSERT INTO daily VALUES (?,?,?,?)",
+                [
+                    (self.scope, "2026-02-02", 10002, 4),
+                    (self.scope, "2026-01-27", 10002, 6),
+                    (self.scope, "2026-01-26", 10003, 20),
+                    ("10001:55555", "2026-02-02", 10004, 77),
+                ],
+            )
+        week = snapshot(self.store, self.scope, 7, now)
+        self.assertEqual(week["top"], [(10002, 10)])
+        self.assertEqual(len(week["daily"]), 7)
+        month = snapshot(self.store, self.scope, 30, now)
+        self.assertEqual((month["total"], month["active"]), (30, 2))
+        with self.assertRaises(ValueError):
+            await self.panel.action(dict(action="dashboard", scope=self.scope))
+
     async def test_kick(self):
         self.config["risk_permissions"] = [self.scope + ":kick"]
         reply = await self.message("踢人 10003 广告")
@@ -52,7 +74,12 @@ class Suite(unittest.IsolatedAsyncioTestCase):
         await asyncio.gather(*(self.message("批准 " + key, 10004, n) for n in (3, 4)))
         self.assertEqual(
             self.calls,
-            [("set_group_kick", dict(group_id=12345, user_id=10003, reject_add_request=False))],
+            [
+                (
+                    "set_group_kick",
+                    dict(group_id=12345, user_id=10003, reject_add_request=False),
+                )
+            ],
         )
 
     async def test_revoked(self):
@@ -108,13 +135,17 @@ class Suite(unittest.IsolatedAsyncioTestCase):
             self.store.observe(self.scope, 10003, i, "", cfg, dt)
         self.store.observe(self.scope, 10003, 1, "", cfg, now)
         for period in ("日", "月", "年"):
-            self.assertIn("1次", self.store.report(self.scope, 10003, period, True, now))
+            self.assertIn(
+                "1次", self.store.report(self.scope, 10003, period, True, now)
+            )
         self.assertIn("2次", self.store.report(self.scope, 10003, "总", True, now))
 
     async def test_flood(self):
         self.store.save(self.scope, 0, dict(flood=2, punish=True))
         for n in range(8):
-            await self.store.process(self.call, self.config, 10001, 12345, 10003, n + 1, "")
+            await self.store.process(
+                self.call, self.config, 10001, 12345, 10003, n + 1, ""
+            )
         self.assertEqual(len(self.calls), 1)
         self.assertEqual(self.calls[0][0], "set_group_ban")
 
@@ -127,16 +158,22 @@ class Suite(unittest.IsolatedAsyncioTestCase):
 
     async def test_join(self):
         self.store.save(
-            self.scope, 0, dict(join_mode="rules", join_allow=["hello"], join_deny=["hell"])
+            self.scope,
+            0,
+            dict(join_mode="rules", join_allow=["hello"], join_deny=["hell"]),
         )
         for _ in range(2):
-            await self.review.receive(self.call, 10001, 12345, 10005, "example", "hello")
+            await self.review.receive(
+                self.call, 10001, 12345, 10005, "example", "hello"
+            )
         self.assertEqual(len(self.calls), 1)
         self.assertFalse(self.calls[0][1]["approve"])
 
     async def test_manual(self):
         self.store.save(self.scope, 0, dict(join_mode="manual"))
-        await self.review.receive(self.call, 10001, 12345, 10005, "private-example", "hello")
+        await self.review.receive(
+            self.call, 10001, 12345, 10005, "private-example", "hello"
+        )
         data = self.panel.state()
         self.assertNotIn("private-example", str(data))
         key = next(iter(self.review.pending))
@@ -166,7 +203,10 @@ class Suite(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.calls)
 
     async def test_grants(self):
-        self.config["delegates"] = [self.scope + ":10003:member", self.scope + ":10003:mute"]
+        self.config["delegates"] = [
+            self.scope + ":10003:member",
+            self.scope + ":10003:mute",
+        ]
         self.assertIn("本群身份", await self.message("查成员 10002", 10003))
         await self.message("禁言 10002 1", 10003)
         self.assertFalse(self.calls)
@@ -192,7 +232,9 @@ class Suite(unittest.IsolatedAsyncioTestCase):
         self.store.save(self.scope, 0, {"votes": 2})
 
         async def command(actor, text):
-            return await act.handle(self.call, 10001, 12345, actor, False, text.split(), 1)
+            return await act.handle(
+                self.call, 10001, 12345, actor, False, text.split(), 1
+            )
 
         msg = await command(10002, "投票禁言 10003 60")
         key = re.search("[0-9a-f]{8}", msg)[0]
@@ -225,7 +267,15 @@ class Suite(unittest.IsolatedAsyncioTestCase):
             return await self.call(action, **kw)
 
         reply = await moderate(
-            self.manager, OneBot(call, 12345), self.config, 10001, 10002, False, 7, op, mid
+            self.manager,
+            OneBot(call, 12345),
+            self.config,
+            10001,
+            10002,
+            False,
+            7,
+            op,
+            mid,
         )
         self.assertIn("原消息", reply)
         self.assertFalse(self.calls)
@@ -252,16 +302,26 @@ class Suite(unittest.IsolatedAsyncioTestCase):
         from astrbot_plugin_qgroup_manager.semantics import Semantic
 
         ctx = SimpleNamespace(
-            llm_generate=AsyncMock(return_value=SimpleNamespace(completion_text="review"))
+            llm_generate=AsyncMock(
+                return_value=SimpleNamespace(completion_text="review")
+            )
         )
-        self.config.update(model_daily=1, semantic_groups=[self.scope], fallback_provider="mock")
+        self.config.update(
+            model_daily=1, semantic_groups=[self.scope], fallback_provider="mock"
+        )
         model = Semantic(self.store, ctx, self.config)
-        self.assertEqual(await model.ask(self.scope, 10002, "message", "spam"), "review")
-        self.assertEqual(await model.ask(self.scope, 10003, "message", "spam"), "ignore")
+        self.assertEqual(
+            await model.ask(self.scope, 10002, "message", "spam"), "review"
+        )
+        self.assertEqual(
+            await model.ask(self.scope, 10003, "message", "spam"), "ignore"
+        )
         ctx.llm_generate.assert_awaited_once()
 
     async def test_review_level(self):
-        self.store.save(self.scope, 0, dict(join_mode="rules", join_level=8, join_allow=["yes"]))
+        self.store.save(
+            self.scope, 0, dict(join_mode="rules", join_level=8, join_allow=["yes"])
+        )
 
         async def call(action, **kwargs):
             if action == "get_stranger_info":
@@ -278,7 +338,13 @@ class Suite(unittest.IsolatedAsyncioTestCase):
         self.store.save(self.scope, 0, dict(newcomer=10))
         for _ in range(2):
             await self.store.changed_membership(
-                OneBot(self.call, 12345), self.manager, self.config, 10001, 10003, "welcome", 1000
+                OneBot(self.call, 12345),
+                self.manager,
+                self.config,
+                10001,
+                10003,
+                "welcome",
+                1000,
             )
         self.assertEqual(len(self.calls), 1)
 
@@ -315,7 +381,8 @@ class Suite(unittest.IsolatedAsyncioTestCase):
 
     async def test_self_card_title(self):
         self.config.update(
-            interaction_groups=[self.scope], risk_permissions=[self.scope + ":ask_title"]
+            interaction_groups=[self.scope],
+            risk_permissions=[self.scope + ":ask_title"],
         )
         self.roles[10001] = "owner"
         await self.message("改自己名片 小明", 10003)
@@ -329,8 +396,12 @@ class Suite(unittest.IsolatedAsyncioTestCase):
 
     async def test_builtin_recall(self):
         self.config["message_groups"] = [self.scope]
-        self.store.save(self.scope, 0, {"builtin": True, "recall": True, "punish": True})
-        await self.store.process(self.call, self.config, 10001, 12345, 10003, 11, "兼职刷单返利")
+        self.store.save(
+            self.scope, 0, {"builtin": True, "recall": True, "punish": True}
+        )
+        await self.store.process(
+            self.call, self.config, 10001, 12345, 10003, 11, "兼职刷单返利"
+        )
         self.assertEqual([k for k, _ in self.calls], ["delete_msg", "set_group_ban"])
 
     def test_yesterday(self):
@@ -344,7 +415,9 @@ class Suite(unittest.IsolatedAsyncioTestCase):
         self.store.save(self.scope, 0, dict(stats=True, words=["spam"], punish=True))
         await asyncio.gather(
             *(
-                self.store.process(self.call, self.config, 10001, 12345, 10003, 11, "spam")
+                self.store.process(
+                    self.call, self.config, 10001, 12345, 10003, 11, "spam"
+                )
                 for _ in range(6)
             )
         )
@@ -352,8 +425,8 @@ class Suite(unittest.IsolatedAsyncioTestCase):
         self.assertIn("1次", self.store.report(self.scope, 10003, "日", True))
 
     def setup_routes(self):
-        from astrbot_plugin_qgroup_manager.routing import Router
         from astrbot_plugin_qgroup_manager.activities import Activities
+        from astrbot_plugin_qgroup_manager.routing import Router
 
         self.activities = Activities(self.store, self.manager, self.config)
         self.router = self.manager.router = self.review.router = Router(self)
@@ -361,7 +434,9 @@ class Suite(unittest.IsolatedAsyncioTestCase):
             self.scope,
             0,
             dict(
-                join_mode="manual", review_group="88888", review_users=["10002", "10004", "10003"]
+                join_mode="manual",
+                review_group="88888",
+                review_users=["10002", "10004", "10003"],
             ),
         )
         self.config["whole_ban_groups"] = [self.scope]
@@ -369,11 +444,14 @@ class Suite(unittest.IsolatedAsyncioTestCase):
 
     async def test_push_and_reply(self):
         self.setup_routes()
-        reply = await self.review.receive(self.call, 10001, 12345, 10005, "secret-test", "hello")
+        reply = await self.review.receive(
+            self.call, 10001, 12345, 10005, "secret-test", "hello"
+        )
         self.assertIsNone(reply)
         key = next(iter(self.review.pending))
         self.assertEqual(
-            {p.get("user_id", p.get("group_id")) for _, p in self.calls}, {88888, 10002, 10004}
+            {p.get("user_id", p.get("group_id")) for _, p in self.calls},
+            {88888, 10002, 10004},
         )
         for _, p in self.calls:
             self.assertIn(key, p["message"])
@@ -397,14 +475,20 @@ class Suite(unittest.IsolatedAsyncioTestCase):
         await self.router.handle(self.call, 10001, 0, 10002, ["批准", key], 2)
         self.assertFalse(self.calls)
         await self.router.handle(self.call, 10001, 88888, 10006, ["批准", key], 3)
-        self.assertEqual(self.calls, [("set_group_whole_ban", dict(group_id=12345, enable=True))])
+        self.assertEqual(
+            self.calls, [("set_group_whole_ban", dict(group_id=12345, enable=True))]
+        )
 
     async def test_routed_appeal(self):
         self.setup_routes()
-        r = await self.activities.handle(self.call, 10001, 12345, 10003, False, ["申诉", "误判"], 7)
+        r = await self.activities.handle(
+            self.call, 10001, 12345, 10003, False, ["申诉", "误判"], 7
+        )
         self.assertIsNone(r)
         key = re.search("[a-f0-9]{10}", self.calls[0][1]["message"])[0]
-        result = await self.router.handle(self.call, 10001, 0, 10002, ["处理申诉", key], 10)
+        result = await self.router.handle(
+            self.call, 10001, 0, 10002, ["处理申诉", key], 10
+        )
         self.assertIn("已复核", result)
 
     async def test_revoked_review_route(self):
@@ -435,6 +519,8 @@ class Suite(unittest.IsolatedAsyncioTestCase):
                 raise TimeoutError
             return await self.call(action, **kw)
 
-        self.assertIsNone(await self.review.receive(reject, 10001, 12345, 10005, "a", "hello"))
+        self.assertIsNone(
+            await self.review.receive(reject, 10001, 12345, 10005, "a", "hello")
+        )
         self.assertFalse(self.calls)
         self.assertNotIn(next(iter(self.review.pending)), str(self.panel.state()))

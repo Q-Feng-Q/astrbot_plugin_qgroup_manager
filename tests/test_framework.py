@@ -46,11 +46,36 @@ class Framework(unittest.IsolatedAsyncioTestCase):
         obj.self_id = "10001"
         obj.message_id = "123"
         obj.sender = MessageMember(user_id="10002", nickname="管理员")
-        obj.raw_message = Event(dict(post_type="message", message_type="group", message=parts))
+        obj.raw_message = Event(
+            dict(post_type="message", message_type="group", message=parts)
+        )
         meta = SimpleNamespace(name="aiocqhttp", id="local")
         return AiocqhttpMessageEvent(
-            "", obj, meta, "12345", SimpleNamespace(api=SimpleNamespace(call_action=self.api))
+            "",
+            obj,
+            meta,
+            "12345",
+            SimpleNamespace(api=SimpleNamespace(call_action=self.api)),
         )
+
+    async def test_dashboard(self):
+        self.plugin.store.save("10001:12345", 0, {"stats": True})
+        parts = [
+            dict(type="at", data={"qq": "10001"}),
+            dict(type="text", data={"text": "群聊统计 30天"}),
+        ]
+        event = self.event(parts)
+        with patch("astrbot_plugin_qgroup_manager.dashboard.picture", return_value=b"png"):
+            replies = [r async for r in self.plugin.assistant(event)]
+        self.assertEqual(type(replies[0].chain[0]).__name__, "Image")
+        with patch("astrbot_plugin_qgroup_manager.dashboard.picture", side_effect=OSError):
+            replies = [r async for r in self.plugin.assistant(self.event(parts))]
+        self.assertIn("近 30 天", replies[0].chain[0].text)
+        event = self.event(parts)
+        event.message_obj.sender.user_id = "10003"
+        replies = [r async for r in self.plugin.assistant(event)]
+        self.assertIn("仅本群", replies[0].chain[0].text)
+        self.ctx.llm_generate.assert_not_called()
 
     async def test_direct(self):
         event = self.event(
@@ -85,5 +110,7 @@ class Framework(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(path.read_bytes().startswith(b"%PDF"))
             if Path("C:/Windows/Fonts/msyh.ttc").exists():
                 self.assertTrue(
-                    Path(render("发言日榜", folder, "png")).read_bytes().startswith(b"\x89PNG")
+                    Path(render("发言日榜", folder, "png"))
+                    .read_bytes()
+                    .startswith(b"\x89PNG")
                 )

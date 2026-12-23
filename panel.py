@@ -1,3 +1,5 @@
+import asyncio
+import base64
 import sqlite3
 from contextlib import closing
 
@@ -55,6 +57,21 @@ class Panel:
         if scope != "*" and scope not in p.config.get("enabled_groups", []):
             raise ValueError("群不在管理范围")
         action = body["action"]
+        if action == "dashboard":
+            from .dashboard import picture, snapshot, summary
+
+            if scope == "*" or not p.store.config(scope)["stats"]:
+                raise ValueError("请先为本群开启发言统计")
+            data = await asyncio.to_thread(
+                snapshot, p.store, scope, body.get("days", 7)
+            )
+            try:
+                png = base64.b64encode(await asyncio.to_thread(picture, data)).decode(
+                    "ascii"
+                )
+            except (ImportError, OSError):
+                png = ""
+            return dict(png=png, text=summary(data))
         if action == "sync":
             from .onebot import OneBot
 
@@ -70,7 +87,9 @@ class Panel:
         elif action == "test":
             cfg = validate(body["values"])
             return dict(
-                rule=check(cfg, body["actor"], body["text"], int(body["count"]), body["clock"]),
+                rule=check(
+                    cfg, body["actor"], body["text"], int(body["count"]), body["clock"]
+                ),
                 join=classify(cfg, body["text"]),
             )
         else:
