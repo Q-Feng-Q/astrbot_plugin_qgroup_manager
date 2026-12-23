@@ -4,6 +4,22 @@ from dataclasses import dataclass
 
 from .operations import OTHER, READ, RISK
 
+SCOPE = re.compile(r"[1-9][0-9]{0,11}:[1-9][0-9]{0,11}")
+
+
+def group_scopes(config):
+    """保留可展示的群和错误行号，避免把配置原文发到面板。"""
+    entries = config.get("enabled_groups", [])
+    if not isinstance(entries, list):
+        return [], [0]
+    groups, invalid = {}, []
+    for number, entry in enumerate(entries, 1):
+        if not isinstance(entry, str) or not SCOPE.fullmatch(entry):
+            invalid.append(number)
+        else:
+            groups[entry] = None
+    return list(groups), invalid
+
 
 @dataclass(frozen=True)
 class Policy:
@@ -16,14 +32,19 @@ class Policy:
 def resolve(config, bot, gid, op):
     if config.get("emergency_stop", True) is not False:
         return Policy(False, True, 0, "emergency")
-    entries = config.get("enabled_groups", [])
+    try:
+        return _resolve(config, bot, gid, op)
+    except (ValueError, TypeError, RecursionError):
+        return Policy(False, True, 0, "invalid")
+
+
+def _resolve(config, bot, gid, op):
+    entries, invalid = group_scopes(config)
     overrides = config.get("overrides", [])
-    if not isinstance(entries, list) or not isinstance(overrides, list):
+    if invalid or not isinstance(overrides, list):
         raise ValueError
     owners = set()
     for entry in entries:
-        if not isinstance(entry, str) or not re.fullmatch(r"[1-9][0-9]*:[1-9][0-9]*", entry):
-            raise ValueError
         account, group = entry.split(":")
         if group == str(gid):
             owners.add(account)
@@ -53,7 +74,17 @@ def resolve(config, bot, gid, op):
         if action is not None and (
             not group
             or action
-            not in {"mute", "release", "card", "member", "lock", "unlock", *RISK, *READ, *OTHER}
+            not in {
+                "mute",
+                "release",
+                "card",
+                "member",
+                "lock",
+                "unlock",
+                *RISK,
+                *READ,
+                *OTHER,
+            }
         ):
             raise ValueError
         if key in scopes or type(row.get("dry_run", True)) is not bool:

@@ -1,0 +1,168 @@
+"""隔离验证 AstrBot 归档安装、面板和停启。可传一个包，或按顺序传旧包和新包。"""
+
+import asyncio
+import json
+import os
+import shutil
+import sys
+import tempfile
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock, patch
+from zipfile import ZIP_DEFLATED, ZipFile
+
+NAME = "astrbot_plugin_qgroup_manager"
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def build(path, version):
+    if len(sys.argv) > 1:
+        shutil.copyfile(
+            Path(sys.argv[min(version + 1, len(sys.argv) - 1)]).resolve(), path
+        )
+        return
+    with ZipFile(path, "w", ZIP_DEFLATED) as z:
+        for item in [
+            *ROOT.glob("*.py"),
+            *ROOT.glob("*.json"),
+            *ROOT.glob("*.md"),
+            *ROOT.glob("*.yaml"),
+            ROOT / "logo.png",
+            *ROOT.glob("views/manager/*"),
+        ]:
+            if item.is_file():
+                z.write(item, f"{NAME}-main/{item.relative_to(ROOT).as_posix()}")
+
+
+async def verify(root):
+    from astrbot.core import astrbot_config, db_helper, sp
+    from astrbot.core.star.context import Context
+    from astrbot.core.star.star_manager import PluginManager
+    from astrbot.dashboard.api.plugins import _call_plugin_extension
+    from astrbot.dashboard.services.plugin_page_service import PluginPageService
+    from starlette.requests import Request
+
+    for folder in ("plugins", "config"):
+        (root / "data" / folder).mkdir(parents=True, exist_ok=True)
+    await db_helper.initialize()
+    await sp.initialize()
+    ctx = Context(
+        asyncio.Queue(), astrbot_config, db_helper, *[MagicMock() for _ in range(8)]
+    )
+    pm = PluginManager(ctx, astrbot_config)
+    assert Path(pm.plugin_store_path).resolve() == root / "data" / "plugins"
+    plugin_pages = PluginPageService(pm, config=astrbot_config)
+    app = SimpleNamespace(
+        state=SimpleNamespace(core_lifecycle=SimpleNamespace(star_context=ctx))
+    )
+
+    async def request(data=None):
+        method = "POST" if data is not None else "GET"
+        path = NAME + ("/action" if data is not None else "/state")
+
+        async def receive():
+            return {
+                "type": "http.request",
+                "body": json.dumps(data).encode(),
+                "more_body": False,
+            }
+
+        req = Request(
+            {
+                "type": "http",
+                "app": app,
+                "method": method,
+                "headers": [],
+                "query_string": b"",
+                "path": "/api/plug/" + path,
+            },
+            receive,
+        )
+        resp = await _call_plugin_extension(path, req, "local")
+        if isinstance(resp, dict):
+            return resp
+        return json.loads(resp.body)
+
+    with patch("astrbot.core.star.star_manager.Metric.upload", new_callable=AsyncMock):
+        try:
+            for version in (0, 1):
+                archive = root / "package.zip"
+                build(archive, version)
+                info = await pm.install_plugin_from_file(str(archive))
+                assert info and info["name"] == NAME
+                meta = ctx.get_registered_star(NAME)
+                assert meta.initialized and meta.activated and not pm.failed_plugin_dict
+                assert (
+                    meta.author == "Q-Feng-Q" and meta.plugin_id == "q-feng-q/" + NAME
+                )
+                print("安装完成", meta.plugin_id, meta.version)
+                assert [
+                    p.name for p in await plugin_pages.discover_plugin_pages(meta)
+                ] == ["manager"]
+                html = (
+                    Path(pm.plugin_store_path) / NAME / "views/manager/index.html"
+                ).read_text("utf8")
+                processed = plugin_pages.process_plugin_page_html(html, theme="dark")
+                assert "bridge-sdk.js" in processed and 'data-theme="dark"' in processed
+                assert meta.version in html
+                result = await request()
+                assert result["status"] == "ok"
+                data = result["data"]
+                assert (
+                    data["stop"] and data["simulate"] and list(data["groups"]) == ["*"]
+                )
+                assert data["groups"]["*"]["rev"] == version
+                assert len(ctx.registered_web_apis) == 2
+                if not version:
+                    saved = await request(
+                        dict(action="save", scope="*", rev=0, values={"stats": True})
+                    )
+                    assert saved["status"] == "ok"
+                    assert saved["data"]["groups"]["*"]["rev"] == 1
+                    worker = meta.star_cls.worker
+                else:
+                    assert worker.done()
+                    assert data["groups"]["*"]["effective"]["stats"]
+                    assert data["checks"]["invalid"] == []
+                    assert not data["checks"]["provider"]
+                    # 即使直接调用插件的 Web API 也没有批准或拒绝入口。
+                    assert (await request(dict(action="pass", scope="*")))[
+                        "status"
+                    ] == "error"
+                    assert (await request(dict(action="reject", scope="*")))[
+                        "status"
+                    ] == "error"
+            worker = meta.star_cls.worker
+            assert (await pm.reload(NAME))[0] and worker.done()
+            assert len(ctx.registered_web_apis) == 2
+            worker = ctx.get_registered_star(NAME).star_cls.worker
+            await pm.turn_off_plugin(NAME)
+            print(
+                "停用后任务已停止",
+                worker.done(),
+                "剩余注册接口",
+                len(ctx.registered_web_apis),
+            )
+            assert worker.done()
+            assert not ctx.registered_web_apis
+            assert (await request())["status"] == "error"
+            assert (await request(dict(action="save", scope="*", rev=1, values={})))[
+                "status"
+            ] == "error"
+            await pm.turn_on_plugin(NAME)
+            assert (await request())["data"]["groups"]["*"]["rev"] == 1
+            await pm.uninstall_plugin(NAME, delete_config=False, delete_data=False)
+            assert (await request())["status"] == "error"
+            assert (root / "data" / "plugin_data" / NAME / "community.db").is_file()
+            assert (root / "data" / "config" / f"{NAME}_config.json").is_file()
+            print("管理面板读写、覆盖升级、重载、停启和保留数据卸载均通过")
+        finally:
+            await db_helper.engine.dispose()
+
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory(prefix="qgm-astrbot-") as folder:
+        root = Path(folder).resolve()
+        os.environ["ASTRBOT_ROOT"] = str(root)
+        sys.path.insert(0, str(root))
+        asyncio.run(verify(root))

@@ -294,3 +294,90 @@ body:has(dialog[open]){overflow:hidden}
 .field [aria-invalid=true]{border-color:#ca3b54;outline-color:#f6c6ce}
 .field-error{color:#b62b44;grid-column:1/-1}
 @media(max-width:660px){.field-error{grid-row:4}}
+
+.setup-steps{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:26px;padding:28px 26px;margin:0;list-style:none;counter-reset:setup}
+.setup-steps li{display:flex;flex-direction:column;align-items:flex-start;gap:10px;min-width:0;counter-increment:setup}
+.setup-steps li::before{content:counter(setup,decimal-leading-zero);display:grid;place-items:center;background:var(--soft);color:var(--blue);border-radius:10px;width:38px;height:38px;font-weight:700}
+.setup-steps b{font-size:16px}
+.setup-steps p{line-height:1.8;overflow-wrap:anywhere;color:#536784;margin-bottom:5px}
+.setup-steps code{margin-top:auto;color:#1c4eaf;background:#f1f6ff;padding:5px 10px;font-size:13px;border-radius:6px}
+.setup-actions{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:16px 24px;border-top:1px solid var(--line)}
+.setup-actions span{color:var(--mute);margin-right:auto;font-size:13px}
+.check-btn{border:0;background:var(--soft);color:var(--blue);gap:5px}
+.check-btn svg{width:16px;height:16px}
+.check-btn .badge{display:inline-block;min-width:18px;line-height:18px;padding:0 4px}
+.check-body{padding:20px 24px 6px}
+.check-body select{width:100%;margin-bottom:10px}
+.check-warning{padding:12px 16px;border-radius:10px;background:#fff5e6;color:#854400;overflow-wrap:anywhere}
+.check-warning p{color:inherit;margin-top:4px}
+#home>.check-warning{margin-bottom:18px}
+.check-list .check-warning{margin-top:6px;font-size:13px}
+.check-row{display:grid;grid-template-columns:minmax(0,1fr) auto 48px;gap:14px;align-items:center;padding:14px 0}
+.check-row small{line-height:1.6;overflow-wrap:anywhere;color:#566c89}
+.check-row+.check-row{border-top:1px solid var(--line)}
+.check-row .link{justify-self:end}
+@media(max-width:820px){
+ .setup-steps{grid-template-columns:1fr;padding:20px;gap:22px}
+ .setup-steps li{display:grid;grid-template-columns:36px minmax(0,1fr);gap:4px 10px}
+ .setup-steps li::before{grid-row:1/4;width:34px;height:34px}
+ .setup-steps code,.setup-steps p{grid-column:2;justify-self:start}
+ .setup-actions{padding:16px 20px}
+}
+@media(max-width:560px){
+ .setup-actions span{width:100%;padding-bottom:5px}
+ .check-body{padding:12px 15px 0}
+ .check-row{grid-template-columns:auto 1fr auto;gap:8px}
+ .check-row>div{display:contents}
+ .check-row .pill{justify-self:start}
+ .check-row small{grid-column:1/-1;grid-row:2}
+ .check-row .link{padding:4px}
+ #home .boxhead{flex-wrap:wrap;gap:6px}
+ #home .boxhead .actions{gap:4px}
+ #home .boxhead .actions button{padding:5px}
+ #home .check-btn svg{display:none}
+}
+
+/* AstrBot 在初始化和切换主题时更新 html 的 data-theme。 */
+html[data-theme=dark]{
+ color-scheme:dark;
+ --ink:#e5edf9;--mute:#a8b9d0;--line:#2c3e56;--blue:#8ebaff;--soft:#203a5f;
+ --surface:#152337;--panel:#1a2b42;--wash:#223f66;--tone:#a1c7ff;
+}
+[data-theme=dark] body{background:#0e1929;color:var(--ink)}
+[data-theme=dark] #home .stat{border-top-color:var(--accent)}
+[data-theme=dark] :is(header,dialog,.box,.stat,.dialog-head,.dialog-actions,footer){
+ background:var(--surface);border-color:var(--line);color:var(--ink)
+}
+[data-theme=dark] :is(input:not([type=checkbox]),select,textarea,button:not(.bare,.link,.group-info,.route-link,.stat,.line,.primary,.choice,.check-btn)){
+ background:var(--panel);color:var(--ink);border-color:#39506c
+}
+[data-theme=dark] :is(input,textarea)::placeholder{color:#93a8c2}
+[data-theme=dark] :is(.field,.fixed-row,.boxhead,.line,.roster-row,.route-guide,td,th,tr,.check-row,.diff-list>div){border-color:var(--line)}
+[data-theme=dark] :is(.line,.route-link,.group-info,.bare){background:transparent}
+[data-theme=dark] :is(.route-link,.route-link svg,td,.route-guide p,.rule-options label,.setup-steps p,.check-row small,.fixed-trial small,.position){color:#bfd0e6}
+[data-theme=dark] :is(.green,.choice.allow){--wash:#113e39;--tone:#73e3c1}
+[data-theme=dark] :is(.amber,.choice.human,.badge,.check-warning){--wash:#493516;--tone:#ffca75}
+[data-theme=dark] :is(.red,.choice.deny,.fixed-error){--wash:#4a2634;--tone:#ffacb9}
+[data-theme=dark] .purple{--wash:#362c58;--tone:#cbb5ff}
+[data-theme=dark] .gray{--wash:#253750;--tone:#becde2}
+[data-theme=dark] :is(.choice,.check-warning,.badge,.fixed-error){background:var(--wash);color:var(--tone);border-color:var(--wash)}
+[data-theme=dark] .check-warning p{color:inherit}
+[data-theme=dark] :is(.primary,#tabs button.active){color:white;background:#285fd3;border-color:#4275e3}
+[data-theme=dark] :is(.field,.fixed-row) input:not(:checked)[type=checkbox]{background:#4c617b}
+[data-theme=dark] :is(.field,.fixed-row) input[type=checkbox]:checked{background:#3676ed}
+[data-theme=dark] :is(.route-guide,.sample-box,.fixed-trial,th,#result div){background:var(--panel)}
+[data-theme=dark] :is(#result b,#download,.diff-list p,.setup-steps code){color:var(--blue)}
+[data-theme=dark] #result{color:var(--ink)}
+[data-theme=dark] :is(.fixed-controls .danger,.field-error){color:#ff9fad}
+[data-theme=dark] .fixed-trial span{color:#73e3c1}
+[data-theme=dark] :is(button:not(:disabled):hover,.field.modified,.setup-steps code,.fixed-row.fresh,.fixed-row:hover){background:var(--soft)}
+[data-theme=dark] #settings .field:focus-within{background:#1b304d}
+[data-theme=dark] #categories button.active,[data-theme=dark] button.tile[aria-pressed=true]{background:var(--soft);color:var(--blue);border-color:#5685cf}
+[data-theme=dark] .tile[aria-pressed=true] svg{background:none;color:inherit}
+[data-theme=dark] #status{background:#dceaff;color:#142440}
+[data-theme=dark] #refresh{color:var(--mute);background:transparent}
+@media(max-width:850px){[data-theme=dark] aside{background:var(--surface)}}
+@media(min-width:851px){
+ [data-theme=dark] aside :is(#tabs button:not(.active),#groups button,#sync){background:transparent;color:#c7d8f3}
+ [data-theme=dark] aside :is(#groups button.active,#groups button:hover,#tabs button:hover){background:#224370;color:white}
+}

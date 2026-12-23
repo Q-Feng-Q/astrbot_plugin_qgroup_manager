@@ -202,6 +202,37 @@ class Suite(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["rule"], "word")
         self.assertFalse(self.calls)
 
+    async def test_panel_invalid_config_is_private_and_fail_closed(self):
+        self.setup_semantic("1")
+        self.config.update(
+            enabled_groups=[self.scope, "unparseable", None, self.scope, {}],
+            fallback_provider="omitted-provider",
+        )
+        data = self.panel.state()
+        self.assertNotIn("omitted-provider", str(data))
+        self.assertNotIn("unparseable", str(data))
+        self.assertEqual(data["checks"]["invalid"], [2, 3, 5])
+        self.assertEqual(list(data["groups"]), ["*", self.scope])
+        self.assertEqual(data["groups"][self.scope]["checks"]["policy"], "invalid")
+        self.assertIn("配置无效", await self.message("状态"))
+        await self.sample("交易")
+        await self.message("禁言 10003 60")
+        self.model.assert_not_awaited()
+        self.assertFalse(self.calls)
+
+    async def test_panel_detects_conflicts_even_when_stopped(self):
+        self.config.update(
+            enabled_groups=[self.scope, "10002:12345", "10001:54321"],
+            emergency_stop=True,
+        )
+        data = self.panel.state()
+        self.assertTrue(data["stop"])
+        self.assertTrue(self.config["emergency_stop"])
+        self.assertEqual(data["groups"][self.scope]["checks"]["policy"], "conflict")
+        self.assertEqual(data["groups"]["10001:54321"]["checks"]["policy"], "enabled")
+        self.assertFalse(data["groups"]["10001:54321"]["checks"]["auto"])
+        self.assertFalse(self.calls)
+
     async def test_grants(self):
         self.config["delegates"] = [
             self.scope + ":10003:member",
@@ -571,6 +602,72 @@ class Suite(unittest.IsolatedAsyncioTestCase):
         result = await self.panel.action(dict(args, use_model=True))
         self.assertIn("未匹配", result["model"])
         self.assertIn("QQ", result["human"])
+        self.assertFalse(self.calls)
+
+    async def test_trial_reports_real_delivery_limits(self):
+        self.setup_semantic()
+        args = dict(
+            action="test",
+            scope=self.scope,
+            actor="10003",
+            text="https://example.com",
+            values={"fixed_rules": [self.fixed_rule(action="human")]},
+            count=1,
+            clock="12:00",
+            use_model=True,
+        )
+        self.assertIn("未配置接收人", (await self.panel.action(args))["human"])
+        args["values"]["review_group"] = "88888"
+        self.config["dry_run"] = True
+        self.assertIn("模拟模式", (await self.panel.action(args))["human"])
+        self.config.update(dry_run=False, auto_groups=[])
+        self.assertIn("auto_groups", (await self.panel.action(args))["human"])
+        self.config["auto_groups"] = [self.scope]
+        self.assertIn("转 QQ", (await self.panel.action(args))["human"])
+        self.model.assert_not_awaited()
+        self.assertFalse(self.calls)
+
+    async def test_conflicting_groups_cannot_request_trial_model(self):
+        self.setup_semantic()
+        self.config["enabled_groups"].append("10002:12345")
+        for kind in ("join", "message", "card"):
+            result = await self.panel.action(
+                dict(
+                    action="test",
+                    kind=kind,
+                    scope=self.scope,
+                    actor="10003",
+                    text="交易",
+                    count=1,
+                    clock="12:00",
+                    use_model=True,
+                    values=self.store.config(self.scope)
+                    | {"card_enabled": True, "card_llm_rules": ["拒绝：交易"]},
+                )
+            )
+            self.assertIn("暂停", result["human"])
+        self.model.assert_not_awaited()
+        self.assertFalse(self.calls)
+
+    async def test_sync_is_scoped_and_reports_empty_accounts(self):
+        self.setup_routes()
+        args = dict(action="sync", scope="*")
+        result = await self.panel.action(args)
+        self.assertEqual(result["sync"], dict(bots=0, updated=0, failed=0))
+
+        async def groups(action):
+            self.assertEqual(action, "get_group_list")
+            return [
+                dict(group_id=12345, group_name="目标群"),
+                dict(group_id=99999, group_name="范围外"),
+            ]
+
+        self.activities.calls[(10001, 12345)] = groups
+        self.activities.calls[(10009, 99999)] = self.call
+        result = await self.panel.action(args)
+        self.assertEqual(result["sync"], dict(bots=1, updated=1, failed=0))
+        self.assertEqual(result["groups"][self.scope]["name"], "目标群")
+        self.assertNotIn("范围外", str(result))
         self.assertFalse(self.calls)
 
     async def test_defaults(self):

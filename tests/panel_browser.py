@@ -37,6 +37,12 @@ def exercise(folder):
         page.on("pageerror", lambda exc: errors.append(str(exc)))
         page.expose_function("getData", panel.state)
 
+        def capture(label):
+            if destination := os.getenv("QGM_SCREENSHOTS"):
+                page.screenshot(
+                    path=Path(destination) / f"{label}.png", animations="disabled"
+                )
+
         def act(payload):
             return asyncio.run(panel.action(payload))
 
@@ -58,7 +64,29 @@ def exercise(folder):
                     route.abort()
 
             page.route("**/*", serve)
+            cfg["enabled_groups"] = []
             page.goto("https://local.test/index.html")
+            page.get_by_text("开始管理第一个群").wait_for()
+            capture("start")
+            for width in (320, 385, 768, 900):
+                page.set_viewport_size({"width": width, "height": 800})
+                assert page.evaluate("document.body.scrollWidth<=innerWidth")
+            page.get_by_role("button", name="查看规则模板").click()
+            page.get_by_role("button", name="新增规则").wait_for()
+            cfg["enabled_groups"] = ["10001:12345", "wrong", "10001:12345"]
+            page.reload()
+            page.get_by_text("管理范围配置无效").wait_for()
+            assert page.locator(".roster-row").count() == 1
+            cfg["enabled_groups"] = ["10001:12345", "10002:12345"]
+            page.locator("#refresh").click()
+            page.get_by_text("账号冲突", exact=True).first.wait_for()
+            page.get_by_role("button", name="配置检查").click()
+            page.get_by_text("同一群配置了多个主账号", exact=False).wait_for()
+            page.get_by_label("选择检查的群").select_option("10002:12345")
+            page.keyboard.press("Escape")
+            cfg["enabled_groups"] = ["10001:12345"]
+            page.set_viewport_size({"width": 1200, "height": 900})
+            page.reload()
             page.get_by_role("heading", name="群管概览").wait_for()
             assert page.locator(".stat").count() == 4
             assert page.locator(".brand img").evaluate("el=>el.naturalWidth>0")
@@ -129,6 +157,29 @@ def exercise(folder):
                 assert btn.evaluate("b=>b.scrollWidth <= b.clientWidth+1")
             page.get_by_role("button", name="工作台", exact=True).click()
             assert page.locator("#home").is_visible()
+            page.get_by_role("button", name="配置检查").click()
+            page.get_by_text("群消息 LLM", exact=True).wait_for()
+            assert page.get_by_text("已配置", exact=True).count() == 1
+            for width in (320, 360, 385, 768, 960, 1140, 1440):
+                page.set_viewport_size({"width": width, "height": 830})
+                assert page.evaluate("document.body.scrollWidth<=innerWidth")
+                assert page.locator("#editor").evaluate(
+                    "el=>el.scrollWidth<=el.clientWidth+1"
+                )
+                if width in (385, 1440):
+                    capture(f"checks-{width}")
+            page.get_by_role("button", name="完成", exact=True).click()
+            page.locator("html").evaluate("el=>el.dataset.theme='dark'")
+            page.wait_for_function(
+                "getComputedStyle(document.querySelector('.stat')).backgroundColor === 'rgb(21, 35, 55)'"
+            )
+            capture("dark-home")
+            page.get_by_role("button", name="群设置", exact=True).click()
+            page.get_by_role("button", name="固定规则", exact=True).click()
+            page.get_by_role("button", name="新增规则").click()
+            capture("dark-rules")
+            page.keyboard.press("Escape")
+            page.locator("html").evaluate("el=>el.dataset.theme='light'")
             assert not errors, errors
         browser.close()
 

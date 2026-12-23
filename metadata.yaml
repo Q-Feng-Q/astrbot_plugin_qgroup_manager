@@ -1,8 +1,16 @@
 name: astrbot_plugin_qgroup_manager
 display_name: Q群管理工具
 author: Q-Feng-Q
-version: v0.7.1
-desc: QQ 群管理、按群规则、双人审批、入群审核和发言统计
+version: "v0.8.0"
+short_desc: QQ 群管，支持免斜杠指令、分群规则、QQ 人工复核和群聊统计看板。
+desc: 在 QQ 群中直接 @机器人 管理成员。按群配置固定规则、可选 LLM 和人工复核，审核通知可发送至独立管理群或多个 QQ。支持发言统计图片、操作审计和高风险操作双人确认。默认急停、模拟，不接管任何群。
+category: utility
+tags:
+  - QQ群管
+  - 群管理
+  - 入群审核
+  - 群聊统计
+  - NapCat
 repo: https://github.com/Q-Feng-Q/astrbot_plugin_qgroup_manager
 astrbot_version: ">=4.30.5"
 support_platforms:
@@ -10,6 +18,6 @@ support_platforms:
 views:
   - name: manager
     title: Q群管理
-    description: 分群策略、入群审批、规则试跑与审计
+    description: 配置检查、分群规则、审核通知、群聊统计和操作审计
     target: plugin_page
     icon: views/manager/logo.png

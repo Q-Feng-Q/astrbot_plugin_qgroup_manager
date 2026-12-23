@@ -1,10 +1,12 @@
 import asyncio
 import base64
+import re
 import sqlite3
 from contextlib import closing
 
 from .community import DEFAULT, check, resolve_fallback, validate
 from .fixed import ACTIONS, TEMPLATES, explain, first
+from .policy import group_scopes, resolve
 from .review import classify
 
 
@@ -13,16 +15,73 @@ class Panel:
         self.plugin = plugin
         self.group_names = {}
 
+    def review_preview(self, scope, scene, cfg):
+        """解释已命中的人工规则，不发通知，也不尝试替用户授权。"""
+        if not cfg["review_group"] and not cfg["review_users"]:
+            return "需要人工复核，未配置接收人"
+        if scope == "*":
+            return "审核通知需要逐群配置"
+        config = self.plugin.config
+        op = {"message": "mute", "appeal": "mute"}.get(scene, scene)
+        policy = resolve(config, *scope.split(":"), op)
+        if not policy.enabled:
+            return "当前群管理已暂停，不推送"
+        if policy.simulate:
+            return "当前为模拟模式，不推送"
+        if scene in ("message", "join") and scope not in config.get("auto_groups", []):
+            return "本群未加入 auto_groups，不推送"
+        return "转 QQ 人工复核，实际投递时校验权限"
+
+    async def sync(self):
+        from .onebot import OneBot
+
+        p = self.plugin
+        scopes = set(group_scopes(p.config)[0])
+        calls = {
+            b: call
+            for (b, g), call in p.activities.calls.items()
+            if f"{b}:{g}" in scopes
+        }
+        updated = set()
+        failed = 0
+        for bot, call in calls.items():
+            try:
+                groups = await OneBot(call, 0).call_private("get_group_list")
+                for row in groups:
+                    key = f"{bot}:{row['group_id']}"
+                    if key in scopes and isinstance(row.get("group_name"), str):
+                        self.group_names[key] = row["group_name"]
+                        updated.add(key)
+            except Exception:
+                # 协议端还可能抛出自己的断线异常。保留其他账号成功的结果。
+                failed += 1
+        return self.state() | {
+            "sync": dict(bots=len(calls), updated=len(updated), failed=failed)
+        }
+
     def state(self):
         p = self.plugin
         p.review.expire()
-        groups = p.store.snapshot(p.config.get("enabled_groups", []))
+        scopes, invalid = group_scopes(p.config)
+        groups = p.store.snapshot(scopes)
+        # 急停期间也能发现配置冲突。只读计算，不向外暴露供应商或配置原文。
+        check_config = {**p.config, "emergency_stop": False}
+        daily = p.config.get("model_daily", 30)
+        provider = p.config.get("fallback_provider", "")
         with closing(sqlite3.connect(p.manager.path)) as db:
             for scope, item in groups.items():
                 if scope == "*":
                     continue
                 ids = scope.split(":")
                 item["name"] = self.group_names.get(scope, "")
+                policy = resolve(check_config, *ids, "mute")
+                item["checks"] = dict(
+                    policy=policy.reason,
+                    auto=scope in (p.config.get("auto_groups") or []),
+                    semantic=scope in (p.config.get("semantic_groups") or []),
+                    join_simulated=resolve(check_config, *ids, "join").simulate,
+                    message_simulated=policy.simulate,
+                )
                 item["audit"] = db.execute(
                     """SELECT created,actor,target,operation,rule_id,result
                     FROM audit WHERE bot=? AND gid=? ORDER BY id DESC LIMIT 50""",
@@ -49,14 +108,24 @@ class Panel:
             groups=groups,
             defaults=DEFAULT,
             templates=TEMPLATES,
-            stop=p.config.get("emergency_stop", True),
-            simulate=p.config.get("dry_run", True),
+            stop=p.config.get("emergency_stop", True) is not False,
+            simulate=p.config.get("dry_run", True) is not False,
+            checks=dict(
+                invalid=invalid,
+                commands=p.config.get("commands_enabled", True) is True,
+                provider=isinstance(provider, str) and bool(provider.strip()),
+                budget=daily if type(daily) is int and daily > 0 else 0,
+                triggers=any(
+                    isinstance(word, str) and word.strip()
+                    for word in (p.config.get("semantic_triggers") or [])
+                ),
+            ),
         )
 
     async def action(self, body):
         p = self.plugin
         scope = body["scope"]
-        if scope != "*" and scope not in p.config.get("enabled_groups", []):
+        if scope != "*" and scope not in group_scopes(p.config)[0]:
             raise ValueError("群不在管理范围")
         action = body["action"]
         if action == "fixed_preview":
@@ -82,15 +151,7 @@ class Panel:
                 png = ""
             return dict(png=png, text=summary(data))
         if action == "sync":
-            from .onebot import OneBot
-
-            for bot in {k[0] for k in p.activities.calls}:
-                call = next(c for (b, _), c in p.activities.calls.items() if b == bot)
-                groups = await OneBot(call, 0).call_private("get_group_list")
-                for row in groups:
-                    k = f"{bot}:{row['group_id']}"
-                    if k in p.config.get("enabled_groups", []):
-                        self.group_names[k] = row["group_name"]
+            return await self.sync()
         elif action == "save":
             p.store.save(scope, body["rev"], body["values"])
         elif action == "test":
@@ -98,7 +159,20 @@ class Panel:
             from .semantics import LABELS, candidate
 
             text = body["text"]
-            actor = body["actor"]
+            actor = str(body["actor"])
+            kind = body.get("kind", "message")
+            if (
+                not isinstance(text, str)
+                or not re.fullmatch("[1-9][0-9]{0,11}", actor)
+                or kind not in ("message", "join", "card", "title", "appeal")
+            ):
+                raise ValueError
+            authorized = (
+                scope != "*"
+                and resolve(p.config, *scope.split(":"), "mute").enabled
+                and scope in p.config.get("semantic_groups", [])
+                and bool(p.config.get("fallback_provider"))
+            )
             rule = check(cfg, actor, text, int(body["count"]), body["clock"])
             if (
                 (rule == "clear" or rule.startswith("rule:"))
@@ -107,14 +181,15 @@ class Panel:
             ):
                 rule = "repeated"
             join = classify(cfg, text)
-            kind = body.get("kind", "message")
             if rule.startswith("rule:") and kind == "message":
                 action = rule.split(":")[-1]
                 return dict(
                     rule=ACTIONS[action],
                     join=join,
                     model="跳过",
-                    human="转 QQ 人工复核" if action == "human" else "无需推送",
+                    human=self.review_preview(scope, kind, cfg)
+                    if action == "human"
+                    else "无需推送",
                     hits=explain(cfg, kind, text),
                 )
             if kind in ("card", "title", "appeal"):
@@ -136,10 +211,13 @@ class Panel:
                         rule=ACTIONS[fixed],
                         join=join,
                         model="硬规则已判定",
-                        human="保留必要的权限检查及安全确认",
+                        human=self.review_preview(scope, kind, cfg)
+                        if fixed == "human"
+                        else "保留必要的权限检查及安全确认",
                     )
                 if (
-                    cfg[kind + "_model"]
+                    authorized
+                    and cfg[kind + "_model"]
                     and cfg[kind + "_llm_rules"]
                     and body.get("use_model") is not True
                 ):
@@ -149,15 +227,18 @@ class Panel:
                         model="本次未调用",
                         human="未匹配时按本群策略处理",
                     )
-                decision, layer = await p.semantic.content(
-                    scope, int(actor), kind, text, cfg
-                )
+                if authorized and body.get("use_model") is True:
+                    decision, layer = await p.semantic.content(
+                        scope, int(actor), kind, text, cfg
+                    )
+                else:
+                    decision, layer = resolve_fallback(cfg, kind, "disabled"), "default"
                 return dict(
                     rule="clear",
                     join=join,
                     model=LABELS[decision] if layer == "llm" else "未使用或未匹配",
                     human={
-                        "human": "转 QQ 复核",
+                        "human": self.review_preview(scope, kind, cfg),
                         "allow": "内容放行，保留必要确认",
                         "deny": "拒绝",
                         "ignore": "忽略",
@@ -180,7 +261,7 @@ class Panel:
                         rule=ACTIONS[action],
                         join=join,
                         model="跳过",
-                        human="转 QQ 人工复核"
+                        human=self.review_preview(scope, kind, cfg)
                         if action == "human"
                         else "仍检查入群限制",
                         hits=explain(cfg, kind, text),
@@ -208,13 +289,8 @@ class Panel:
                 elif not rules:
                     model = LABELS["empty"]
                     needed = True
-                elif (
-                    scope == "*"
-                    or scope not in p.config.get("semantic_groups", [])
-                    or not p.config.get("fallback_provider")
-                    or p.config.get("emergency_stop", True)
-                ):
-                    model = "模型未启用或已急停"
+                elif not authorized:
+                    model = "模型未授权或群管理已暂停"
                     needed = True
                 elif body.get("use_model") is True:
                     answer = await p.semantic.ask(
@@ -234,20 +310,12 @@ class Panel:
                 human = {
                     "enforce": "按处罚设置处理",
                     "observe": "仅记录",
-                    "human": "转 QQ 人工复核",
+                    "human": self.review_preview(scope, kind, cfg),
                 }[cfg["behavior_action"]]
             if needed is None:
-                human = "仅在 LLM 未匹配时转人工"
+                human = "未匹配时 · " + self.review_preview(scope, kind, cfg)
             if needed:
-                human = "将转 QQ 人工复核"
-                if not cfg["review_group"] and not cfg["review_users"]:
-                    human = "需要人工复核，未配置接收人"
-                elif (
-                    scope not in p.config.get("auto_groups", [])
-                    or p.config.get("dry_run", True)
-                    or p.config.get("emergency_stop", True)
-                ):
-                    human = "需要人工复核，当前未授权实际推送"
+                human = self.review_preview(scope, kind, cfg)
             default = resolve_fallback(cfg, scene, answer)
             if is_join and cfg["join_mode"] == "manual" and default != "human":
                 default = "ignore"

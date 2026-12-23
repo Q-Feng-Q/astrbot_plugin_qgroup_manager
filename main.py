@@ -1,14 +1,14 @@
 import asyncio
 import json
 from collections.abc import Mapping
+from functools import partial
 from pathlib import Path
 
 from astrbot.api import logger
 from astrbot.api.event import AstrMessageEvent, filter
 from astrbot.api.message_components import At, Plain
-from astrbot.api.star import Context, Star, register
+from astrbot.api.star import Context, Star, StarTools, register
 from astrbot.api.web import json_response, request
-from astrbot.core.utils.astrbot_path import get_astrbot_data_path
 
 from .activities import WORDS as ACTIVITY_WORDS
 from .activities import Activities
@@ -28,14 +28,18 @@ from .semantics import Semantic
 NAME = "astrbot_plugin_qgroup_manager"
 
 
-@register(NAME, "Q-Feng-Q", "Q群管理工具", "v0.7.1")
+def _bot_call(event):
+    """显式指定接收事件的 QQ，保证延时审核和定时任务仍走同一个连接。"""
+    return partial(event.bot.api.call_action, self_id=int(event.get_self_id()))
+
+
+@register(NAME, "Q-Feng-Q", "Q群管理工具", "v0.8.0")
 class QGroupManager(Star):
     def __init__(self, context: Context, config=None):
         super().__init__(context)
         self.context = context
         self.config = config if config is not None else {}
-        folder = Path(get_astrbot_data_path()) / "plugin_data" / NAME
-        folder.mkdir(parents=True, exist_ok=True)
+        folder = StarTools.get_data_dir(NAME)
         self.manager = Manager(folder / "audit.db")
 
         self.store = Community(folder / "community.db")
@@ -51,6 +55,8 @@ class QGroupManager(Star):
         self.private = Private(self.manager, self.config)
 
     async def initialize(self):
+        if self.worker and not self.worker.done():
+            return
         self.context.register_web_api(f"/{NAME}/state", self.state, ["GET"], "群管面板")
         self.context.register_web_api(
             f"/{NAME}/action", self.action, ["POST"], "群管操作"
@@ -59,16 +65,32 @@ class QGroupManager(Star):
         self.worker = asyncio.create_task(self.activities.run())
 
     async def terminate(self):
-        if self.worker:
-            self.worker.cancel()
-            await asyncio.gather(self.worker, return_exceptions=True)
+        # AstrBot 4.30 的 Web 路由随 Context 保留。只回收当前实例注册的回调。
+        routes = getattr(self.context, "registered_web_apis", None)
+        if isinstance(routes, list):
+            routes[:] = [
+                row for row in routes if getattr(row[1], "__self__", None) is not self
+            ]
+        worker, self.worker = self.worker, None
+        if worker:
+            worker.cancel()
+            await asyncio.gather(worker, return_exceptions=True)
+        self.activities.calls.clear()
 
     async def state(self):
+        if self.worker is None:
+            return json_response(
+                {"status": "error", "message": "插件已停用"}, status_code=503
+            )
         return json_response({"status": "ok", "data": self.panel.state()})
 
     async def action(self):
         try:
             data = await request.body()
+            if self.worker is None:
+                return json_response(
+                    {"status": "error", "message": "插件已停用"}, status_code=503
+                )
             if len(data) > 65536:
                 raise ValueError
             result = await self.panel.action(json.loads(data))
@@ -100,7 +122,7 @@ class QGroupManager(Star):
                 return
             try:
                 await self.private.receive_friend(
-                    event.bot.api.call_action,
+                    _bot_call(event),
                     bot,
                     int(raw["user_id"]),
                     raw.get("flag"),
@@ -123,7 +145,7 @@ class QGroupManager(Star):
         if scope not in self.config.get("enabled_groups", []):
             return
         try:
-            call = event.bot.api.call_action
+            call = _bot_call(event)
             if raw.get("request_type") == "group" and raw.get("sub_type") == "add":
                 await self.review.receive(
                     call, bot, gid, uid, raw.get("flag"), raw.get("comment") or ""
@@ -179,10 +201,8 @@ class QGroupManager(Star):
             or text.split()
         )
         if receipt(args):
-            event.should_call_llm(False)
-            event.stop_event()
             reply = await self.router.handle(
-                event.bot.api.call_action,
+                _bot_call(event),
                 int(event.get_self_id()),
                 0,
                 int(event.get_sender_id()),
@@ -190,6 +210,8 @@ class QGroupManager(Star):
                 getattr(event.message_obj, "message_id", None),
             )
             if reply:
+                event.should_call_llm(False)
+                event.stop_event()
                 yield event.plain_result(reply)
             return
         if (
@@ -223,7 +245,7 @@ class QGroupManager(Star):
         event.stop_event()
         try:
             result = await self.private.handle(
-                event.bot.api.call_action,
+                _bot_call(event),
                 int(event.get_self_id()),
                 int(event.get_sender_id()),
                 getattr(event.message_obj, "message_id", None),
@@ -259,7 +281,7 @@ class QGroupManager(Star):
             return self.store.report(scope, actor, "日", query == "我的统计")
         if query in ("群信息", "状态"):
             return await self.manager.handle(
-                event.bot.api.call_action,
+                _bot_call(event),
                 self.config,
                 bot,
                 gid,
@@ -299,10 +321,8 @@ class QGroupManager(Star):
                 args = parse(parts, bot, self.config, manual=True)
         args = self.router.quoted(bot, gid, actor, parts) or args
         if args and receipt(args):
-            event.should_call_llm(False)
-            event.stop_event()
             reply = await self.router.handle(
-                event.bot.api.call_action,
+                _bot_call(event),
                 bot,
                 gid,
                 actor,
@@ -310,11 +330,13 @@ class QGroupManager(Star):
                 getattr(event.message_obj, "message_id", None),
             )
             if reply:
+                event.should_call_llm(False)
+                event.stop_event()
                 yield event.plain_result(reply)
             return
         if scope not in self.config.get("enabled_groups", []):
             return
-        self.activities.calls[bot, gid] = event.bot.api.call_action
+        self.activities.calls[bot, gid] = _bot_call(event)
         if self.config.get("commands_enabled", True) is not True:
             args = None
         reply_action = quoted(parts, bot)
@@ -324,7 +346,7 @@ class QGroupManager(Star):
             try:
                 reply = await moderate(
                     self.manager,
-                    OneBot(event.bot.api.call_action, gid),
+                    OneBot(_bot_call(event), gid),
                     self.config,
                     bot,
                     actor,
@@ -340,7 +362,7 @@ class QGroupManager(Star):
             if scope in self.config.get("enabled_groups", []):
                 try:
                     note = await self.store.process(
-                        event.bot.api.call_action,
+                        _bot_call(event),
                         self.config,
                         bot,
                         gid,
@@ -358,7 +380,7 @@ class QGroupManager(Star):
         if args[0] in ACTIVITY_WORDS:
             try:
                 reply = await self.activities.handle(
-                    event.bot.api.call_action,
+                    _bot_call(event),
                     bot,
                     gid,
                     actor,
@@ -382,7 +404,7 @@ class QGroupManager(Star):
                 from .dashboard import picture, snapshot, summary
 
                 try:
-                    rank = await OneBot(event.bot.api.call_action, gid).rank(actor)
+                    rank = await OneBot(_bot_call(event), gid).rank(actor)
                 except Exception:
                     rank = 0
                 if rank < 2:
@@ -442,7 +464,7 @@ class QGroupManager(Star):
             yield event.plain_result(reply)
             return
         reply = await self.manager.handle(
-            event.bot.api.call_action,
+            _bot_call(event),
             self.config,
             int(event.get_self_id()),
             int(event.get_group_id()),

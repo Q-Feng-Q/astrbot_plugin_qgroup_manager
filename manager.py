@@ -140,10 +140,7 @@ class Manager:
             return isinstance(entries, list) and f"{bot}:{gid}" in entries
 
         def policy(action):
-            try:
-                return resolve(config, bot, gid, action)
-            except (ValueError, TypeError):
-                return None
+            return resolve(config, bot, gid, action)
 
         if not args or args == ["帮助"]:
             return HELP
@@ -159,6 +156,7 @@ class Manager:
                         "disabled": "未开放",
                         "conflict": "账号冲突",
                         "emergency": "急停",
+                        "invalid": "配置无效，已停止操作",
                     }[state.reason]
                 lines.append(label + " " + mode)
                 if action == "mute" and state.enabled:

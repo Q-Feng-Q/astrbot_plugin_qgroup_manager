@@ -17,6 +17,9 @@ from astrbot.api.platform import AstrBotMessage, MessageMember, MessageType
 from astrbot.core.platform.sources.aiocqhttp.aiocqhttp_message_event import (
     AiocqhttpMessageEvent,
 )
+from astrbot.core.platform.sources.aiocqhttp.aiocqhttp_platform_adapter import (
+    AiocqhttpAdapter,
+)
 from astrbot_plugin_qgroup_manager import main
 
 
@@ -26,7 +29,7 @@ class Framework(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(tmp.cleanup)
         self.ctx = MagicMock()
         self.cfg = {"enabled_groups": ["10001:12345"], "emergency_stop": False}
-        with patch.object(main, "get_astrbot_data_path", return_value=tmp.name):
+        with patch.object(main.StarTools, "get_data_dir", return_value=Path(tmp.name)):
             self.plugin = main.QGroupManager(self.ctx, self.cfg)
         await self.plugin.initialize()
         self.addAsyncCleanup(self.plugin.terminate)
@@ -123,6 +126,80 @@ class Framework(unittest.IsolatedAsyncioTestCase):
         self.assertIn("模拟", replies[0].chain[0].text)
         self.assertTrue(event.is_stopped())
         self.assertEqual(self.api.await_count, 3)
+        self.assertTrue(
+            all(x.kwargs["self_id"] == 10001 for x in self.api.await_args_list)
+        )
+        self.ctx.llm_generate.assert_not_called()
+
+    async def test_adapter_converts_message_and_routes_saved_client(self):
+        adapter = object.__new__(AiocqhttpAdapter)
+        adapter.metadata = SimpleNamespace(name="aiocqhttp", id="local")
+        adapter.bot = SimpleNamespace(
+            api=SimpleNamespace(call_action=self.api),
+            call_action=AsyncMock(return_value={"card": "测试成员"}),
+        )
+        raw = Event(
+            dict(
+                self_id=10001,
+                group_id=12345,
+                post_type="message",
+                message_type="group",
+                sender=dict(user_id=10002, card="管理员"),
+                user_id=10002,
+                message_id=372,
+                message=[
+                    dict(type="at", data={"qq": "10001"}),
+                    dict(type="text", data={"text": " 禁言 "}),
+                    dict(type="at", data={"qq": "10003"}),
+                    dict(type="text", data={"text": " 10分钟"}),
+                ],
+            )
+        )
+        event = adapter.create_event(await adapter.convert_message(raw))
+        replies = [r async for r in self.plugin.assistant(event)]
+        self.assertIn("模拟", replies[0].chain[0].text)
+        self.api.side_effect = None
+        self.api.return_value = [dict(group_id=12345, group_name="已同步")]
+        result = await self.plugin.panel.action(dict(action="sync", scope="*"))
+        self.api.assert_awaited_with("get_group_list", self_id=10001)
+        self.assertEqual(result["groups"]["10001:12345"]["name"], "已同步")
+
+    async def test_adapter_join_event_approves_from_correct_account(self):
+        self.cfg.update(dry_run=False, auto_groups=["10001:12345"])
+        self.plugin.store.save(
+            "10001:12345", 0, dict(join_mode="rules", join_allow=["同意群规"])
+        )
+        adapter = object.__new__(AiocqhttpAdapter)
+        adapter.metadata = SimpleNamespace(name="aiocqhttp", id="local")
+        adapter.bot = SimpleNamespace(api=SimpleNamespace(call_action=self.api))
+        raw = Event(
+            dict(
+                post_type="request",
+                request_type="group",
+                sub_type="add",
+                flag="test",
+                self_id=10001,
+                group_id=12345,
+                user_id=10003,
+                comment="同意群规",
+            )
+        )
+
+        async def send(action, **params):
+            if action == "set_group_add_request":
+                return {}
+            return await self.call(action, **params)
+
+        self.api.side_effect = send
+        event = adapter.create_event(await adapter.convert_message(raw))
+        await self.plugin.notices(event)
+        await self.plugin.notices(event)
+        decisions = [
+            x for x in self.api.await_args_list if x.args[0] == "set_group_add_request"
+        ]
+        self.assertEqual(len(decisions), 1)
+        self.assertEqual(decisions[0].kwargs["self_id"], 10001)
+        self.assertTrue(decisions[0].kwargs["approve"])
         self.ctx.llm_generate.assert_not_called()
 
     async def test_ignore(self):
@@ -131,9 +208,41 @@ class Framework(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(event.is_stopped())
         self.api.assert_not_awaited()
 
+    async def test_unrelated_receipts_do_not_consume_chat(self):
+        event = self.event(
+            [
+                dict(type="at", data={"qq": "10001"}),
+                dict(type="text", data={"text": "通过 123456789012"}),
+            ]
+        )
+        event.message_obj.group_id = "54321"
+        self.assertFalse([r async for r in self.plugin.assistant(event)])
+        self.assertFalse(event.is_stopped())
+        event.message_obj.group_id = ""
+        event.message_obj.type = MessageType.FRIEND_MESSAGE
+        event.message_obj.raw_message["message_type"] = "private"
+        event.message_str = "拒绝 123456789012"
+        self.assertFalse([r async for r in self.plugin.private_command(event)])
+        self.assertFalse(event.is_stopped())
+        self.api.assert_not_awaited()
+
     async def test_routes(self):
         self.assertEqual(self.ctx.register_web_api.call_count, 2)
         self.assertIn("10001:12345", self.plugin.panel.state()["groups"])
+
+    async def test_terminate_only_own_routes(self):
+        worker = self.plugin.worker
+        await self.plugin.initialize()
+        self.assertIs(worker, self.plugin.worker)
+        other = ("/other/state", AsyncMock(), ["GET"], "其他插件")
+        self.ctx.registered_web_apis = [
+            other,
+            *(x.args for x in self.ctx.register_web_api.call_args_list),
+        ]
+        await self.plugin.terminate()
+        self.assertTrue(worker.cancelled())
+        self.assertEqual(self.ctx.registered_web_apis, [other])
+        self.assertEqual((await self.plugin.state()).status_code, 503)
 
     def test_reports(self):
         from astrbot_plugin_qgroup_manager.reports import render
