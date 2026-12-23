@@ -50,6 +50,11 @@ def hard_content(cfg, scene, text):
         return "deny"
     if any(w.casefold() == text.strip().casefold() for w in cfg[scene + "_allow"]):
         return "allow"
+    from .fixed import first
+
+    match = first(cfg, scene, text)
+    if match:
+        return match[1]["action"]
 
 
 class Semantic:

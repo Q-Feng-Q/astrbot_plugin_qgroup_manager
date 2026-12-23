@@ -1,4 +1,4 @@
-const labels={llm_all:'检查全部文本',llm_rules:'群消息 LLM 规则',join_llm_rules:'入群 LLM 规则',review_group:'审核群号',review_users:'审核 QQ',builtin:'内置广告词检查',recall:'处罚时尝试撤回原消息',escalate:'24 小时内重复违规加倍',join_level:'自动通过最低等级',join_attempts:'24 小时申请次数上限（0 关闭）',newcomer:'新人禁言秒数（0 关闭）',join_block:'拒绝入群 QQ（每行一个）',leave_review:'退群后再入需复核',votes:'投票门槛（0 关闭）',report_at:'榜单推送时间 HH:MM',period:'榜单周期（昨日、日周月年总）',stats:'发言统计',milestone:'每日里程碑间隔（0 关闭）',words:'违禁词（每行一个）',exempt:'免检 QQ（每行一个）',flood:'刷屏条数（0 关闭）',window:'统计窗口秒数',night:'宵禁 23:00-06:00',repeat:'一分钟内触发次数',seconds:'禁言秒数',punish:'启用自动处罚',join_mode:'入群审核',join_allow:'通过回答（完全一致）',join_deny:'拒绝词（包含）',welcome:'欢迎语（{qq} 为群员）',farewell:'退群提示'}
+const labels={fixed_rules:'固定规则',fuse_limit:'每分钟处罚上限',fuse_minutes:'暂停分钟数',llm_all:'检查全部文本',llm_rules:'群消息 LLM 规则',join_llm_rules:'入群 LLM 规则',review_group:'审核群号',review_users:'审核 QQ',builtin:'内置广告词检查',recall:'处罚时尝试撤回原消息',escalate:'24 小时内重复违规加倍',join_level:'自动通过最低等级',join_attempts:'24 小时申请次数上限（0 关闭）',newcomer:'新人禁言秒数（0 关闭）',join_block:'拒绝入群 QQ（每行一个）',leave_review:'退群后再入需复核',votes:'投票门槛（0 关闭）',report_at:'榜单推送时间 HH:MM',period:'榜单周期（昨日、日周月年总）',stats:'发言统计',milestone:'每日里程碑间隔（0 关闭）',words:'违禁词（每行一个）',exempt:'免检 QQ（每行一个）',flood:'刷屏条数（0 关闭）',window:'统计窗口秒数',night:'宵禁 23:00-06:00',repeat:'一分钟内触发次数',seconds:'禁言秒数',punish:'启用自动处罚',join_mode:'入群审核',join_allow:'通过回答（完全一致）',join_deny:'拒绝词（包含）',welcome:'欢迎语（{qq} 为群员）',farewell:'退群提示'}
 const $=id=>document.getElementById(id)
 function node(tag,text='',cls=''){
  const e=document.createElement(tag);e.className=cls;e.textContent=text;return e
@@ -49,8 +49,9 @@ const logOptions={audit:'保留审计，不执行',ignore:'静默忽略'}
 const choices={behavior_action:{enforce:'按处罚设置处理',observe:'仅记录',human:'转 QQ 人工复核'},failure_policy:policies,quota_policy:policies,sensitive_policy:policies,delivery_policy:logOptions,timeout_policy:logOptions}
 const sections=[
  ['消息风控','builtin words exempt llm_all llm_rules','message'],
+ ['固定规则',''],
  ['内容审核','','join'],
- ['行为检测','flood window duplicate_limit night behavior_action punish recall escalate repeat seconds votes'],
+ ['行为检测','flood window duplicate_limit night behavior_action fuse_limit fuse_minutes punish recall escalate repeat seconds votes'],
  ['操作授权','','command'],
  ['审核通知','review_group review_users'],
  ['默认处理策略','failure_policy quota_policy sensitive_policy delivery_policy timeout_policy'],
@@ -58,8 +59,8 @@ const sections=[
  ['发言统计','stats period milestone report_at']
 ]
 let contentScene='join'
-const hints={card_default:'放行只允许本次名片修改，仍须通过权限校验。',title_default:'放行只通过内容检查，不代替高风险审批。',appeal_default:'放行表示受理后转交管理员，不自动解禁。',command_default:'放行仅提示标准命令，不直接执行。',message_default:'拒绝会按处罚设置处理。',join_default:'放行会尝试同意申请，请谨慎设置。',llm_all:'关闭时仅检查含预筛词的群消息。开启后检查所有未命中硬规则的文本，可能增加模型费用与审核通知。',llm_rules:'每行一条，最多 12 条。允许则放行，拒绝按消息防护设置处理。',join_llm_rules:'仅规则优先模式生效。允许仍需满足等级门槛，拒绝将直接拒绝申请。',review_group:'请输入一个独立的管理群号，机器人需要加入该群。',review_users:'每行一个 QQ 号，最多 20 人。仅向原群群主和管理员私发。',builtin:'识别常见的引流与刷单广告',words:'每行一个，命中任意一项触发',exempt:'每行一个 QQ 号，跳过消息检查',flood:'窗口内达到此数量判定刷屏，0 关闭',window:'刷屏计数的时间范围，单位秒',night:'北京时间，支持跨日。留空关闭',punish:'需同时开放本群自动操作权限',join_mode:'优先匹配拒绝词，再核对通过回答',report_at:'北京时间，留空不推送',recall:'需单独开放消息管理权限'}
-const names={repeated:'重复发言',confirmed:'已确认',content:'内容规则',default:'默认方式',selected:'已选择',unmatched:'规则未匹配',allow:'放行',deny:'拒绝',dismissed:'判定正常',notify:'审核通知',review_group:'审核群',review_user:'审核私聊',unconfigured:'未配置接收人',fixed:'硬规则',llm:'模型判断',human:'人工审批',mute:'禁言',release:'解禁',join:'入群审核',member:'查询成员',card:'修改名片',lock:'全群禁言',unlock:'解除全群禁言',kick:'踢出成员',blacklist:'拉黑',promote:'设管理员',demote:'取消管理员',notice:'发公告',everyone:'提醒全体',title:'设置头衔',query:'信息查询',review:'人工复核',authorized:'权限通过',hierarchy:'权限不足',verb:'指令识别',message:'消息分析',join_review:'入群审核',simulation:'模拟运行',waiting:'待审批',success:'已完成',simulated:'模拟通过',pending:'执行中',unconfirmed:'待核实',failed:'失败',ignored:'已忽略',expired:'已过期',skipped:'已跳过',blocked:'已拦截',rejected:'已拒绝',suggested:'已建议',observed:'仅记录',word:'命中违禁词',flood:'触发刷屏限制',clear:'未命中',night:'宵禁时段',builtin:'命中广告词',manual:'转人工审核',pass:'通过',reject:'拒绝',exempt:'免检',ignore:'忽略',limited:'已限流',counting:'累计中',protected:'受保护',semantic:'语义判断',no_match:'未匹配',invalid:'参数无效',disabled:'未启用',emergency:'急停',ambiguous:'成员重名',rename:'修改群名',upload:'上传群文件',cleanup:'清理成员',recall:'批量撤回',like:'点赞',poke:'戳一戳',unknown:'待核实'}
+const hints={fuse_limit:'同群一分钟内最多 1 至 3 次消息处罚。超出后暂停消息撤回和禁言，并通知审核会话。',fuse_minutes:'1 至 60 分钟，到期自动恢复。',card_default:'放行只允许本次名片修改，仍须通过权限校验。',title_default:'放行只通过内容检查，不代替高风险审批。',appeal_default:'放行表示受理后转交管理员，不自动解禁。',command_default:'放行仅提示标准命令，不直接执行。',message_default:'拒绝会按处罚设置处理。',join_default:'放行会尝试同意申请，请谨慎设置。',llm_all:'关闭时仅检查含预筛词的群消息。开启后检查所有未命中硬规则的文本，可能增加模型费用与审核通知。',llm_rules:'每行一条，最多 12 条。允许则放行，拒绝按消息防护设置处理。',join_llm_rules:'仅规则优先模式生效。允许仍需满足等级门槛，拒绝将直接拒绝申请。',review_group:'请输入一个独立的管理群号，机器人需要加入该群。',review_users:'每行一个 QQ 号，最多 20 人。仅向原群群主和管理员私发。',builtin:'识别常见的引流与刷单广告',words:'每行一个，命中任意一项触发',exempt:'每行一个 QQ 号，跳过消息检查',flood:'窗口内达到此数量判定刷屏，0 关闭',window:'刷屏计数的时间范围，单位秒',night:'北京时间，支持跨日。留空关闭',punish:'需同时开放本群自动操作权限',join_mode:'优先匹配拒绝词，再核对通过回答',report_at:'北京时间，留空不推送',recall:'需单独开放消息管理权限'}
+const names={paused:'处罚暂停中',tripped:'已触发熔断',repeated:'重复发言',confirmed:'已确认',content:'内容规则',default:'默认方式',selected:'已选择',unmatched:'规则未匹配',allow:'放行',deny:'拒绝',dismissed:'判定正常',notify:'审核通知',review_group:'审核群',review_user:'审核私聊',unconfigured:'未配置接收人',fixed:'硬规则',llm:'模型判断',human:'人工审批',mute:'禁言',release:'解禁',join:'入群审核',member:'查询成员',card:'修改名片',lock:'全群禁言',unlock:'解除全群禁言',kick:'踢出成员',blacklist:'拉黑',promote:'设管理员',demote:'取消管理员',notice:'发公告',everyone:'提醒全体',title:'设置头衔',query:'信息查询',review:'人工复核',authorized:'权限通过',hierarchy:'权限不足',verb:'指令识别',message:'消息分析',join_review:'入群审核',simulation:'模拟运行',waiting:'待审批',success:'已完成',simulated:'模拟通过',pending:'执行中',unconfirmed:'待核实',failed:'失败',ignored:'已忽略',expired:'已过期',skipped:'已跳过',blocked:'已拦截',rejected:'已拒绝',suggested:'已建议',observed:'仅记录',word:'命中违禁词',flood:'触发刷屏限制',clear:'未命中',night:'宵禁时段',builtin:'命中广告词',manual:'转人工审核',pass:'通过',reject:'拒绝',exempt:'免检',ignore:'忽略',limited:'已限流',counting:'累计中',protected:'受保护',semantic:'语义判断',no_match:'未匹配',invalid:'参数无效',disabled:'未启用',emergency:'急停',ambiguous:'成员重名',rename:'修改群名',upload:'上传群文件',cleanup:'清理成员',recall:'批量撤回',like:'点赞',poke:'戳一戳',unknown:'待核实'}
 const tr=v=>names[v]||v
 const keys=()=>Object.keys(state.groups).filter(k=>k!=='*')
 const selected=()=>scope==='*'?keys():[scope]
@@ -172,6 +173,126 @@ function audit(){
  }
 }
 const defaults=()=>scope==='*'?state.defaults||state.groups['*'].effective:state.groups['*'].effective
+const fixedRows=()=>draft.fixed_rules??defaults().fixed_rules??[]
+const fixedScenes={message:'群消息',join:'入群申请',card:'群名片',title:'头衔',appeal:'申诉'}
+const fixedModes={template:'正则模板',contains:'包含关键词',exact:'精确匹配'}
+const fixedActions={human:'人工复核',allow:'放行',deny:'拒绝'}
+function fixedError(rows){
+ if(!Array.isArray(rows)||rows.length>48)return '最多 48 条固定规则'
+ const seen=new Map()
+ for(const [i,r] of rows.entries()){
+  if(!r||!Object.hasOwn(fixedScenes,r.scene)||!Object.hasOwn(fixedModes,r.mode)||!Object.hasOwn(fixedActions,r.action)||typeof r.enabled!=='boolean'||typeof r.value!=='string'||!r.value.trim()||r.value.length>100||(r.mode==='template'&&!Object.hasOwn(state.templates,r.value)))return '第 '+(i+1)+' 条规则无效'
+  const id=JSON.stringify([r.scene,r.mode,r.value.normalize('NFKC').toLowerCase().trim()])
+  if(r.enabled&&seen.has(id))return '第 '+seen.get(id)+' 条与第 '+(i+1)+' 条条件相同，请停用其中一条'
+  if(r.enabled)seen.set(id,i+1)
+ }
+ return ''
+}
+function picker(title,values,current){
+ const select=node('select')
+ select.setAttribute('aria-label',title)
+ for(const [k,v] of Object.entries(values))select.add(new Option(v,k))
+ select.value=current
+ return select
+}
+function fixedEditor(){
+ const root=node('div','','fixed-editor'),rows=fixedRows(),templates=state.templates
+ $('fields').append(root)
+ const intro=node('div','','fixed-head')
+ intro.append(node('strong','按顺序匹配 · '+rows.filter(r=>r.enabled).length+' 条已勾选'),node('span',scope==='*'?'默认模板':'fixed_rules' in draft?'本群独立设置':'继承默认模板'))
+ if(scope!=='*'&&'fixed_rules' in draft)intro.append(button('恢复继承',()=>{delete draft.fixed_rules;fields()},'link'))
+ root.append(intro,node('p','先执行免检、已有名单、违禁词和行为限制。以下规则从上到下匹配，首条命中即结束。新规则默认关闭。'))
+ const names=Object.fromEntries(Object.entries(templates).map(([k,t])=>[k,t[0]]))
+ const error=node('p','','fixed-error')
+ error.setAttribute('role','alert')
+ error.textContent=fixedError(rows)
+ root.append(error)
+ function update(next){draft.fixed_rules=next;fields()}
+ function move(i,j){
+  if(i===j||j<0||j>=rows.length)return
+  const next=rows.slice();next.splice(j,0,...next.splice(i,1));update(next)
+ }
+ let dragging=-1
+ for(const [i,r] of rows.entries()){
+  const row=node('div','','fixed-row')
+  row.draggable=true
+  row.ondragstart=e=>{dragging=i;e.dataTransfer.setData('text/plain',String(i))}
+  row.ondragover=e=>e.preventDefault()
+  row.ondrop=e=>{e.preventDefault();if(dragging>=0)move(dragging,i)}
+  row.ondragend=()=>{dragging=-1}
+  const toggle=node('input')
+  toggle.type='checkbox';toggle.checked=r.enabled;toggle.setAttribute('role','switch');toggle.setAttribute('aria-label','启用第 '+(i+1)+' 条')
+  toggle.onchange=()=>update(rows.map((v,j)=>j===i?{...v,enabled:toggle.checked}:v))
+  const label=node('div','','fixed-label')
+  label.append(node('b',r.mode==='template'?names[r.value]:r.value),node('small',fixedScenes[r.scene]+' · '+fixedModes[r.mode]))
+  const action=picker('第 '+(i+1)+' 条动作',fixedActions,r.action)
+  action.onchange=()=>update(rows.map((v,j)=>j===i?{...v,action:action.value}:v))
+  const controls=node('div','','fixed-controls')
+  const up=button('↑',()=>move(i,i-1)),down=button('↓',()=>move(i,i+1))
+  up.disabled=i===0;down.disabled=i===rows.length-1
+  up.setAttribute('aria-label','上移第 '+(i+1)+' 条');down.setAttribute('aria-label','下移第 '+(i+1)+' 条')
+  const trial=node('div','','fixed-trial')
+  trial.hidden=true
+  const sample=node('input'),out=node('span')
+  sample.value=r.mode==='template'?templates[r.value][2]:r.value
+  sample.setAttribute('aria-label','第 '+(i+1)+' 条试跑内容')
+  sample.oninput=()=>{out.textContent=''}
+  out.setAttribute('aria-live','polite')
+  const testOne=button('检查匹配',async()=>{
+   const text=sample.value
+   testOne.disabled=true
+   try{
+    const data=await api.apiPost('action',{action:'fixed_preview',scope,rule:r,text})
+    if(sample.value===text)out.textContent=data.matched?'已匹配 · '+fixedActions[r.action]:'未匹配'
+   }finally{testOne.disabled=false}
+  },'primary')
+  trial.append(node('small','仅测试本条条件，不启用、不调用模型、不执行动作'),sample,testOne,out)
+  controls.append(up,down,button('编辑',()=>edit(i)),button('单条试跑',()=>{trial.hidden=!trial.hidden;if(!trial.hidden)sample.focus()}),button('删除',()=>update(rows.filter((_,j)=>j!==i))))
+  row.append(node('span',String(i+1).padStart(2,'0')),toggle,label,action,controls)
+  root.append(row,trial)
+ }
+ let index=-1
+ const form=node('div','','fixed-form'),title=node('h3','添加固定规则')
+ const scene=picker('规则场景',fixedScenes,'message'),mode=picker('匹配方式',fixedModes,'template'),template=picker('选择模板',names,'link'),action=picker('命中动作',fixedActions,'human')
+ const value=node('input');value.maxLength=100;value.placeholder='输入要匹配的文本';value.setAttribute('aria-label','匹配文本')
+ const pattern=node('code'),example=node('p'),footer=node('div','','fixed-controls')
+ const submit=button('添加规则',()=>{
+  const r={scene:scene.value,mode:mode.value,action:action.value,value:mode.value==='template'?template.value:value.value.trim(),enabled:index>=0?rows[index].enabled:false}
+  if(!r.value)return note('请填写匹配文本')
+  if(index<0&&rows.length>=48)return note('最多 48 条规则')
+  update(index<0?[...rows,r]:rows.map((v,j)=>j===index?r:v))
+ },'primary')
+ function edit(i){
+  index=i
+  const r=rows[i]
+  scene.value=r.scene;mode.value=r.mode;action.value=r.action
+  if(r.mode==='template')template.value=r.value
+  else value.value=r.value
+  title.textContent='编辑第 '+(i+1)+' 条规则';submit.textContent='应用修改';show();form.scrollIntoView({block:'center'})
+ }
+ function show(){
+  const isTemplate=mode.value==='template'
+  template.hidden=pattern.hidden=!isTemplate;value.hidden=isTemplate
+  const [,regex,sample]=templates[template.value]
+  pattern.textContent=regex
+  example.textContent=(isTemplate?'示例　'+sample+'　·　':'')+'拒绝群消息会按处罚设置处理，联系方式建议先人工复核。'
+ }
+ mode.onchange=template.onchange=show;show()
+ const inputs=node('div','','fixed-inputs')
+ inputs.append(scene,mode,template,value,action)
+ footer.append(submit,button('试跑当前列表',()=>{
+  if(fixedError(rows))return note(fixedError(rows))
+  const r=rows.find(r=>r.enabled&&r.scene===scene.value)||rows.find(r=>r.enabled)
+  if(!r)return note('请先启用至少一条规则，或用单条试跑检查未启用的规则')
+  $('scenario').value=r.scene
+  $('text').value=r.mode==='template'?templates[r.value][2]:r.value
+  $('useModel').checked=false
+  change(scope,'test')
+  $('run').click()
+ }))
+ form.append(title,inputs,pattern,example,footer)
+ root.append(form,node('p','单条试跑可以检查未启用的规则。列表试跑优先选取当前场景首条启用的规则示例，保留原有业务限制。'))
+}
 function changes(){
  const original=state.groups[scope].values
  const changed=Object.keys(labels).filter(k=>JSON.stringify(draft[k])!==JSON.stringify(original[k]))
@@ -199,6 +320,9 @@ function fields(){
   $('fields').append(guide)
  }
  const [category,base,scene]=sections[section]
+ if(category==='固定规则')fixedEditor()
+ const until=data.paused_until
+ if(until>Date.now()/1000)$('fields').prepend(node('div','消息处罚已暂停，预计 '+new Date(until*1000).toLocaleString('zh-CN')+' 恢复','route-guide'))
  const active=category==='内容审核'?contentScene:scene
  let fieldsList=base.split(' ').filter(Boolean)
  if(category==='内容审核'){
@@ -263,7 +387,7 @@ function fields(){
  }
  if(sections[section][0]==='审核通知'){
   const help=node('div','','route-guide')
-  help.append(node('h3','QQ 回复示例'),node('p','审核群：@机器人 批准 编号　　私聊：拒绝 编号　　申诉：处理申诉 编号'),node('p','批准、拒绝、忽略在 15 分钟内有效，申诉复核限 24 小时。高风险操作不能自批。请仅使用内部管理群，群内所有成员都能看到通知。'),node('p','未设置接收人时使用场景默认方式。投递失败不会把审核内容发回原群。模拟模式不推送。入群审核还需配置自动操作授权。'))
+  help.append(node('h3','QQ 回复示例'),node('p','协议返回消息编号时，可引用通知直接回复「批准」「拒绝」「忽略」。审核群：@机器人 批准 编号　　私聊：拒绝 编号　　申诉：处理申诉 编号'),node('p','批准、拒绝、忽略在 15 分钟内有效，申诉复核限 24 小时。高风险操作不能自批。请仅使用内部管理群，群内所有成员都能看到通知。'),node('p','未设置接收人时使用场景默认方式。投递失败不会把审核内容发回原群。模拟模式不推送。入群审核还需配置自动操作授权。'))
   $('fields').append(help)
  }
  $('versions').replaceChildren(new Option('历史版本预览',''))
@@ -339,6 +463,7 @@ $('sync').onclick=run(async()=>{if(dirty)return note('请先保存修改');state
 $('discard').onclick=()=>{draft={...state.groups[scope].values};fields()}
 $('save').onclick=run(async()=>{
  if(!dirty||busy)return
+ if(fixedError(fixedRows()))return note(fixedError(fixedRows()))
  const [bot,gid]=scope.split(':')
  const dest=draft.review_group?.trim(),users=draft.review_users||[]
  if(dest===gid&&gid) return note('不能使用原群作为审核群')
@@ -356,10 +481,11 @@ $('run').onclick=run(async()=>{
  $('run').disabled=true
  try{
  const r=await api.apiPost('action',{action:'test',scope,kind,streak:$('streak').value,use_model:$('useModel').checked,values:{...defaults(),...draft},actor:$('actor').value,text:$('text').value,count:$('count').value,clock:$('clock').value})
- const fixed=kind==='join'?({off:'入群审核关闭',manual:'转下一层',pass:'允许入群',reject:'拒绝入群'})[r.join]:tr(r.rule)
+ const fixed=r.hits?.length?r.hits[0]:kind==='join'?({off:'入群审核关闭',manual:'转下一层',pass:'允许入群',reject:'拒绝入群'})[r.join]:tr(r.rule)
  $('result').replaceChildren(...[["01  硬规则",fixed],["02  LLM 判断",r.model],["03  后续处理",r.human]].map(([title,value])=>{
   const item=node('div');item.append(node('b',title),node('p',value));return item
  }))
+ if(r.hits?.length>1)$('result').append(node('div','以下条件也匹配，因优先级较低未执行：'+r.hits.slice(1).join('；'),'full'))
  }catch(e){$('result').textContent='试跑失败，请检查输入和配置';throw e}
  finally{$('run').disabled=false}
 })
@@ -369,6 +495,7 @@ function preview(obj){
   if(typeof v!==typeof defaults()[k]||Array.isArray(v)!==Array.isArray(defaults()[k]))throw Error('配置类型错误：'+labels[k])
  }
  if(scope==='*'&&(obj.review_group||obj.review_users?.length))throw Error('请单独设置每个群的审核通知')
+ if(obj.fixed_rules&&fixedError(obj.fixed_rules))throw Error(fixedError(obj.fixed_rules))
  draft={...obj};fields();note('预览中，保存后生效')
 }
 $('reset').onclick=run(()=>preview({}))
@@ -394,6 +521,7 @@ run(async()=>{
  if(api.ready)await api.ready()
  await refresh()
  if(location.hash==='#dashboard')change(scope,'dashboard')
+ if(location.hash==='#fixed'){change(keys()[0]||'*','settings');section=sections.findIndex(s=>s[0]==='固定规则');fields()}
  if(location.hash==='#rules')change(keys()[0]||'*','settings')
  if(location.hash==='#test')change(keys()[0]||'*','test')
 })()

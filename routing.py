@@ -43,6 +43,28 @@ class Router:
                 bot INTEGER, gid INTEGER, ticket TEXT, kind TEXT, dest INTEGER,
                 expires INTEGER, PRIMARY KEY(bot,ticket,dest))""")
 
+            db.execute("""CREATE TABLE IF NOT EXISTS review_quotes(
+              bot INTEGER,dest INTEGER,mid TEXT,ticket TEXT,expires INTEGER,
+              PRIMARY KEY(bot,dest,mid))""")
+
+    def quoted(self, bot, chat, actor, parts):
+        replies = [value for kind, value in parts if kind == "reply"]
+        if len(replies) != 1 or any(
+            kind not in ("reply", "at", "text")
+            or (kind == "at" and str(value) != str(bot))
+            for kind, value in parts
+        ):
+            return
+        word = "".join(value for kind, value in parts if kind == "text").strip()
+        if word not in DECISIONS:
+            return
+        with self.store.db() as db:
+            row = db.execute(
+                "SELECT ticket FROM review_quotes WHERE bot=? AND dest=? AND mid=? AND expires>?",
+                (bot, -chat if chat else actor, str(replies[0]), int(time.time())),
+            ).fetchone()
+        return [word, row[0]] if row and row[0] else None
+
     def targets(self, bot, gid):
         cfg = self.store.current(f"{bot}:{gid}")[1]
         result = {int(x) for x in cfg.get("review_users", []) if int(x) != bot}
@@ -85,6 +107,7 @@ class Router:
                     )
         with self.store.db() as db:
             db.execute("DELETE FROM routes WHERE expires<=?", (int(now),))
+            db.execute("DELETE FROM review_quotes WHERE expires<=?", (int(now),))
 
     async def command(self, call, bot, gid, actor, word, target, command, op, cfg):
         now = time.time()
@@ -299,7 +322,20 @@ class Router:
             "limited": "已记录违规，触发处罚限流",
             "protected": "已记录违规，成员受保护或机器人权限不足",
             "blocked": "配置已变化，未执行",
+            "tripped": "已触发处罚熔断，本次未执行",
+            "paused": "处罚暂停中，本次未执行",
         }.get(result, "处罚结果待核实，请查看审计记录")
+
+    async def alert(self, call, bot, gid, minutes):
+        await self.push(
+            call,
+            bot,
+            gid,
+            None,
+            "alert",
+            f"群 {gid} 已达到一分钟内的处罚上限。暂停消息禁言和撤回 {minutes} 分钟，请检查近期命中记录。",
+            "mute",
+        )
 
     async def push(self, call, bot, gid, key, kind, body, op):
         api = OneBot(call, gid)
@@ -348,28 +384,49 @@ class Router:
                 ):
                     return
                 prefix = "@机器人 " if dest < 0 else ""
-                cmd = ("处理申诉 " if kind == "appeal" else "批准 ") + key
+                cmd = ("处理申诉 " if kind == "appeal" else "批准 ") + (key or "")
                 hint = (
                     "24 小时内复核，不自动解除处罚"
                     if kind == "appeal"
                     else "15 分钟内有效，可将批准换成拒绝或忽略"
                 )
-                message = f"【{dict(join='入群审核', appeal='申诉复核', risk='操作审批', message='群消息复核', command='指令复核', card='名片审核')[kind]}】来源群 {gid}\n{safe(body, 520)}\n{prefix}{cmd}\n{hint}"
+                message = f"【{dict(join='入群审核', appeal='申诉复核', risk='操作审批', message='群消息复核', command='指令复核', card='名片审核', alert='处罚暂停')[kind]}】来源群 {gid}\n{safe(body, 520)}\n{prefix}{cmd}\n{hint}"
+                if kind == "alert":
+                    message = "【处罚暂停】" + body
+                else:
+                    message += "\n可直接引用本条回复" + (
+                        "「处理申诉」"
+                        if kind == "appeal"
+                        else "「批准」「拒绝」或「忽略」"
+                    )
                 if dest < 0:
-                    await api.call_private(
+                    result = await api.call_private(
                         "send_group_msg",
                         group_id=-dest,
                         message=message,
                         auto_escape=True,
                     )
                 else:
-                    await api.call_private(
+                    result = await api.call_private(
                         "send_private_msg",
                         user_id=dest,
                         message=message,
                         auto_escape=True,
                     )
+                if kind == "alert":
+                    log(dest, "success")
+                    return
+                mid = result.get("message_id") if isinstance(result, dict) else None
                 with self.store.db() as db:
+                    if mid is not None and re.fullmatch(
+                        r"-?[1-9][0-9]{0,19}", str(mid)
+                    ):
+                        db.execute(
+                            """INSERT INTO review_quotes VALUES(?,?,?,?,?)
+                            ON CONFLICT(bot,dest,mid) DO UPDATE SET ticket=NULL
+                            WHERE ticket!=excluded.ticket""",
+                            (bot, dest, str(mid), key, expires),
+                        )
                     db.execute(
                         "INSERT OR IGNORE INTO routes VALUES(?,?,?,?,?,?)",
                         (bot, gid, key, kind, dest, expires),

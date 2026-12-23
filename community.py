@@ -8,6 +8,7 @@ import time
 from contextlib import closing, contextmanager
 from datetime import datetime, timedelta, timezone
 
+from .fixed import first, validate_rules
 from .onebot import OneBot
 from .policy import resolve
 
@@ -54,6 +55,9 @@ DEFAULT = dict(
     timeout_policy="audit",
     duplicate_limit=0,
     behavior_action="enforce",
+    fixed_rules=[],
+    fuse_limit=3,
+    fuse_minutes=5,
     stats=False,
     llm_rules=[],
     join_llm_rules=[],
@@ -103,6 +107,9 @@ def validate(data):
     for k, v in data.items():
         if type(v) is not type(DEFAULT[k]):
             raise ValueError("配置类型错误")
+        if k == "fixed_rules":
+            validate_rules(v)
+            continue
         if isinstance(v, list) and (
             len(v) > 200
             or any(not isinstance(w, str) or not w.strip() or len(w) > 80 for w in v)
@@ -147,6 +154,8 @@ def validate(data):
         ("join_level", 0, 200),
         ("join_attempts", 0, 100),
         ("newcomer", 0, 3600),
+        ("fuse_limit", 1, 3),
+        ("fuse_minutes", 1, 60),
         ("flood", 0, 100),
         ("duplicate_limit", 0, 100),
         ("window", 1, 600),
@@ -186,6 +195,10 @@ def check(cfg, actor, text, count, clock):
         start, end = cfg["night"].split("-")
         if start <= clock < end or (start > end and (clock >= start or clock < end)):
             return "night"
+    hit = first(cfg, "message", text)
+    if hit:
+        i, row = hit
+        return f"rule:{i}:{row['action']}"
     return "clear"
 
 
@@ -197,6 +210,7 @@ class Community:
         with self.db() as db:
             db.execute("PRAGMA journal_mode=WAL")
             db.executescript("""
+            CREATE TABLE IF NOT EXISTS breakers(scope TEXT PRIMARY KEY,until INTEGER);
             CREATE TABLE IF NOT EXISTS settings(scope TEXT,rev INTEGER,data TEXT,
               PRIMARY KEY(scope,rev));
             CREATE TABLE IF NOT EXISTS attempts(scope TEXT,uid INTEGER,t INTEGER);
@@ -373,7 +387,9 @@ class Community:
                 if len(self.streaks) >= 10000:
                     self.streaks.pop(next(iter(self.streaks)))
                 self.streaks[scope, uid] = (fingerprint, ts, repeat)
-                if reason == "clear" and repeat >= cfg["duplicate_limit"]:
+                if (reason == "clear" or reason.startswith("rule:")) and repeat >= cfg[
+                    "duplicate_limit"
+                ]:
                     reason = "repeated"
             return reason, n
 
@@ -386,9 +402,23 @@ class Community:
         from .semantics import LABELS, candidate
 
         eligible = candidate(config, scope, text, cfg["llm_all"])
-        if not eligible and not any(
-            cfg[k]
-            for k in ("stats", "words", "night", "flood", "builtin", "duplicate_limit")
+        if (
+            not eligible
+            and not any(
+                cfg[k]
+                for k in (
+                    "stats",
+                    "words",
+                    "night",
+                    "flood",
+                    "builtin",
+                    "duplicate_limit",
+                )
+            )
+            and not any(
+                row["enabled"] and row["scene"] == "message"
+                for row in cfg["fixed_rules"]
+            )
         ):
             return
         now = datetime.now(TZ)
@@ -398,6 +428,31 @@ class Community:
             )
         if resolve(config, bot, gid, "mute") != state:
             return
+        if reason.startswith("rule:"):
+            _, number, action = reason.split(":")
+            if action == "allow":
+                reason = "clear"
+                eligible = False
+            elif action == "human":
+                if (
+                    not state.simulate
+                    and hasattr(self, "router")
+                    and scope in config.get("auto_groups", [])
+                    and self.config(scope) == cfg
+                ):
+                    await self.router.flag(
+                        call,
+                        bot,
+                        gid,
+                        uid,
+                        mid,
+                        text,
+                        f"固定规则第 {number} 条",
+                        cfg,
+                        state,
+                        behavior=True,
+                    )
+                return
         if reason == "clear" and eligible and hasattr(self, "semantic"):
             verdict = (
                 await self.semantic.ask(scope, uid, "message", text, cfg["llm_rules"])
@@ -518,6 +573,12 @@ class Community:
             row, result, duration = await asyncio.to_thread(
                 self.reserve, scope, uid, cfg, state, reason, result
             )
+        if (
+            result == "tripped"
+            and hasattr(self, "router")
+            and self.config(scope) == cfg
+        ):
+            await self.router.alert(call, bot, gid, cfg["fuse_minutes"])
         if result == "pending":
             try:
                 if (
@@ -580,7 +641,11 @@ class Community:
             ).fetchall()
             live = [u for u, r in previous if r in ("pending", "success", "unknown")]
             if result == "pending":
-                if uid in live or len(live) >= 3:
+                if db.execute(
+                    "SELECT 1 FROM breakers WHERE scope=? AND until>?", (scope, ts)
+                ).fetchone():
+                    result = "paused"
+                elif uid in live:
                     result = "limited"
                 elif (
                     sum(u == uid and not r.startswith("recall_") for u, r in previous)
@@ -588,6 +653,12 @@ class Community:
                     < cfg["repeat"]
                 ):
                     result = "counting"
+                elif len(live) >= cfg["fuse_limit"]:
+                    db.execute(
+                        "INSERT OR REPLACE INTO breakers VALUES(?,?)",
+                        (scope, ts + cfg["fuse_minutes"] * 60),
+                    )
+                    result = "tripped"
             row = db.execute(
                 "INSERT INTO violations VALUES(?,?,?,?,?)",
                 (scope, uid, ts, reason, result),
@@ -608,6 +679,11 @@ class Community:
                     )
                 ]
                 if scope != "*":
+                    active = db.execute(
+                        "SELECT until FROM breakers WHERE scope=? AND until>?",
+                        (scope, int(time.time())),
+                    ).fetchone()
+                    item["paused_until"] = active[0] if active else 0
                     item["violations"] = db.execute(
                         """SELECT t,uid,reason,result FROM violations
                         WHERE scope=? ORDER BY rowid DESC LIMIT 30""",

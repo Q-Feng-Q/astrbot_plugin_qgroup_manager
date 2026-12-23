@@ -93,6 +93,21 @@ def exercise(folder):
                 "document.getElementById('save').disabled && !document.getElementById('settings').inert"
             )
             assert store.config("10001:12345")["review_users"] == ["123456", "123457"]
+            page.get_by_role("button", name="固定规则", exact=True).click()
+            page.get_by_role("button", name="添加规则", exact=True).click()
+            page.get_by_role("button", name="单条试跑").click()
+            page.get_by_role("button", name="检查匹配").click()
+            page.get_by_text("已匹配 · 人工复核").wait_for()
+            assert not page.get_by_role("switch", name="启用第 1 条").is_checked()
+            page.get_by_role("switch", name="启用第 1 条").check()
+            page.get_by_role("button", name="试跑当前列表").click()
+            page.get_by_text("第 1 条 · 外部网址 · 人工复核").wait_for()
+            page.get_by_role("button", name="群设置", exact=True).click()
+            page.locator("#save").click()
+            page.wait_for_function(
+                "document.getElementById('save').disabled && !document.getElementById('settings').inert"
+            )
+            assert store.config("10001:12345")["fixed_rules"][0]["enabled"]
             page.set_viewport_size({"width": 385, "height": 812})
             assert page.evaluate("document.body.scrollWidth<=innerWidth")
             for btn in page.locator("#tabs button").all():

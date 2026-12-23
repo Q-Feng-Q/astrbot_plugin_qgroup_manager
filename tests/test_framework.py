@@ -65,16 +65,49 @@ class Framework(unittest.IsolatedAsyncioTestCase):
             dict(type="text", data={"text": "群聊统计 30天"}),
         ]
         event = self.event(parts)
-        with patch("astrbot_plugin_qgroup_manager.dashboard.picture", return_value=b"png"):
+        with patch(
+            "astrbot_plugin_qgroup_manager.dashboard.picture", return_value=b"png"
+        ):
             replies = [r async for r in self.plugin.assistant(event)]
         self.assertEqual(type(replies[0].chain[0]).__name__, "Image")
-        with patch("astrbot_plugin_qgroup_manager.dashboard.picture", side_effect=OSError):
+        with patch(
+            "astrbot_plugin_qgroup_manager.dashboard.picture", side_effect=OSError
+        ):
             replies = [r async for r in self.plugin.assistant(self.event(parts))]
         self.assertIn("近 30 天", replies[0].chain[0].text)
         event = self.event(parts)
         event.message_obj.sender.user_id = "10003"
         replies = [r async for r in self.plugin.assistant(event)]
         self.assertIn("仅本群", replies[0].chain[0].text)
+        self.ctx.llm_generate.assert_not_called()
+
+    async def test_quote_from_review_group(self):
+        self.cfg.update(dry_run=False, auto_groups=["10001:12345"])
+        self.plugin.store.save(
+            "10001:12345", 0, dict(join_mode="manual", review_group="88888")
+        )
+
+        async def send(action, **params):
+            if action == "send_group_msg":
+                return {"message_id": 717}
+            if action == "set_group_add_request":
+                return {}
+            return await self.call(action, **params)
+
+        self.api.side_effect = send
+        await self.plugin.review.receive(
+            self.api, 10001, 12345, 10003, "opaque", "hello"
+        )
+        event = self.event(
+            [
+                dict(type="reply", data={"id": "717"}),
+                dict(type="text", data={"text": "通过"}),
+            ]
+        )
+        event.message_obj.group_id = "88888"
+        replies = [r async for r in self.plugin.assistant(event)]
+        self.assertIn("已通过", replies[0].chain[0].text)
+        self.assertTrue(event.is_stopped())
         self.ctx.llm_generate.assert_not_called()
 
     async def test_direct(self):

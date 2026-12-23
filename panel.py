@@ -4,6 +4,7 @@ import sqlite3
 from contextlib import closing
 
 from .community import DEFAULT, check, resolve_fallback, validate
+from .fixed import ACTIONS, TEMPLATES, explain, first
 from .review import classify
 
 
@@ -47,6 +48,7 @@ class Panel:
         return dict(
             groups=groups,
             defaults=DEFAULT,
+            templates=TEMPLATES,
             stop=p.config.get("emergency_stop", True),
             simulate=p.config.get("dry_run", True),
         )
@@ -57,6 +59,13 @@ class Panel:
         if scope != "*" and scope not in p.config.get("enabled_groups", []):
             raise ValueError("群不在管理范围")
         action = body["action"]
+        if action == "fixed_preview":
+            # 单条试跑仅判断条件，不使用保存的配置，不触发外部调用。
+            row = body["rule"]
+            if not isinstance(row, dict) or not isinstance(body["text"], str):
+                raise ValueError
+            cfg = validate({"fixed_rules": [dict(row, enabled=True)]})
+            return dict(matched=bool(first(cfg, row["scene"], body["text"])))
         if action == "dashboard":
             from .dashboard import picture, snapshot, summary
 
@@ -92,13 +101,22 @@ class Panel:
             actor = body["actor"]
             rule = check(cfg, actor, text, int(body["count"]), body["clock"])
             if (
-                rule == "clear"
+                (rule == "clear" or rule.startswith("rule:"))
                 and cfg["duplicate_limit"]
                 and int(body.get("streak", 0)) >= cfg["duplicate_limit"]
             ):
                 rule = "repeated"
             join = classify(cfg, text)
-            kind = body.get("kind")
+            kind = body.get("kind", "message")
+            if rule.startswith("rule:") and kind == "message":
+                action = rule.split(":")[-1]
+                return dict(
+                    rule=ACTIONS[action],
+                    join=join,
+                    model="跳过",
+                    human="转 QQ 人工复核" if action == "human" else "无需推送",
+                    hits=explain(cfg, kind, text),
+                )
             if kind in ("card", "title", "appeal"):
                 from .semantics import hard_content
 
@@ -112,7 +130,10 @@ class Panel:
                 fixed = hard_content(cfg, kind, text)
                 if fixed:
                     return dict(
-                        rule=fixed,
+                        hits=explain(cfg, kind, text)
+                        if not hard_content({**cfg, "fixed_rules": []}, kind, text)
+                        else [],
+                        rule=ACTIONS[fixed],
                         join=join,
                         model="硬规则已判定",
                         human="保留必要的权限检查及安全确认",
@@ -151,6 +172,19 @@ class Panel:
                 join = "reject"
             if is_join and cfg["join_mode"] == "off":
                 join = "off"
+            if is_join and join == "manual" and cfg["join_mode"] == "rules":
+                match = first(cfg, kind, text)
+                if match:
+                    action = match[1]["action"]
+                    return dict(
+                        rule=ACTIONS[action],
+                        join=join,
+                        model="跳过",
+                        human="转 QQ 人工复核"
+                        if action == "human"
+                        else "仍检查入群限制",
+                        hits=explain(cfg, kind, text),
+                    )
             needed = join == "manual" if is_join else False
             eligible = (
                 (needed and cfg["join_mode"] == "rules")

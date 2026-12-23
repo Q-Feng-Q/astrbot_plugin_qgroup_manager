@@ -732,6 +732,127 @@ class Suite(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.calls[-1][0], "send_private_msg")
         self.assertEqual(len(private.friends), 1)
 
+    def fixed_rule(self, **fields):
+        return (
+            dict(
+                scene="message",
+                mode="template",
+                value="link",
+                action="human",
+                enabled=True,
+            )
+            | fields
+        )
+
+    def test_template_examples(self):
+        from astrbot_plugin_qgroup_manager.fixed import TEMPLATES, first
+
+        for key, (_, _, example) in TEMPLATES.items():
+            with self.subTest(key=key):
+                cfg = validate({"fixed_rules": [self.fixed_rule(value=key)]})
+                self.assertTrue(first(cfg, "message", example))
+                self.assertIsNone(first(cfg, "message", "今天一起玩游戏吗"))
+                self.assertIsNone(first(cfg, "join", example))
+        self.assertRaises(
+            ValueError, validate, {"fixed_rules": [self.fixed_rule(value="unknown")]}
+        )
+        self.assertRaises(
+            ValueError,
+            validate,
+            {"fixed_rules": [self.fixed_rule(), self.fixed_rule(action="allow")]},
+        )
+
+    async def test_priority_and_conflicts(self):
+        self.setup_semantic("1")
+        rows = [
+            self.fixed_rule(mode="contains", value="交易", action="allow"),
+            self.fixed_rule(action="deny"),
+        ]
+        self.customize(fixed_rules=rows)
+        text = "交易 https://example.com"
+        await self.sample(text)
+        self.model.assert_not_awaited()
+        self.assertFalse(self.calls)
+        result = await self.panel.action(
+            dict(
+                scope=self.scope,
+                action="test",
+                kind="message",
+                actor="10003",
+                text=text,
+                values=self.store.config(self.scope),
+                count=1,
+                clock="12:00",
+            )
+        )
+        self.assertEqual(len(result["hits"]), 2)
+        self.assertEqual(result["rule"], "放行")
+        self.customize(fixed_rules=rows[::-1])
+        await self.store.process(self.call, self.config, 10001, 12345, 10003, 78, text)
+        self.assertEqual(self.calls[-1][0], "set_group_ban")
+        self.model.assert_not_awaited()
+
+    async def test_fixed_join(self):
+        self.setup_semantic("1")
+        self.customize(fixed_rules=[self.fixed_rule(scene="join", action="deny")])
+        await self.review.receive(
+            self.call, 10001, 12345, 10003, "sample", "https://example.com"
+        )
+        self.assertFalse(self.calls[0][1]["approve"])
+        self.model.assert_not_awaited()
+
+    async def test_fuse(self):
+        self.setup_semantic()
+        self.customize(fuse_limit=1)
+        self.roles.update({10007: "member", 10008: "member"})
+        for uid in (10003, 10007, 10008):
+            await self.store.process(
+                self.call, self.config, 10001, 12345, uid, uid, "刷单"
+            )
+        self.assertEqual(sum(a == "set_group_ban" for a, _ in self.calls), 1)
+        self.assertEqual(sum(a == "send_group_msg" for a, _ in self.calls), 1)
+        self.assertTrue(self.panel.state()["groups"][self.scope]["paused_until"])
+        with self.store.db() as db:
+            self.assertEqual(
+                [
+                    r[0]
+                    for r in db.execute("SELECT result FROM violations ORDER BY rowid")
+                ],
+                ["success", "tripped", "paused"],
+            )
+            db.execute("UPDATE breakers SET until=0")
+            db.execute("UPDATE violations SET t=0")
+        await self.store.process(
+            self.call, self.config, 10001, 12345, 10008, 20000, "刷单"
+        )
+        self.assertEqual(sum(a == "set_group_ban" for a, _ in self.calls), 2)
+
+    async def test_bound_quote(self):
+        self.setup_routes()
+
+        async def send(action, **params):
+            if action.startswith("send_"):
+                return {"message_id": -123 if "group_id" in params else 321}
+            return await self.call(action, **params)
+
+        await self.review.receive(send, 10001, 12345, 10003, "opaque", "hello")
+        key = next(iter(self.review.pending))
+        parts = [("reply", "-123"), ("at", "10001"), ("text", " 通过")]
+        self.assertIsNone(self.router.quoted(10001, 12345, 10002, parts))
+        self.assertIsNone(
+            self.router.quoted(10001, 88888, 10002, parts + [("text", "吧")])
+        )
+        self.assertIsNone(self.router.quoted(10002, 88888, 10002, parts))
+        private = [("reply", "321"), ("text", "拒绝")]
+        self.assertIsNone(self.router.quoted(10001, 0, 10003, private))
+        self.assertEqual(self.router.quoted(10001, 0, 10002, private), ["拒绝", key])
+        args = self.router.quoted(10001, 88888, 10002, parts)
+        self.assertEqual(args, ["通过", key])
+        await self.router.handle(send, 10001, 88888, 10003, args, 1)
+        self.assertFalse(self.calls)
+        await self.router.handle(send, 10001, 88888, 10002, args, 2)
+        self.assertEqual(self.calls[0][0], "set_group_add_request")
+
     async def test_push_and_reply(self):
         self.setup_routes()
         reply = await self.review.receive(

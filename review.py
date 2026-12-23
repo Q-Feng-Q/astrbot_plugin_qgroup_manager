@@ -5,6 +5,7 @@ import time
 from dataclasses import dataclass
 
 from .community import resolve_fallback
+from .fixed import first
 from .onebot import OneBot
 from .policy import resolve
 from .rules import actor_rule
@@ -100,6 +101,14 @@ class Review:
                 "SELECT 1 FROM departed WHERE scope=? AND uid=?", (scope, uid)
             ).fetchone()
         forced = False
+        if decision == "manual" and cfg["join_mode"] == "rules":
+            match = first(cfg, "join", text)
+            if match:
+                action = match[1]["action"]
+                decision = {"allow": "pass", "deny": "reject", "human": "manual"}[
+                    action
+                ]
+                forced = action == "human"
         if str(uid) in cfg["join_block"] or (
             cfg["join_attempts"] and attempts > cfg["join_attempts"]
         ):
@@ -131,13 +140,11 @@ class Review:
         default = (
             resolve_fallback(cfg, "join", hint) if hasattr(self, "router") else "human"
         )
-        if cfg["join_mode"] == "manual" and default != "human":
+        if (cfg["join_mode"] == "manual" or forced) and default != "human":
             default = "ignore"
         if decision == "manual" and default != "human":
             item.layer = "default"
             decision = {"allow": "pass", "deny": "reject", "ignore": "ignore"}[default]
-            if forced and decision == "pass":
-                decision = "ignore"
         if decision == "pass" and cfg["join_level"]:
             try:
                 info = await item.api.call_private(

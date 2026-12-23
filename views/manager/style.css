@@ -132,3 +132,37 @@ footer{position:sticky;bottom:10px;padding:12px 18px;box-shadow:0 5px 24px #1e3a
  .route-guide{padding:14px 15px;overflow-wrap:anywhere}
 }
 @media(max-width:380px){#categories{grid-template-columns:repeat(3,minmax(0,1fr))}}
+
+.fixed-editor{padding:20px 24px}
+.fixed-editor p,.fixed-editor small,.fixed-head span{color:#526889;font-size:13px;line-height:1.7;margin:6px 0 14px}
+.fixed-editor .fixed-error{color:#ba3440}
+.fixed-head,.fixed-controls{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+.fixed-head span{margin:0 0 0 auto}
+.fixed-inputs,.fixed-row{display:grid;align-items:center;gap:12px;grid-template-columns:1fr 1fr 1.5fr 1fr}
+.fixed-row{grid-template-columns:24px 44px 1fr 125px auto;padding:14px 0;border-top:1px solid var(--line)}
+.fixed-row>span{cursor:grab;font-weight:600;color:#5375ab}
+.fixed-row small{display:block;margin:3px 0 0}
+.fixed-row>input{width:19px;height:19px;accent-color:var(--blue)}
+.fixed-label{overflow-wrap:anywhere}
+.fixed-form{padding:20px;background:#f4f7ff;border:1px solid #dce6f8;border-radius:14px;margin-top:16px}
+.fixed-form h3{margin-bottom:14px}
+.fixed-form code{display:block;background:white;color:#234679;padding:12px;border-radius:8px;margin-top:12px;overflow-wrap:anywhere}
+.fixed-editor select,.fixed-editor input:not([type=checkbox]){width:100%;min-width:0}
+.fixed-editor [hidden]{display:none}
+@media(max-width:1060px){
+ .fixed-inputs{grid-template-columns:repeat(2,minmax(0,1fr))}
+ .fixed-row{grid-template-columns:20px 26px 1fr 100px;gap:8px}
+ .fixed-row .fixed-controls{grid-column:1/-1;justify-content:flex-end}
+}
+@media(max-width:600px){
+ .fixed-editor,.fixed-form{padding:12px}
+ .fixed-inputs{gap:8px}
+ .fixed-editor select{padding:7px;font-size:13px}
+ #categories{grid-template-columns:repeat(3,minmax(0,1fr))}
+}
+
+.fixed-trial{background:#f3f7ff;display:grid;grid-template-columns:1fr auto;align-items:center;gap:10px;padding:16px;border-radius:12px;margin:0 0 14px}
+.fixed-trial small,.fixed-trial span{grid-column:1/-1;margin:0;color:#264877}
+.fixed-trial span{color:#17634b;font-weight:600}
+.fixed-trial span:empty{display:none}
+@media(max-width:500px){.fixed-controls button{padding:6px 9px}.fixed-controls{gap:5px}}

@@ -28,7 +28,7 @@ from .semantics import Semantic
 NAME = "astrbot_plugin_qgroup_manager"
 
 
-@register(NAME, "Q-Feng-Q", "Q群管理工具", "v0.6.0")
+@register(NAME, "Q-Feng-Q", "Q群管理工具", "v0.7.0")
 class QGroupManager(Star):
     def __init__(self, context: Context, config=None):
         super().__init__(context)
@@ -169,7 +169,16 @@ class QGroupManager(Star):
         ):
             return
         text = (event.message_str or "").strip()
-        if receipt(text.split()):
+        args = (
+            self.router.quoted(
+                int(event.get_self_id()),
+                0,
+                int(event.get_sender_id()),
+                list(segments(event, At, Plain)),
+            )
+            or text.split()
+        )
+        if receipt(args):
             event.should_call_llm(False)
             event.stop_event()
             reply = await self.router.handle(
@@ -177,7 +186,7 @@ class QGroupManager(Star):
                 int(event.get_self_id()),
                 0,
                 int(event.get_sender_id()),
-                text.split(),
+                args,
                 getattr(event.message_obj, "message_id", None),
             )
             if reply:
@@ -288,6 +297,7 @@ class QGroupManager(Star):
 
             if fallback(self.store.config(scope), "command") != "ignore":
                 args = parse(parts, bot, self.config, manual=True)
+        args = self.router.quoted(bot, gid, actor, parts) or args
         if args and receipt(args):
             event.should_call_llm(False)
             event.stop_event()
