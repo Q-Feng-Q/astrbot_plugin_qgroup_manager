@@ -1,3 +1,4 @@
+from .names import Choices, matches
 from .approvals import Approvals, LABELS, DECISIONS
 from .onebot import OneBot
 from .rules import actor_rule, commands, classify
@@ -7,9 +8,11 @@ import time
 import sqlite3
 from contextlib import closing
 
-HELP = ("群助手 状态｜查成员 QQ号｜改名片 QQ号 新名片｜禁言 QQ号 10分钟｜解禁 QQ号\n"
-        "群助手 全群禁言 或 解除全群禁言 + 理由（刷屏、维护、活动、恢复）\n"
-        "群助手 批准、拒绝或忽略 + 审批编号")
+HELP = ("先在群里 @我，再说指令。@群友 可换成 QQ 号、昵称或群名片，重名时回复“选 序号”。\n"
+        "状态｜查成员 @群友｜改名片 @群友 新名片\n"
+        "禁言 @群友 10分钟｜禁言 10分钟 @群友｜解禁 @群友\n"
+        "全群禁言 维护｜解除全群禁言 恢复（理由也可选刷屏、活动）\n"
+        "批准 编号｜拒绝 编号｜忽略 编号")
 
 
 def duration(value):
@@ -46,6 +49,7 @@ class Manager:
                 db.execute("PRAGMA user_version=2")
             db.commit()
         self.approvals = Approvals(path)
+        self.choices = Choices()
 
     def record(self, *values):
         with closing(sqlite3.connect(self.path)) as db, db:
@@ -101,10 +105,28 @@ class Manager:
         denied = actor_rule(config, bot, gid, actor)
         if denied:
             return finish(denied, "reject", "blocked", "当前账号不可使用管理操作")
+        scope = (bot, gid, actor)
+        chosen = None
+        if args == ["取消选择"]:
+            self.choices.items.pop(scope, None)
+            return finish("cancel_choice", "ignore", "cancelled", "已清除待选操作")
+        if args[0] in ("选", "选择"):
+            chosen = self.choices.get(scope)
+            if not chosen:
+                return finish("expired", "ignore", "skipped", "没有待选操作或已过期")
+            if (len(args) != 2 or not re.fullmatch(r"[1-9][0-9]?", args[1])
+                    or int(args[1]) > len(chosen.members)):
+                return finish("bad_choice", "reject", "blocked", chosen.prompt())
+            selected = list(chosen.members)[int(args[1])-1]
+            self.choices.items.pop(scope)
+            args = list(chosen.args)
+            request_id = chosen.source
         try:
             op = commands(config).get(args[0])
         except ValueError:
             return finish("bad_alias", "reject", "blocked", "指令别名配置有误")
+        if chosen and op != chosen.operation:
+            return finish("changed", "reject", "blocked", "指令已变化，请重新发送")
         unresolved = op is None
         provider = config.get("fallback_provider")
         if unresolved:
@@ -159,7 +181,7 @@ class Manager:
                     return finish("duplicate", "ignore", "skipped", "重复申请或已有任务处理中")
                 return finish("review", "undecided", "waiting",
                               f"{LABELS[op]}（{args[1]}）等待另一位群主或超管审批，15 分钟内有效。"
-                              f"请发送 /群助手 批准 {task_id}，也可将批准换成拒绝或忽略")
+                              f"请发送 @机器人 批准 {task_id}，也可将批准换成拒绝或忽略")
             if not self.approvals.decide(key, bot, gid, actor, decision, request_id):
                 return finish("duplicate", "ignore", "skipped", "任务已处理或已过期")
             if decision != "approve":
@@ -168,11 +190,15 @@ class Manager:
             if op == "card" and not permitted_scope("card_groups"):
                 return finish("card_disabled", "reject", "blocked", "本群未开放改名片")
             try:
-                if len(args) != (3 if op in ("mute", "card") else 2) or not re.fullmatch(
-                    r"[1-9][0-9]{4,11}", args[1]
-                ):
+                if len(args) != (3 if op in ("mute", "card") else 2):
                     raise ValueError
-                target = int(args[1])
+                name = args[1].strip()
+                if not name or len(name) > 80:
+                    raise ValueError
+                if re.fullmatch(r"[1-9][0-9]{4,11}", name):
+                    target = int(name)
+                elif unresolved:
+                    raise ValueError
                 if op == "mute":
                     seconds = duration(args[2])
                     if not 1 <= seconds <= state.limit:
@@ -182,7 +208,32 @@ class Manager:
                     if not re.fullmatch(r"[一-鿿A-Za-z0-9_-]{1,20}", card):
                         raise ValueError
             except ValueError:
-                return finish("invalid", "reject", "blocked", "参数或时长超限，请检查群助手状态\n" + HELP)
+                return finish("invalid", "reject", "blocked", "参数或时长超限，请检查参数或发送 @机器人 状态\n" + HELP)
+            if not target:
+                if name.startswith("名字:") or name.startswith("名字："):
+                    name = name[3:].strip()
+                if not name:
+                    return finish("empty_name", "reject", "blocked", "请提供昵称或群名片")
+                try:
+                    if await api.rank(actor) < 2 and not superuser:
+                        return finish("member", "reject", "blocked", "需要群管理权限")
+                    found = await matches(api, name)
+                except Exception:
+                    return finish("list_failed", "reject", "failed", "无法读取本群成员，请直接 @群友")
+                if policy(op) != state or actor_rule(config, bot, gid, actor):
+                    return finish("changed", "reject", "blocked", "配置已变化，请重试")
+                if chosen:
+                    if (found != chosen.members or chosen.simulate != state.simulate
+                            or time.monotonic() >= chosen.expires):
+                        return finish("changed", "reject", "blocked", "候选、模式已变化或已过期，请重新发送")
+                    target = int(selected)
+                elif not found:
+                    return finish("missing_name", "ignore", "skipped", "未找到同名成员，请检查昵称或直接 @群友")
+                elif len(found) > 1:
+                    prompt = self.choices.begin(scope, args, op, found, request_id, state.simulate)
+                    return finish("ambiguous", "undecided", "waiting", prompt)
+                else:
+                    target = int(next(iter(found)))
             if op != "member" and target in (bot, actor):
                 return finish("protected", "reject", "blocked", "不能操作机器人或自己")
             try:
@@ -207,7 +258,7 @@ class Manager:
             canonical = "禁言" if op == "mute" else "解禁"
             command = " ".join([canonical, *args[1:]])
             return finish("semantic_" + label, "pass", "suggested",
-                          f"未执行。如确认，请发送 /群助手 {command}")
+                          f"未执行。如确认，请发送 @机器人 {command}")
         if state.simulate:
             detail = f" {seconds}秒" if op == "mute" else ""
             return finish("authorized", "pass", "simulated", f"模拟通过，未执行 {args[0]} {target}{detail}")

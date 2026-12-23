@@ -173,7 +173,7 @@ class Tests(unittest.IsolatedAsyncioTestCase):
     async def test_semantic_suggest_only(self):
         reply = await self.probe("安静 10003 60")
         self.model.assert_awaited_once_with("test", "安静")
-        self.assertIn("/群助手 禁言 10003 60", reply)
+        self.assertIn("@机器人 禁言 10003 60", reply)
         for answer in ("release", "ignore", "not valid", None):
             self.assertIsNone(await self.probe("安静 10003 60", answer))
         self.assertFalse(self.writes)
@@ -281,3 +281,63 @@ class Tests(unittest.IsolatedAsyncioTestCase):
         with closing(sqlite3.connect(path)) as db:
             self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (2,))
             self.assertEqual(db.execute("SELECT count(*) FROM approvals").fetchone(), (0,))
+
+    def names(self):
+        self.roles[10005] = "member"
+        self.rows = [
+            dict(user_id=10003, nickname="小明", card="张 三"),
+            dict(user_id=10005, nickname="阿飞", card="小明"),
+        ]
+        original = self.call
+
+        async def listed(action, **kw):
+            if action == "get_group_member_list":
+                return self.rows
+            return await original(action, **kw)
+        self.call = listed
+
+    async def test_names_unique(self):
+        self.names()
+        await self.manage("解禁 阿飞")
+        self.assertEqual(self.writes[0][1]["user_id"], 10005)
+        await self.manage("解禁 小")
+        self.assertEqual(len(self.writes), 1)
+
+    async def test_duplicate_names(self):
+        self.names()
+        prompt = await self.manage("禁言 小明 60")
+        for text in ("2 位", "10003", "10005", "阿飞"):
+            self.assertIn(text, prompt)
+        await self.manage("选 2", user=10003, msg=16)
+        await self.manage("选 2", group=12346, msg=17)
+        await self.manage("选 3", msg=18)
+        self.assertFalse(self.writes)
+        self.rows.reverse()
+        await self.manage("选 2", msg=19)
+        await self.manage("选 1", msg=20)
+        self.assertEqual(self.writes, [("set_group_ban", dict(group_id=12345,
+                          user_id=10005, duration=60))])
+
+    async def test_changed_name(self):
+        self.names()
+        await self.manage("解禁 小明")
+        self.rows.pop()
+        await self.manage("选 2", msg=16)
+        self.assertFalse(self.writes)
+
+    async def test_cancel_and_expiry(self):
+        self.names()
+        await self.manage("解禁 小明")
+        await self.manage("取消选择", msg=16)
+        await self.manage("选 1", msg=17)
+        await self.manage("解禁 小明", msg=18)
+        self.manager.choices.get((10001,12345,10002)).expires = 0
+        await self.manage("选 1", msg=19)
+        self.assertFalse(self.writes)
+
+    async def test_permission_changed(self):
+        self.names()
+        await self.manage("解禁 小明")
+        self.roles[10002] = "member"
+        await self.manage("选 1", msg=16)
+        self.assertFalse(self.writes)

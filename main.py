@@ -4,12 +4,15 @@ from astrbot.api.event import AstrMessageEvent, filter
 from astrbot.api.star import Context, Star, register
 from astrbot.core.utils.astrbot_path import get_astrbot_data_path
 
+from astrbot.api.message_components import At, Plain
+
+from .mentions import parse, segments
 from .manager import Manager
 
 NAME = "astrbot_plugin_qgroup_manager"
 
 
-@register(NAME, "Q-Feng-Q", "Q群管理工具", "v0.2.0")
+@register(NAME, "Q-Feng-Q", "Q群管理工具", "v0.2.1")
 class QGroupManager(Star):
     def __init__(self, context: Context, config=None):
         super().__init__(context)
@@ -27,14 +30,16 @@ class QGroupManager(Star):
         )
         return result.completion_text
 
-    @filter.command("群助手")
+    @filter.event_message_type(filter.EventMessageType.GROUP_MESSAGE, priority=2)
     async def assistant(self, event: AstrMessageEvent):
-        """群助手 帮助、状态、禁言、解禁"""
+        """群内直接 @机器人 后说指令"""
         if event.get_platform_name() != "aiocqhttp" or not event.get_group_id():
+            return
+        args = parse(segments(event, At, Plain), event.get_self_id(), self.config)
+        if args is None:
             return
         event.should_call_llm(False)
         event.stop_event()
-        args = event.message_str.strip().partition("群助手")[2].split()
         reply = await self.manager.handle(
             event.bot.api.call_action, self.config, int(event.get_self_id()),
             int(event.get_group_id()), int(event.get_sender_id()), event.is_admin(), args,

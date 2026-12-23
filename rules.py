@@ -37,7 +37,7 @@ def commands(config):
             raise ValueError
         for word in aliases:
             if (not isinstance(word, str) or not re.fullmatch(r"[\u4e00-\u9fffA-Za-z]{1,24}", word)
-                    or word in ("状态", "帮助") or table.setdefault(word, action) != action):
+                    or word in ("状态", "帮助", "选", "选择", "取消选择") or table.setdefault(word, action) != action):
                 raise ValueError
     return table
 
