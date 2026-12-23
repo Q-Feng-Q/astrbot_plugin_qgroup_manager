@@ -18,7 +18,7 @@
   <div class="caption groupcap">我的群组<button id="sync" aria-label="同步群名" title="同步群名"></button></div>
   <div class="search"><input id="search" placeholder="搜索群名或群号" aria-label="搜索群名或群号"></div>
   <div id="groups"></div>
-  <div class="sidefoot">AstrBot <span>v0.7.0</span></div>
+  <div class="sidefoot">AstrBot <span>v0.7.1</span></div>
 </aside>
 <main>
   <div class="heading"><div><h1 id="title">群管概览</h1><p id="sub">正在连接 AstrBot…</p></div><select id="scope" aria-label="切换管理范围"></select></div>
@@ -30,10 +30,10 @@
     <details class="box"><summary>配置备份与版本恢复</summary>
       <div class="actions"><button id="export">导出配置</button><button id="importBtn">导入预览</button><input type="file" id="import" accept=".json" hidden><select id="versions" aria-label="历史版本"></select><button id="reset">全部恢复继承</button></div>
     </details>
-    <footer><span id="dirty"></span><button id="discard">撤销修改</button><button id="save" class="primary">保存配置</button></footer>
+    <footer hidden><button id="dirty" class="link" aria-label="查看未保存修改"></button><button id="discard">撤销修改</button><button id="save" class="primary">保存配置</button></footer>
   </section>
   <section id="test" class="box" hidden>
-    <div class="boxhead"><h2>三层规则试跑</h2><span>不会处罚或发送 QQ 消息</span></div>
+    <div class="boxhead"><h2>模拟校验</h2><button id="back" class="link">返回规则中心</button></div>
     <div class="tester">
       <label class="full">校验场景<select id="scenario"><option value="message">群消息</option><option value="join">入群回答</option><option value="card">群名片</option><option value="title">头衔</option><option value="appeal">申诉</option></select></label>
       <label>发言人 QQ<input id="actor" value="123456"></label><label>窗口内消息数<input type="number" value="1" min="1" id="count"></label><label>北京时间<input type="time" value="12:00" id="clock"></label>
@@ -50,5 +50,6 @@
   </section>
   <section id="audit" hidden></section>
 </main>
+<dialog id="editor" aria-labelledby="dialogTitle"></dialog>
 <script type="module" src="./app.js"></script>
 </body></html>

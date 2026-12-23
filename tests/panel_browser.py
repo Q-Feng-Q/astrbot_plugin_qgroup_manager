@@ -63,6 +63,12 @@ def exercise(folder):
             assert page.locator(".stat").count() == 4
             assert page.locator(".brand img").evaluate("el=>el.naturalWidth>0")
             page.locator("#groups button").last.click()
+            page.get_by_role("button", name="行为检测", exact=True).click()
+            page.locator("[name=fuse_limit]").fill("4")
+            page.locator("#save").click()
+            page.locator(".field-error").wait_for()
+            page.locator("[name=fuse_limit]").fill("3")
+            page.get_by_role("button", name="消息风控", exact=True).click()
             page.locator("textarea[name=words]").fill("spam")
             page.locator("#save").click()
             page.get_by_text("保存成功").wait_for()
@@ -94,7 +100,15 @@ def exercise(folder):
             )
             assert store.config("10001:12345")["review_users"] == ["123456", "123457"]
             page.get_by_role("button", name="固定规则", exact=True).click()
+            page.get_by_role("button", name="新增规则").click()
+            assert page.locator(".tile").count() == 12
+            page.get_by_role("button", name="外部网址").click()
             page.get_by_role("button", name="添加规则", exact=True).click()
+            page.get_by_role("button", name="查看未保存修改").click()
+            page.get_by_role("button", name="继续编辑").click()
+            page.get_by_role("searchbox", name="搜索固定规则").fill("不存在")
+            assert page.get_by_text("没有符合条件的规则").is_visible()
+            page.get_by_role("button", name="清除筛选").click()
             page.get_by_role("button", name="单条试跑").click()
             page.get_by_role("button", name="检查匹配").click()
             page.get_by_text("已匹配 · 人工复核").wait_for()
@@ -102,7 +116,8 @@ def exercise(folder):
             page.get_by_role("switch", name="启用第 1 条").check()
             page.get_by_role("button", name="试跑当前列表").click()
             page.get_by_text("第 1 条 · 外部网址 · 人工复核").wait_for()
-            page.get_by_role("button", name="群设置", exact=True).click()
+            page.locator("#back").click()
+            assert page.get_by_role("switch", name="启用第 1 条").is_checked()
             page.locator("#save").click()
             page.wait_for_function(
                 "document.getElementById('save').disabled && !document.getElementById('settings').inert"

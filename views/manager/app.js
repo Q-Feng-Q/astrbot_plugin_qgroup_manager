@@ -4,6 +4,11 @@ function node(tag,text='',cls=''){
  const e=document.createElement(tag);e.className=cls;e.textContent=text;return e
 }
 const paths={
+ plus:'M12 5v14 M5 12h14',close:'M6 6l12 12M18 6 6 18',
+ folder:'M3 6h7l2 3h9v11H3z',arrow:'M5 12h14m-6-6 6 6-6 6',
+ rules:'M4 5h16v14H4z M8 9h8M8 13h5',
+ link:'M13 6l2-2a5 5 0 0 1 7 7l-4 4a5 5 0 0 1-7 0M11 18l-2 2a5 5 0 0 1-7-7l4-4a5 5 0 0 1 7 0M8 16l8-8',
+ check:'M5 12l5 5L20 7',
  dashboard:'M3 3v18h18 M7 16v-5 M12 16V5 M17 16V8',
  home:'M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z',
  settings:'M3 6h5m4 0h9M3 18h11m4 0h3M3 12h10m4 0h4M8 4h4v4H8zM13 10h4v4h-4zM14 16h4v4h-4z',
@@ -25,7 +30,7 @@ function icon(name){
  const p=document.createElementNS(e.namespaceURI,'path');p.setAttribute('d',paths[name]);e.append(p);return e
 }
 function glyph(name,tone=''){const e=node('div','','icon '+tone);e.append(icon(name));return e}
-let api,state,scope='*',draft={},page='home',section=0,dirty=false,timer,busy=false,filterType=''
+let api,state,scope='*',draft={},page='home',section=0,dirty=false,timer,busy=false
 function note(text){clearTimeout(timer);$('status').hidden=false;$('status').textContent=text;timer=setTimeout(()=>$('status').hidden=true,3600)}
 const run=fn=>async()=>{try{await fn()}catch(e){note(e.message||'操作失败')}}
 function button(text,fn,cls=''){const b=node('button',text,cls);b.type='button';b.onclick=run(fn);return b}
@@ -61,7 +66,7 @@ const sections=[
 let contentScene='join'
 const hints={fuse_limit:'同群一分钟内最多 1 至 3 次消息处罚。超出后暂停消息撤回和禁言，并通知审核会话。',fuse_minutes:'1 至 60 分钟，到期自动恢复。',card_default:'放行只允许本次名片修改，仍须通过权限校验。',title_default:'放行只通过内容检查，不代替高风险审批。',appeal_default:'放行表示受理后转交管理员，不自动解禁。',command_default:'放行仅提示标准命令，不直接执行。',message_default:'拒绝会按处罚设置处理。',join_default:'放行会尝试同意申请，请谨慎设置。',llm_all:'关闭时仅检查含预筛词的群消息。开启后检查所有未命中硬规则的文本，可能增加模型费用与审核通知。',llm_rules:'每行一条，最多 12 条。允许则放行，拒绝按消息防护设置处理。',join_llm_rules:'仅规则优先模式生效。允许仍需满足等级门槛，拒绝将直接拒绝申请。',review_group:'请输入一个独立的管理群号，机器人需要加入该群。',review_users:'每行一个 QQ 号，最多 20 人。仅向原群群主和管理员私发。',builtin:'识别常见的引流与刷单广告',words:'每行一个，命中任意一项触发',exempt:'每行一个 QQ 号，跳过消息检查',flood:'窗口内达到此数量判定刷屏，0 关闭',window:'刷屏计数的时间范围，单位秒',night:'北京时间，支持跨日。留空关闭',punish:'需同时开放本群自动操作权限',join_mode:'优先匹配拒绝词，再核对通过回答',report_at:'北京时间，留空不推送',recall:'需单独开放消息管理权限'}
 const names={paused:'处罚暂停中',tripped:'已触发熔断',repeated:'重复发言',confirmed:'已确认',content:'内容规则',default:'默认方式',selected:'已选择',unmatched:'规则未匹配',allow:'放行',deny:'拒绝',dismissed:'判定正常',notify:'审核通知',review_group:'审核群',review_user:'审核私聊',unconfigured:'未配置接收人',fixed:'硬规则',llm:'模型判断',human:'人工审批',mute:'禁言',release:'解禁',join:'入群审核',member:'查询成员',card:'修改名片',lock:'全群禁言',unlock:'解除全群禁言',kick:'踢出成员',blacklist:'拉黑',promote:'设管理员',demote:'取消管理员',notice:'发公告',everyone:'提醒全体',title:'设置头衔',query:'信息查询',review:'人工复核',authorized:'权限通过',hierarchy:'权限不足',verb:'指令识别',message:'消息分析',join_review:'入群审核',simulation:'模拟运行',waiting:'待审批',success:'已完成',simulated:'模拟通过',pending:'执行中',unconfirmed:'待核实',failed:'失败',ignored:'已忽略',expired:'已过期',skipped:'已跳过',blocked:'已拦截',rejected:'已拒绝',suggested:'已建议',observed:'仅记录',word:'命中违禁词',flood:'触发刷屏限制',clear:'未命中',night:'宵禁时段',builtin:'命中广告词',manual:'转人工审核',pass:'通过',reject:'拒绝',exempt:'免检',ignore:'忽略',limited:'已限流',counting:'累计中',protected:'受保护',semantic:'语义判断',no_match:'未匹配',invalid:'参数无效',disabled:'未启用',emergency:'急停',ambiguous:'成员重名',rename:'修改群名',upload:'上传群文件',cleanup:'清理成员',recall:'批量撤回',like:'点赞',poke:'戳一戳',unknown:'待核实'}
-const tr=v=>names[v]||v
+const tr=v=>Object.hasOwn(names,v)?names[v]:v
 const keys=()=>Object.keys(state.groups).filter(k=>k!=='*')
 const selected=()=>scope==='*'?keys():[scope]
 const groupName=k=>k==='*'?'默认模板':state.groups[k].name||'群 '+k.split(':')[1]
@@ -70,20 +75,29 @@ function group(k){
  const e=node('div','','pair'), [bot,gid]=k.split(':')
  e.append(node('div',Array.from(groupName(k))[0],'avatar '+['','purple','green','amber'][keys().indexOf(k)%4]),pair(groupName(k),gid));return e
 }
+let ruleQuery='',ruleScope='all',ruleStatus='all',trialId=0
+function openSection(k,title){
+ change(k,'settings')
+ if(k===scope&&page==='settings'){section=sections.findIndex(s=>s[0]===title);fields()}
+}
 function change(k,where=page){
  if(where==='dashboard'&&k==='*')k=keys()[0]||'*'
  if(busy)return
  if(k!==scope){
   if(dirty&&!confirm('放弃当前范围的未保存修改？')){$('scope').value=scope;return}
-  scope=k;draft={...state.groups[k].values};dirty=false;section=0
+  scope=k;draft={...state.groups[k].values};dirty=false
+  if(where!=='settings'||page!=='settings')section=0
+  ruleQuery='';ruleScope=ruleStatus='all';$('useModel').checked=false
  }
- page=where;filterType='';render();window.scrollTo(0,0)
+ page=where;render();window.scrollTo(0,0)
 }
 function nav(){
  $('tabs').replaceChildren()
  for(const [id,title] of Object.entries(pages)){
   const b=button(title,()=>change(scope,id),page===id?'active':'');b.prepend(icon(id))
   b.setAttribute('aria-label',title)
+  if(page===id)b.setAttribute('aria-current','page')
+  if(id==='settings'&&dirty)b.append(node('span','未保存','badge'))
   $('tabs').append(b)
  }
  list()
@@ -106,13 +120,14 @@ function table(root,heads,rows){
  if(!rows.length){root.append(node('p','暂无记录','empty'));return}
  const scroll=node('div','','scroll'),t=node('table'),head=t.insertRow()
  for(const name of heads)head.append(node('th',name))
- for(const row of rows){const tr=t.insertRow();for(const v of row){const td=tr.insertCell();td.append(v??'—');if(String(v).length>28)td.className='wrap'}}
+ for(const row of rows){const tr=t.insertRow();for(const [index,v] of row.entries()){const td=tr.insertCell();td.dataset.label=heads[index];td.append(v??'—');if(String(v).length>28)td.className='wrap'}}
  scroll.append(t);root.append(scroll)
 }
 function rows(key){return selected().flatMap(k=>(state.groups[k][key]||[]).map(row=>[k,...row]))}
 function result(v){return node('span',tr(v),'tag '+({success:'green',waiting:'amber',blocked:'red',failed:'red',observed:'gray',unconfirmed:'amber'}[v]||''))}
 function local(utc){return new Date(utc.replace(' ','T')+'Z').toLocaleString('zh-CN',{hour12:false})}
 function records(root,limit){
+ root.classList.add('records')
  const data=rows('audit').sort((a,b)=>b[1].localeCompare(a[1])).slice(0,limit)
  table(root,['时间','群组','操作人','操作','目标','判定','结果'],data.map(([k,t,u,v,act,r,out])=>[local(t),groupName(k),u===-1?'面板':u||'系统',tr(act),v||'—',tr(r),result(out)]))
 }
@@ -125,22 +140,34 @@ function home(){
  ['管理群组',selected().length,'users','','settings'],['已配审核通知',selected().filter(k=>hasRoute(k)).length,'chat','amber','route'],
  ['今日规则记录',selected().reduce((sum,k)=>sum+(state.groups[k].today_rules??0),0),'shield','green','audit'],
  ['今日模型调用',models,'spark','purple','audit']]){
-  const b=button('',()=>dest==='route'?openRoute(scope==='*'?keys()[0]:scope):change(scope,dest),'stat'),label=node('div');label.append(node('span',title),node('strong',n));b.append(glyph(img,tone),label);stats.append(b)
+  const b=button('',()=>dest==='route'?openRoute(scope):change(scope,dest),'stat'),label=node('div');label.append(node('span',title),node('strong',n));b.append(glyph(img,tone),label);stats.append(b)
  }
- const split=node('div','','split'),groups=box('群组管理','默认模板',()=>change('*','settings')),todo=box('审核通知')
- const data=selected().map(k=>{
-  const g=state.groups[k]
-  return [group(k),k.split(':')[0],node('span',({off:'关闭',manual:'人工审核',rules:'规则优先'})[g.effective.join_mode],'pill '+(g.effective.join_mode==='off'?'gray':'green')),button('设置',()=>change(k,'settings'),'link')]
- })
- table(groups,['群组','机器人','入群审核','操作'],data)
+ const split=node('div','','split'),groups=box('管理群组','默认模板',()=>openSection('*','消息风控')),quick=box('常用操作')
+ const target=scope==='*'?keys()[0]:scope
+ const roster=node('div','','roster')
  for(const k of selected()){
-  const v=state.groups[k].values
-  const summary=[v.review_group?'审核群 '+v.review_group:'',v.review_users?.length?v.review_users.length+' 位私聊接收人':''].filter(Boolean).join(' · ')
-  const b=button('',()=>openRoute(k),'line')
-  b.append(glyph('chat',summary?'green':'amber'),pair(groupName(k),summary||'未配置 · 点击设置'),node('strong',''),icon('right'));todo.append(b)
+  const g=state.groups[k],v=g.effective
+  const entry=node('div','','roster-row')
+  const info=button('',()=>openSection(k,'消息风控'),'group-info')
+  const identity=group(k)
+  identity.querySelector('small').textContent+='  ·  机器人 '+k.split(':')[0]
+  info.append(identity)
+  const status=node('span',g.paused_until>Date.now()/1000?'处罚暂停':({off:'入群审核关闭',manual:'人工审核',rules:'规则优先'})[v.join_mode],'pill '+(g.paused_until>Date.now()/1000?'red':v.join_mode==='off'?'gray':'green'))
+  const route=button(hasRoute(k)?'审核通知':'去配置',()=>openRoute(k),'route-link')
+  route.prepend(icon('chat'));route.title='审核通知 · '+groupName(k)
+  const edit=button('设置',()=>openSection(k,'消息风控'),'link')
+  edit.append(icon('right'));entry.append(info,status,route,edit);roster.append(entry)
  }
- if(!selected().length)todo.append(node('p','请先添加管理群','empty'))
- split.append(groups,todo)
+ if(!selected().length)roster.append(node('p','请先在插件配置中添加管理群','empty'))
+ groups.append(roster)
+ for(const [img,name,desc,go,tone] of [
+  ['rules','固定规则',scope==='*'?'编辑默认模板与匹配顺序':'选择正则模板，调整优先级',()=>openSection(scope,'固定规则'),''],
+  ['test','规则试跑','用样例检查匹配结果',()=>change(scope,'test'),'purple'],
+  ['chat','审核通知',target?'设置审核群和私聊接收人':'需先添加管理群',()=>openRoute(scope),'green']
+ ]){
+  const b=button('',go,'line');b.append(glyph(img,tone),pair(name,desc),node('strong',''),icon('right'));quick.append(b)
+ }
+ split.append(groups,quick)
  const recent=box('近期操作','全部记录',()=>change(scope,'audit'));records(recent,6)
  root.append(stats,split,recent)
 }
@@ -161,6 +188,10 @@ function audit(){
  input.setAttribute('aria-label',input.placeholder)
  input.oninput=()=>{for(const table of root.querySelectorAll('table')){
   for(const row of [...table.rows].slice(1))row.hidden=!row.textContent.toLowerCase().includes(input.value.trim().toLowerCase())
+  const box=table.closest('.box')
+  let empty=box.querySelector('.no-match')
+  if(!empty){empty=node('p','没有匹配的记录','empty no-match');box.append(empty)}
+  empty.hidden=[...table.rows].slice(1).some(r=>!r.hidden)
  }}
  root.append(input)
  const log=box('处理记录');records(log,Infinity);root.append(log)
@@ -195,13 +226,95 @@ function picker(title,values,current){
  select.value=current
  return select
 }
+const dialog=$('editor')
+function showDialog(title,body,actions){
+ const head=node('div','','dialog-head')
+ const h=node('h2',title);h.id='dialogTitle'
+ const close=button('',()=>dialog.close(),'bare')
+ close.append(icon('close'));close.setAttribute('aria-label','关闭')
+ head.append(h,close)
+ dialog.replaceChildren(head,body,actions)
+ dialog.showModal()
+}
+function ruleDialog(rows,index,update){
+ const original=rows[index]
+ const body=node('div','','rule-body'),actions=node('div','','dialog-actions')
+ const scene=picker('规则场景',fixedScenes,original?.scene|| (ruleScope==='all'?'message':ruleScope))
+ const mode=picker('匹配方式',fixedModes,original?.mode||'template')
+ const action=picker('命中动作',fixedActions,original?.action||'human')
+ const value=node('input')
+ value.maxLength=100;value.placeholder='填写需要匹配的文本';value.setAttribute('aria-label','匹配文本')
+ if(original&&original.mode!=='template')value.value=original.value
+ const label=(text,input)=>{const item=node('label',text);item.append(input);return item}
+ const top=node('div','','rule-options')
+ top.append(label('使用场景',scene),label('匹配方式',mode),label('命中后',action))
+ const library=node('div','','library'),tiles=node('div','','tiles'),example=node('div','','sample-box')
+ const details=node('details'),pattern=node('code')
+ details.append(node('summary','查看正则表达式'),pattern)
+ library.append(node('h3','选择模板'),tiles,example,details)
+ let chosen=original?.mode==='template'?original.value:Object.keys(state.templates)[0]
+ function select(id){
+  chosen=id
+  for(const b of tiles.children)b.setAttribute('aria-pressed',String(b.dataset.id===id))
+  pattern.textContent=state.templates[id][1]
+  example.replaceChildren(node('span','匹配示例'),node('b',state.templates[id][2]))
+ }
+ for(const [id,[name]] of Object.entries(state.templates)){
+  const b=button(name,()=>select(id),'tile')
+  b.dataset.id=id;b.prepend(icon(({link:'link',short:'link',invite:'users',group:'users',phone:'chat',wechat:'chat',email:'chat',spam:'rules'})[id]||'shield'))
+  tiles.append(b)
+ }
+ select(chosen)
+ const hint=node('p'),error=node('div','','fixed-error')
+ error.setAttribute('role','alert')
+ function updateForm(){
+  library.hidden=mode.value!=='template';value.hidden=!library.hidden
+  hint.textContent=({human:'转给 QQ 管理员处理，请确认已配置审核通知。',allow:'命中后放行，仍保留权限检查和必要审批。',deny:scene.value==='message'?'命中后按本群处罚设置处理，请先试跑。':'命中后拒绝，请核对匹配范围。'})[action.value]
+  error.textContent=''
+ }
+ mode.onchange=action.onchange=scene.onchange=updateForm;updateForm()
+ body.append(top,library,value,hint,error)
+ actions.append(node('small',original?'应用后请保存配置':'新规则默认关闭'),button('取消',()=>dialog.close()),button(original?'应用修改':'添加规则',()=>{
+  const r={scene:scene.value,mode:mode.value,action:action.value,value:mode.value==='template'?chosen:value.value.trim(),enabled:original?.enabled??false}
+  if(!r.value){error.textContent='请填写匹配文本';value.focus();return}
+  const next=original?rows.map((v,j)=>j===index?r:v):[...rows,r]
+  const problem=fixedError(next)
+  if(problem){error.textContent=problem;return}
+  dialog.close();ruleQuery='';ruleScope=ruleStatus='all';update(next)
+  const row=document.querySelectorAll('.fixed-row')[original?index:next.length-1]
+  row?.scrollIntoView({block:'center'})
+  row?.classList.add('fresh')
+ },'primary'))
+ showDialog(original?'编辑第 '+(index+1)+' 条规则':'添加固定规则',body,actions)
+}
 function fixedEditor(){
  const root=node('div','','fixed-editor'),rows=fixedRows(),templates=state.templates
  $('fields').append(root)
  const intro=node('div','','fixed-head')
- intro.append(node('strong','按顺序匹配 · '+rows.filter(r=>r.enabled).length+' 条已勾选'),node('span',scope==='*'?'默认模板':'fixed_rules' in draft?'本群独立设置':'继承默认模板'))
+ const add=button('新增规则',()=>ruleDialog(rows,-1,update),'primary')
+ add.prepend(icon('plus'))
+ const preview=button('试跑当前列表',()=>{
+  if(fixedError(rows))return note(fixedError(rows))
+  const r=rows.find((r,i)=>r.enabled&&!entries[i].row.hidden)
+  if(!r)return note('先启用一条可见规则，或用单条试跑检查关闭的规则')
+  $('scenario').value=r.scene
+  $('text').value=r.mode==='template'?templates[r.value][2]:r.value
+  $('useModel').checked=false
+  change(scope,'test');$('run').click()
+ })
+ preview.prepend(icon('test'))
+ const search=node('input');search.type='search';search.placeholder='搜索规则名称或关键词';search.value=ruleQuery
+ search.setAttribute('aria-label','搜索固定规则')
+ const kind=picker('筛选场景',{all:'全部场景',...fixedScenes},ruleScope)
+ const status=picker('筛选状态',{all:'全部状态',on:'已启用',off:'未启用'},ruleStatus)
+ const tools=node('div','','rule-tools')
+ const count=node('span'),entries=[]
+ const empty=node('div','','empty')
+ intro.append(count,node('span',scope==='*'?'默认模板':'fixed_rules' in draft?'仅本群':'继承模板','pill gray'))
  if(scope!=='*'&&'fixed_rules' in draft)intro.append(button('恢复继承',()=>{delete draft.fixed_rules;fields()},'link'))
- root.append(intro,node('p','先执行免检、已有名单、违禁词和行为限制。以下规则从上到下匹配，首条命中即结束。新规则默认关闭。'))
+ const buttons=node('div','','rule-buttons');buttons.append(preview,add);intro.append(buttons)
+ tools.append(search,kind,status)
+ root.append(intro,tools)
  const names=Object.fromEntries(Object.entries(templates).map(([k,t])=>[k,t[0]]))
  const error=node('p','','fixed-error')
  error.setAttribute('role','alert')
@@ -222,7 +335,11 @@ function fixedEditor(){
   row.ondragend=()=>{dragging=-1}
   const toggle=node('input')
   toggle.type='checkbox';toggle.checked=r.enabled;toggle.setAttribute('role','switch');toggle.setAttribute('aria-label','启用第 '+(i+1)+' 条')
-  toggle.onchange=()=>update(rows.map((v,j)=>j===i?{...v,enabled:toggle.checked}:v))
+  toggle.onchange=()=>{
+   update(rows.map((v,j)=>j===i?{...v,enabled:toggle.checked}:v))
+   const replacement=document.querySelectorAll('.fixed-row')[i]
+   if(!replacement.hidden)replacement.querySelector('input').focus({preventScroll:true})
+  }
   const label=node('div','','fixed-label')
   label.append(node('b',r.mode==='template'?names[r.value]:r.value),node('small',fixedScenes[r.scene]+' · '+fixedModes[r.mode]))
   const action=picker('第 '+(i+1)+' 条动作',fixedActions,r.action)
@@ -247,60 +364,64 @@ function fixedEditor(){
    }finally{testOne.disabled=false}
   },'primary')
   trial.append(node('small','仅测试本条条件，不启用、不调用模型、不执行动作'),sample,testOne,out)
-  controls.append(up,down,button('编辑',()=>edit(i)),button('单条试跑',()=>{trial.hidden=!trial.hidden;if(!trial.hidden)sample.focus()}),button('删除',()=>update(rows.filter((_,j)=>j!==i))))
-  row.append(node('span',String(i+1).padStart(2,'0')),toggle,label,action,controls)
+  controls.append(up,down,button('编辑',()=>ruleDialog(rows,i,update)),button('单条试跑',()=>{trial.hidden=!trial.hidden;if(!trial.hidden)sample.focus()}),button('删除',()=>{if(confirm('从列表移除第 '+(i+1)+' 条规则？保存配置后生效。'))update(rows.filter((_,j)=>j!==i))},'danger'))
+  action.className='choice '+r.action
+  const indexLabel=node('span',String(i+1).padStart(2,'0'),'position')
+  const marker=glyph(r.mode==='template'?'shield':'rules',r.mode==='template'?'':'purple')
+  label.prepend(marker)
+  row.append(indexLabel,toggle,label,action,controls)
+  entries.push({row,trial,r,up,down,i})
   root.append(row,trial)
  }
- let index=-1
- const form=node('div','','fixed-form'),title=node('h3','添加固定规则')
- const scene=picker('规则场景',fixedScenes,'message'),mode=picker('匹配方式',fixedModes,'template'),template=picker('选择模板',names,'link'),action=picker('命中动作',fixedActions,'human')
- const value=node('input');value.maxLength=100;value.placeholder='输入要匹配的文本';value.setAttribute('aria-label','匹配文本')
- const pattern=node('code'),example=node('p'),footer=node('div','','fixed-controls')
- const submit=button('添加规则',()=>{
-  const r={scene:scene.value,mode:mode.value,action:action.value,value:mode.value==='template'?template.value:value.value.trim(),enabled:index>=0?rows[index].enabled:false}
-  if(!r.value)return note('请填写匹配文本')
-  if(index<0&&rows.length>=48)return note('最多 48 条规则')
-  update(index<0?[...rows,r]:rows.map((v,j)=>j===index?r:v))
- },'primary')
- function edit(i){
-  index=i
-  const r=rows[i]
-  scene.value=r.scene;mode.value=r.mode;action.value=r.action
-  if(r.mode==='template')template.value=r.value
-  else value.value=r.value
-  title.textContent='编辑第 '+(i+1)+' 条规则';submit.textContent='应用修改';show();form.scrollIntoView({block:'center'})
+ root.append(empty)
+ function filter(){
+  ruleQuery=search.value;ruleScope=kind.value;ruleStatus=status.value
+  const filtered=!!ruleQuery.trim()||ruleScope!=='all'||ruleStatus!=='all'
+  let n=0
+  for(const {row,trial,r,up,down,i} of entries){
+   row.hidden=(ruleScope!=='all'&&ruleScope!==r.scene)||(ruleStatus!=='all'&&r.enabled!==(ruleStatus==='on'))||!row.querySelector('b').textContent.toLowerCase().includes(ruleQuery.trim().toLowerCase())
+   if(row.hidden)trial.hidden=true
+   else n++
+   row.draggable=!filtered
+   up.disabled=filtered||i===0;down.disabled=filtered||i===rows.length-1
+  }
+  count.textContent=(filtered?'匹配 '+n+' / '+rows.length+' 条':'共 '+rows.length+' 条')+'　已启用 '+rows.filter(r=>r.enabled).length+' 条'
+  empty.hidden=!!n
+  empty.replaceChildren(node('strong',rows.length?'没有符合条件的规则':'还没有固定规则'),node('p',rows.length?'试试其他关键词或清除筛选。':'从 12 个正则模板开始，也可以按关键词或完整文本匹配。'))
+  if(filtered)empty.append(button('清除筛选',()=>{search.value='';kind.value=status.value='all';filter()},'link'))
  }
- function show(){
-  const isTemplate=mode.value==='template'
-  template.hidden=pattern.hidden=!isTemplate;value.hidden=isTemplate
-  const [,regex,sample]=templates[template.value]
-  pattern.textContent=regex
-  example.textContent=(isTemplate?'示例　'+sample+'　·　':'')+'拒绝群消息会按处罚设置处理，联系方式建议先人工复核。'
- }
- mode.onchange=template.onchange=show;show()
- const inputs=node('div','','fixed-inputs')
- inputs.append(scene,mode,template,value,action)
- footer.append(submit,button('试跑当前列表',()=>{
-  if(fixedError(rows))return note(fixedError(rows))
-  const r=rows.find(r=>r.enabled&&r.scene===scene.value)||rows.find(r=>r.enabled)
-  if(!r)return note('请先启用至少一条规则，或用单条试跑检查未启用的规则')
-  $('scenario').value=r.scene
-  $('text').value=r.mode==='template'?templates[r.value][2]:r.value
-  $('useModel').checked=false
-  change(scope,'test')
-  $('run').click()
- }))
- form.append(title,inputs,pattern,example,footer)
- root.append(form,node('p','单条试跑可以检查未启用的规则。列表试跑优先选取当前场景首条启用的规则示例，保留原有业务限制。'))
+ search.oninput=kind.onchange=status.onchange=filter;filter()
+ root.append(node('p','按顺序匹配，首条命中即结束。拖动或使用箭头排序，筛选时暂停排序。','order-tip'))
 }
 function changes(){
  const original=state.groups[scope].values
  const changed=Object.keys(labels).filter(k=>JSON.stringify(draft[k])!==JSON.stringify(original[k]))
  dirty=!!changed.length
+ $('dirty').parentElement.hidden=!dirty
+ for(const row of $('fields').querySelectorAll('.field')){
+  row.classList.toggle('modified',changed.includes(row.querySelector('[name]')?.name))
+ }
+ const link=$('tabs').querySelector('[aria-label="群设置"]')
+ if(link){
+  link.querySelector('.badge')?.remove()
+  if(dirty)link.append(node('span','未保存','badge'))
+ }
+ $('dirty').onclick=()=>{
+  const body=node('div','','diff-list'),actions=node('div','','dialog-actions')
+  const display=(v,k)=>v===undefined?'未单独设置':typeof v==='boolean'?(v?'开启':'关闭'):Array.isArray(v)?v.map(r=>typeof r==='string'?r:fixedScenes[r.scene]+' · '+(r.mode==='template'?state.templates[r.value]?.[0]:r.value)+' · '+fixedActions[r.action]+(r.enabled?'':'（关闭）')).join('、')||'空列表':v===''?'未设置':choices[k]?.[v]??({off:'关闭',rules:'规则优先',manual:'人工审核'})[v]??tr(v)
+  for(const k of changed){
+   const row=node('div')
+   row.append(node('b',labels[k]),node('small','修改前　'+display(original[k]??defaults()[k],k)),node('p','修改后　'+display(draft[k]??defaults()[k],k)+(draft[k]===undefined?'（恢复继承）':'')))
+   body.append(row)
+  }
+  actions.append(button('继续编辑',()=>dialog.close(),'primary'))
+  showDialog('待保存修改 · '+(scope==='*'?'默认模板':groupName(scope)),body,actions)
+ }
  $('save').disabled=$('discard').disabled=!dirty||busy
- $('dirty').textContent=dirty?'已修改 '+changed.length+' 项':'配置已保存'
+ $('save').textContent=busy?'保存中…':'保存配置'
+ $('dirty').textContent=dirty?'查看 '+changed.length+' 项修改':'配置已保存'
  $('dirty').title=changed.map(k=>labels[k]).join('、')
- $('result').textContent=''
+ trialId++;$('result').textContent=''
 }
 function fields(){
  const data=state.groups[scope]
@@ -343,10 +464,10 @@ function fields(){
  const guideText=helpText[active]||({'行为检测':'刷屏、重复消息和宵禁按数值判断，不调用模型。重复发言按同一成员相邻两次的间隔计算，重启后重新计数。','默认处理策略':'各场景的默认方式在对应页设置。跳过关闭的层。模型异常默认优先转人工，无法转交时忽略。通知失败和超时不会自动执行。'})[category]
  if(guideText){
   const guide=node('div','','route-guide')
-  guide.append(node('h3',scenes[active]||category),node('p',guideText))
+  guide.append(node('p',guideText))
   if(sceneKeys[active]){
-   guide.append(node('p','硬规则 → LLM 匹配 → QQ 人工复核。匹配即结束，关闭人工或无接收人时使用默认方式。'))
-   if(active!=='command')guide.append(node('p','模型规则每行一条，以「允许：」或「拒绝：」开头。需配置 fallback_provider、semantic_groups。'))
+   const more=node('details');more.append(node('summary','规则顺序与配置说明'),node('p','硬规则 → LLM 匹配 → QQ 人工复核。匹配即结束，关闭人工或无接收人时使用默认方式。'));guide.append(more)
+   if(active!=='command')more.append(node('p','模型规则每行一条，以「允许：」或「拒绝：」开头。需配置 fallback_provider、semantic_groups。'))
    fieldsList.push(...sceneKeys[active])
   }
   $('fields').append(guide)
@@ -375,7 +496,7 @@ function fields(){
   }
   row.append(label,el)
   function origin(){
-   if(row.children.length>2)row.lastElementChild.remove()
+   if(row.children.length>2)row.children[2].remove()
    if(key.startsWith('review_')){row.append(node('span','仅本群'));return}
    row.append(scope==='*'?node('span','默认值'):key in draft?button('恢复继承',()=>{delete draft[key];fields()},'link'):node('span','继承模板'))
   }
@@ -398,6 +519,7 @@ function render(){
  $('mode').textContent=state.stop?'全局急停':state.simulate?'全局模拟':'全局允许执行'
  $('mode').className=state.stop?'red':state.simulate?'amber':'green'
  $('crumb').textContent=pages[page]
+ if(page==='test'){testForm();$('useModel').checked=false}
  $('title').textContent=page==='home'?'群管概览':page==='settings'?'规则中心':pages[page]
  $('sub').textContent=({
   dashboard:'群主或管理员可在本群发送「@机器人 群聊统计」或「@机器人 群聊统计 30天」查看同款图片。',
@@ -418,7 +540,7 @@ function render(){
  if(page==='settings')fields()
 
  if(page==='audit')audit()
- $('result').textContent=''
+ trialId++;$('result').textContent=''
 }
 let days=7, chartRequest=0
 $('week').onclick=()=>{days=7;drawDashboard()}
@@ -460,9 +582,40 @@ $('refresh').append(icon('refresh'));$('sync').append(icon('refresh'))
 document.querySelector('.search').prepend(icon('search'))
 $('refresh').onclick=run(()=>refresh());$('search').oninput=list
 $('sync').onclick=run(async()=>{if(dirty)return note('请先保存修改');state=await api.apiPost('action',{action:'sync',scope});if(!state.groups[scope])scope='*';draft={...state.groups[scope].values};render();note('已同步已连接机器人的群名')})
-$('discard').onclick=()=>{draft={...state.groups[scope].values};fields()}
+$('discard').onclick=()=>{if(!confirm('撤销当前范围内所有未保存的修改？'))return;draft={...state.groups[scope].values};fields()}
+function validateDraft(){
+ const bounds={flood:[0,100],duplicate_limit:[0,100],window:[1,600],seconds:[1,3600],repeat:[1,10],fuse_limit:[1,3],fuse_minutes:[1,60],newcomer:[0,3600],join_level:[0,200],join_attempts:[0,100],milestone:[0,100000],votes:[0,100]}
+ function invalid(key,msg){
+  const i=sections.findIndex(s=>s[1].split(' ').includes(key))
+  if(i!==-1)section=i
+  else{
+   section=sections.findIndex(s=>s[0]==='内容审核')
+   contentScene=['card','appeal','title'].includes(key.split('_')[0])?key.split('_')[0]:'join'
+  }
+  fields()
+  const input=$('field-'+key)
+  if(input){
+   input.setAttribute('aria-invalid','true')
+   input.closest('.field').append(node('p',msg,'field-error'))
+   input.focus({preventScroll:true});input.scrollIntoView({block:'center'})
+   input.addEventListener('input',()=>{input.removeAttribute('aria-invalid');input.closest('.field').querySelector('.field-error')?.remove()},{once:true})
+  }else note(msg)
+  return false
+ }
+ for(const [key,value] of Object.entries(draft)){
+  if(bounds[key]){
+   const [lo,hi]=bounds[key]
+   if(!Number.isInteger(value)||value<lo||value>hi)return invalid(key,'请输入 '+lo+' 至 '+hi+' 之间的整数')
+  }
+  if(key.endsWith('llm_rules')&&(value.length>12||value.some(rule=>!/^(允许|拒绝)[：:]\s*\S/.test(rule))))return invalid(key,'每行以「允许：」或「拒绝：」开头，最多 12 条')
+  if(key==='night'&&value&&!/^(?:[01]\d|2[0-3]):[0-5]\d-(?:[01]\d|2[0-3]):[0-5]\d$/.test(value))return invalid(key,'请按 23:00-06:00 的格式填写时间段')
+  if(Array.isArray(value)&&key!=='fixed_rules'&&(value.length>200||value.some(s=>Array.from(s).length>80)))return invalid(key,'每行最多 80 字，最多 200 行')
+ }
+ return true
+}
 $('save').onclick=run(async()=>{
  if(!dirty||busy)return
+ if(!validateDraft())return
  if(fixedError(fixedRows()))return note(fixedError(fixedRows()))
  const [bot,gid]=scope.split(':')
  const dest=draft.review_group?.trim(),users=draft.review_users||[]
@@ -475,18 +628,27 @@ $('save').onclick=run(async()=>{
   draft={...state.groups[scope].values};dirty=false;render();note('保存成功')
  }finally{busy=false;$('settings').inert=false;changes()}
 })
+$('back').onclick=()=>change(scope,'settings')
+function testForm(){
+ for(const id of ['count','clock','streak'])$(id).closest('label').hidden=$('scenario').value!=='message'
+ $('back').textContent=dirty?'返回规则中心 · 有未保存修改':'返回规则中心'
+ trialId++;$('result').replaceChildren()
+}
+$('test').addEventListener('input',testForm)
 $('run').onclick=run(async()=>{
  const kind=$('scenario').value
  $('result').textContent='正在校验…'
+ const request=++trialId
  $('run').disabled=true
  try{
  const r=await api.apiPost('action',{action:'test',scope,kind,streak:$('streak').value,use_model:$('useModel').checked,values:{...defaults(),...draft},actor:$('actor').value,text:$('text').value,count:$('count').value,clock:$('clock').value})
+ if(request!==trialId)return
  const fixed=r.hits?.length?r.hits[0]:kind==='join'?({off:'入群审核关闭',manual:'转下一层',pass:'允许入群',reject:'拒绝入群'})[r.join]:tr(r.rule)
  $('result').replaceChildren(...[["01  硬规则",fixed],["02  LLM 判断",r.model],["03  后续处理",r.human]].map(([title,value])=>{
   const item=node('div');item.append(node('b',title),node('p',value));return item
  }))
  if(r.hits?.length>1)$('result').append(node('div','以下条件也匹配，因优先级较低未执行：'+r.hits.slice(1).join('；'),'full'))
- }catch(e){$('result').textContent='试跑失败，请检查输入和配置';throw e}
+ }catch(e){if(request!==trialId)return;$('result').textContent='试跑失败，请检查输入和配置';throw e}
  finally{$('run').disabled=false}
 })
 function preview(obj){
