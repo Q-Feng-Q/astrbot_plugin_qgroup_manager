@@ -1,0 +1,132 @@
+import sqlite3
+import tempfile
+import unittest
+from contextlib import closing
+from pathlib import Path
+
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from astrbot_plugin_qgroup_manager.manager import Manager
+from astrbot_plugin_qgroup_manager.policy import resolve
+
+
+class Tests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.manager = Manager(Path(tmp.name) / "test.db")
+        self.roles = {10001: "admin", 10002: "admin", 10003: "member"}
+        self.config = {"enabled_groups": ["10001:12345"], "emergency_stop": False, "dry_run": False}
+        self.writes = []
+        self.fail = False
+
+    async def call(self, action, **kw):
+        if action == "get_group_member_info":
+            return dict(kw, role=self.roles[kw["user_id"]])
+        self.writes.append((action, kw))
+        if self.fail:
+            raise TimeoutError
+
+    async def send(self, cmd, admin=False):
+        return await self.manager.handle(self.call, self.config, 10001, 12345,
+                                         10002, admin, cmd.split(), len(self.writes)+1)
+
+    async def test_allow(self):
+        await self.send("禁言 10003 半小时")
+        await self.send("解除禁言 10003")
+        self.assertEqual(self.writes, [("set_group_ban", dict(group_id=12345,
+                          user_id=10003, duration=t)) for t in (1800, 0)])
+
+    async def test_disabled(self):
+        self.config.clear()
+        await self.send("禁言 10003 60", True)
+        self.assertFalse(self.writes)
+
+    async def test_limits(self):
+        for arg in ("0", "-1", "2小时", "3601", "1分钟 多余"):
+            await self.send("禁言 10003 " + arg)
+        self.assertFalse(self.writes)
+
+    async def test_hierarchy(self):
+        self.roles[10002] = "member"
+        await self.send("解禁 10003")
+        self.roles[10003] = "admin"
+        await self.send("解禁 10003", True)
+        self.roles[10001] = "owner"
+        self.roles[10002] = "admin"
+        await self.send("解禁 10003")
+        self.assertFalse(self.writes)
+
+    async def test_lookup_failure(self):
+        await self.send("解禁 11111")
+        self.assertFalse(self.writes)
+
+    async def test_audit(self):
+        self.assertIsNone(await self.send("随便禁言 10003 60"))
+        self.fail = True
+        await self.send("禁言 10003 5分钟")
+        with closing(sqlite3.connect(self.manager.path)) as db:
+            rows = db.execute("select action,result from audit order by id").fetchall()
+        self.assertEqual(rows, [("ignore","skipped"), ("pass","pending"), ("pass","unconfirmed")])
+        self.assertEqual(len(self.writes), 1)
+
+    async def test_emergency(self):
+        self.config.pop("emergency_stop")
+        await self.send("解禁 10003")
+        self.assertFalse(self.writes)
+
+    async def test_dry_run(self):
+        self.config.pop("dry_run")
+        self.assertIn("模拟", await self.send("禁言 10003 10秒"))
+        self.assertFalse(self.writes)
+
+    async def test_scope(self):
+        self.assertFalse(resolve(self.config, 10002, 12345, "mute").enabled)
+        self.assertFalse(resolve(self.config, 10001, 12346, "mute").enabled)
+        self.config["enabled_groups"].append("10002:12345")
+        await self.send("解禁 10003")
+        self.assertFalse(self.writes)
+
+    async def test_override(self):
+        self.config["overrides"] = [
+            '{"bot":"10001","dry_run":true}',
+            '{"bot":"10001","group":"12345","max_seconds":90}',
+            '{"bot":"10001","group":"12345","operation":"mute","dry_run":false}'
+        ]
+        await self.send("禁言 10003 91")
+        await self.send("解禁 10003")
+        self.assertFalse(self.writes)
+        await self.send("禁言 10003 90")
+        self.assertEqual(len(self.writes), 1)
+
+    async def test_invalid_config(self):
+        self.config["overrides"] = ["oops"]
+        await self.send("禁言 10003 10")
+        self.assertFalse(self.writes)
+
+    async def test_replay(self):
+        for msg in (None, 0, 55, 55):
+            manager = Manager(self.manager.path)
+            await manager.handle(self.call, self.config, 10001, 12345, 10002,
+                                 False, ["解禁", "10003"], msg)
+        self.assertEqual(len(self.writes), 1)
+
+    async def test_stop_during_lookup(self):
+        async def stop(action, **kw):
+            self.config["emergency_stop"] = True
+            return await self.call(action, **kw)
+        await self.manager.handle(stop, self.config, 10001, 12345, 10002,
+                                  False, ["解禁", "10003"], 99)
+        self.assertFalse(self.writes)
+
+    async def test_migration(self):
+        path = self.manager.path.parent / "old.db"
+        with closing(sqlite3.connect(path)) as db:
+            db.execute("CREATE TABLE audit(result TEXT)")
+            db.execute("INSERT INTO audit VALUES ('success')")
+            db.commit()
+        Manager(path)
+        self.assertEqual(len(list(path.parent.glob("old.db.before-v1-*"))), 1)
+        with closing(sqlite3.connect(path)) as db:
+            self.assertEqual(db.execute("SELECT result, request_id FROM audit").fetchone(),
+                             ("success", None))

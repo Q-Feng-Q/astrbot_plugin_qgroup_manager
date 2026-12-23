@@ -1,0 +1,27 @@
+{
+  "emergency_stop": {
+    "description": "紧急停止全部管理操作",
+    "type": "bool",
+    "default": true
+  },
+  "dry_run": {
+    "description": "全局强制模拟（开启后所有群只模拟）",
+    "type": "bool",
+    "default": true
+  },
+  "enabled_groups": {
+    "description": "主执行账号与群号，每行 机器人QQ:群号，同群多个账号时禁止执行",
+    "type": "list",
+    "default": []
+  },
+  "max_seconds": {
+    "description": "全局禁言上限，1 至 3600 秒",
+    "type": "int",
+    "default": 3600
+  },
+  "overrides": {
+    "description": "每项一条 JSON，示例见 README，支持 bot、group、operation、max_seconds、dry_run",
+    "type": "list",
+    "default": []
+  }
+}
