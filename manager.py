@@ -1,3 +1,4 @@
+from .rules import actor_rule, commands, classify
 from .policy import resolve
 import re
 import time
@@ -5,7 +6,6 @@ import sqlite3
 from contextlib import closing
 
 HELP = "群助手 状态｜群助手 禁言 QQ号 10分钟｜群助手 解禁 QQ号"
-ACTIONS = {"禁言": "mute", "禁言成员": "mute", "解禁": "release", "解除禁言": "release"}
 RANK = {"owner": 3, "admin": 2, "member": 1}
 
 
@@ -46,7 +46,7 @@ class Manager:
             db.execute("""INSERT INTO audit(bot,gid,actor,target,operation,seconds,
                        hit_layer,rule_id,action,result,request_id) VALUES(?,?,?,?,?,?,?,?,?,?,?)""", values)
 
-    async def handle(self, call, config, bot, gid, actor, superuser, args, message_id=None):
+    async def handle(self, call, config, bot, gid, actor, superuser, args, message_id=None, model=None):
         request_id = f"aiocqhttp:{bot}:{gid}:{message_id}" if message_id and str(message_id) != "0" else None
 
         def policy(action):
@@ -70,15 +70,30 @@ class Manager:
                 if action == "mute" and state.enabled:
                     lines.append(f"上限 {state.limit} 秒")
             return "，".join(lines)
-        op = ACTIONS.get(args[0], "unknown")
+        op = "unknown"
+        layer = "fixed"
         target = seconds = 0
 
         def finish(rule, action, result, reply):
-            self.record(bot, gid, actor, target, op, seconds, "fixed", rule, action, result, request_id)
+            self.record(bot, gid, actor, target, op, seconds, layer, rule, action, result, request_id)
             return reply
 
-        if op == "unknown":
-            return finish("no_match", "ignore", "skipped", None)
+        denied = actor_rule(config, bot, gid, actor)
+        if denied:
+            return finish(denied, "reject", "blocked", "当前账号不可使用管理操作")
+        try:
+            op = commands(config).get(args[0])
+        except ValueError:
+            return finish("bad_alias", "reject", "blocked", "指令别名配置有误")
+        unresolved = op is None
+        provider = config.get("fallback_provider")
+        if unresolved:
+            op = "unknown"
+            if not (model and isinstance(provider, str) and provider.strip()
+                    and len(args) in (2, 3) and re.fullmatch(r"[一-鿿A-Za-z]{1,24}", args[0])):
+                return finish("no_match", "ignore", "skipped", None)
+            # 参数只决定允许建议哪种格式，模型不能改变目标和时长。
+            op = "mute" if len(args) == 3 else "release"
         state = policy(op)
         if not state or not state.enabled:
             return finish(state.reason if state else "config", "reject", "blocked", "本群管理操作已关闭")
@@ -114,8 +129,18 @@ class Manager:
             return finish("lookup", "reject", "failed", "无法核实群权限，未执行")
         if not allowed:
             return finish("hierarchy", "reject", "blocked", "操作者或机器人权限不足")
-        if policy(op) != state:
+        if policy(op) != state or actor_rule(config, bot, gid, actor):
             return finish("changed", "reject", "blocked", "配置已变化，请重试")
+        if unresolved:
+            finish("no_match", "undecided", "fallback", None)
+            layer = "llm"
+            label = await classify(model, provider.strip(), args[0])
+            if label != op or policy(op) != state or actor_rule(config, bot, gid, actor):
+                return finish("semantic_" + label, "ignore", "skipped", None)
+            canonical = "禁言" if op == "mute" else "解禁"
+            command = " ".join([canonical, *args[1:]])
+            return finish("semantic_" + label, "pass", "suggested",
+                          f"未执行。如确认，请发送 /群助手 {command}")
         if state.simulate:
             return finish("authorized", "pass", "simulated", f"模拟通过，未执行 {args[0]} {target} {seconds}秒")
         if not request_id:

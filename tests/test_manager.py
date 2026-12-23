@@ -130,3 +130,56 @@ class Tests(unittest.IsolatedAsyncioTestCase):
         with closing(sqlite3.connect(path)) as db:
             self.assertEqual(db.execute("SELECT result, request_id FROM audit").fetchone(),
                              ("success", None))
+
+    async def probe(self, cmd, answer="mute"):
+        from unittest.mock import AsyncMock
+        self.model = AsyncMock(return_value=answer)
+        self.config["fallback_provider"] = "test"
+        return await self.manager.handle(self.call, self.config, 10001, 12345, 10002,
+                                         False, cmd.split(), 123, self.model)
+
+    async def test_exact_no_model(self):
+        self.config["mute_aliases"] = ["闭麦"]
+        self.config["actor_allow"] = ["10001:12345:10002"]
+        await self.probe("闭麦 10003 60")
+        self.model.assert_not_awaited()
+        self.assertEqual(len(self.writes), 1)
+
+    async def test_blacklist_first(self):
+        self.config["actor_allow"] = self.config["actor_deny"] = ["10001:12345:10002"]
+        for cmd in ("禁言 10003 60", "安静 10003 60"):
+            await self.probe(cmd)
+            self.model.assert_not_awaited()
+        self.assertFalse(self.writes)
+
+    async def test_allowlist_scope(self):
+        self.config["actor_allow"] = ["10001:12345:10009"]
+        await self.probe("安静 10003 60")
+        self.model.assert_not_awaited()
+        self.config["actor_allow"] = ["10001:12346:10009"]
+        await self.probe("安静 10003 60")
+        self.model.assert_awaited_once_with("test", "安静")
+
+    async def test_invalid_no_model(self):
+        for cmd in ("禁言 10003", "安静 10003 9999", "安静 10001 5", "状态", "帮助"):
+            await self.probe(cmd)
+            self.model.assert_not_awaited()
+        self.roles[10002] = "member"
+        self.config["actor_allow"] = ["10001:12345:10002"]
+        await self.probe("安静 10003 60")
+        self.model.assert_not_awaited()
+        self.assertFalse(self.writes)
+
+    async def test_semantic_suggest_only(self):
+        reply = await self.probe("安静 10003 60")
+        self.model.assert_awaited_once_with("test", "安静")
+        self.assertIn("/群助手 禁言 10003 60", reply)
+        for answer in ("release", "ignore", "not valid", None):
+            self.assertIsNone(await self.probe("安静 10003 60", answer))
+        self.assertFalse(self.writes)
+
+    async def test_conflicting_alias(self):
+        self.config["release_aliases"] = ["禁言"]
+        await self.probe("禁言 10003 60")
+        self.model.assert_not_awaited()
+        self.assertFalse(self.writes)

@@ -23,5 +23,30 @@
     "description": "每项一条 JSON，示例见 README，支持 bot、group、operation、max_seconds、dry_run",
     "type": "list",
     "default": []
+  },
+  "actor_deny": {
+    "description": "操作人黑名单，机器人QQ:群号:操作人QQ，优先拒绝",
+    "type": "list",
+    "default": []
+  },
+  "actor_allow": {
+    "description": "操作人白名单，机器人QQ:群号:操作人QQ，该群填入后仅名单内可用，仍需管理权限",
+    "type": "list",
+    "default": []
+  },
+  "mute_aliases": {
+    "description": "禁言精确别名，每项一个",
+    "type": "list",
+    "default": []
+  },
+  "release_aliases": {
+    "description": "解禁精确别名，每项一个",
+    "type": "list",
+    "default": []
+  },
+  "fallback_provider": {
+    "description": "语义兜底模型供应商 ID，留空关闭，仅建议命令，不自动处罚",
+    "type": "string",
+    "default": ""
   }
 }
