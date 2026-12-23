@@ -48,13 +48,16 @@ def exercise(folder):
 
             def serve(route):
                 filename = route.request.url.rsplit("/", 1)[-1]
-                if filename in ("index.html", "style.css", "app.js"):
+                if filename in ("index.html", "style.css", "app.js", "logo.png"):
                     route.fulfill(path=str(root / "views" / "manager" / filename))
                 else:
                     route.abort()
 
             page.route("**/*", serve)
             page.goto("https://local.test/index.html")
+            page.get_by_role("heading", name="群管概览").wait_for()
+            assert page.locator(".stat").count() == 4
+            assert page.locator(".brand img").evaluate("el=>el.naturalWidth>0")
             page.locator("#groups button").last.click()
             page.locator("textarea[name=words]").fill("spam")
             page.locator("#save").click()
@@ -63,11 +66,15 @@ def exercise(folder):
             page.get_by_role("button", name="规则试跑").click()
             page.locator("#text").fill("spam")
             page.locator("#run").click()
-            page.get_by_text("消息判定 word", exact=False).wait_for()
+            page.get_by_text("命中违禁词", exact=False).wait_for()
             for name in ("待审批", "操作审计", "群设置"):
                 page.get_by_role("button", name=name).click()
             page.set_viewport_size({"width": 385, "height": 812})
             assert page.evaluate("document.body.scrollWidth<=innerWidth")
+            for btn in page.locator("#tabs button").all():
+                assert btn.evaluate("b=>b.scrollWidth <= b.clientWidth+1")
+            page.get_by_role("button", name="工作台", exact=True).click()
+            assert page.locator("#home").is_visible()
             assert not errors, errors
         browser.close()
 

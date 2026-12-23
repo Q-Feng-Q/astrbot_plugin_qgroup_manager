@@ -1,4 +1,4 @@
-# Q群管理工具 v0.3.0
+# Q群管理工具 v0.3.1
 
 独立 AstrBot 插件。面向 AstrBot 4.30.5、aiocqhttp、NapCat / OneBot v11。未连接真实 QQ 群验证。设计目标见 [DESIGN.md](DESIGN.md)，本页记录已实现的用法。
 

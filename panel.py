@@ -2,7 +2,7 @@ import sqlite3
 import time
 from contextlib import closing
 
-from .community import check, validate
+from .community import DEFAULT, check, validate
 from .review import classify
 
 
@@ -42,6 +42,11 @@ class Panel:
                     ids,
                 ).fetchall()
                 with p.store.db() as community:
+                    item["today_rules"] = community.execute(
+                        """SELECT count(*) FROM violations WHERE scope=? AND t>=
+                        strftime('%s','now','+8 hours','start of day','-8 hours')""",
+                        (scope,),
+                    ).fetchone()[0]
                     if hasattr(p, "activities"):
                         item["appeals"] = community.execute(
                             """SELECT id,uid,reason FROM appeals
@@ -56,6 +61,7 @@ class Panel:
                         ).fetchall()
         return dict(
             groups=groups,
+            defaults=DEFAULT,
             stop=p.config.get("emergency_stop", True),
             simulate=p.config.get("dry_run", True),
         )

@@ -1,18 +1,47 @@
 <!doctype html>
-<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Q 群管理</title><link rel="stylesheet" href="style.css">
-<header><b>Q 群管理</b><span id="mode">连接中</span><button id="sync">同步群名</button><button id="refresh">刷新</button></header>
-<main><aside><input id="search" placeholder="搜索群名或号码" aria-label="搜索群号"><div id="groups"></div></aside>
-<article><h1 id="title">群管理</h1><p id="status" role="status">正在读取配置…</p>
-<nav id="tabs"></nav>
-<section id="settings"><h2>管理策略</h2><p>单群只保存修改过的字段。“继承”可恢复跟随模板。</p>
-<form id="fields"></form>
-<footer><button id="save" class="primary">保存配置</button><button id="reset">全部继承</button>
-<button id="export">导出</button><label class="upload">导入预览<input type="file" id="import" accept=".json" hidden></label>
-<select id="versions" aria-label="历史版本"></select></footer></section>
-<section id="test" hidden><h2>规则试跑</h2><p>使用当前表单，不调用模型或 QQ 接口。</p>
-<label>发言人 QQ<input id="actor" value="123456"></label><label>消息或入群回答<textarea id="text"></textarea></label>
-<label>窗口内消息数<input type="number" value="1" min="1" id="count"></label><label>北京时间<input type="time" value="12:00" id="clock"></label>
-<button id="run" class="primary">试跑</button><output id="result"></output></section>
-<section id="review" hidden></section><section id="audit" hidden></section>
-</article></main><script type="module" src="./app.js"></script></html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Q 群管理 · 控制台</title>
+<link rel="icon" href="./logo.png">
+<link rel="stylesheet" href="./style.css">
+</head>
+<body>
+<header>
+  <div class="brand"><img src="./logo.png" alt=""><b>Q 群管理</b></div>
+  <div class="breadcrumb">管理控制台 <span>／</span> <strong id="crumb">工作台</strong></div>
+  <span id="mode">连接中</span><button id="refresh" aria-label="刷新数据" title="刷新数据"></button>
+</header>
+<aside>
+  <div class="caption">工作空间</div><nav id="tabs"></nav>
+  <div class="caption groupcap">我的群组<button id="sync" aria-label="同步群名" title="同步群名"></button></div>
+  <div class="search"><input id="search" placeholder="搜索群名或群号" aria-label="搜索群名或群号"></div>
+  <div id="groups"></div>
+  <div class="sidefoot">AstrBot <span>v0.3.1</span></div>
+</aside>
+<main>
+  <div class="heading"><div><h1 id="title">群管概览</h1><p id="sub">正在连接 AstrBot…</p></div><select id="scope" aria-label="切换管理范围"></select></div>
+  <div id="status" role="status" hidden></div>
+  <section id="home"></section>
+  <section id="settings" hidden>
+    <div id="categories"></div>
+    <div class="box"><div class="boxhead"><h2 id="sectionName"></h2><span id="revision"></span></div><div id="fields"></div></div>
+    <details class="box"><summary>配置备份与版本恢复</summary>
+      <div class="actions"><button id="export">导出配置</button><button id="importBtn">导入预览</button><input type="file" id="import" accept=".json" hidden><select id="versions" aria-label="历史版本"></select><button id="reset">全部恢复继承</button></div>
+    </details>
+    <footer><span id="dirty"></span><button id="discard">撤销修改</button><button id="save" class="primary">保存配置</button></footer>
+  </section>
+  <section id="test" class="box" hidden>
+    <div class="boxhead"><h2>模拟一条群消息</h2><span>仅本地规则</span></div>
+    <div class="tester">
+      <label>发言人 QQ<input id="actor" value="123456"></label><label>窗口内消息数<input type="number" value="1" min="1" id="count"></label><label>北京时间<input type="time" value="12:00" id="clock"></label>
+      <label class="full">消息或入群回答<textarea id="text" placeholder="输入要检测的内容"></textarea></label>
+      <button id="run" class="primary">试跑</button><output id="result" aria-live="polite"></output>
+    </div>
+  </section>
+  <section id="review" hidden></section>
+  <section id="audit" hidden></section>
+</main>
+<script type="module" src="./app.js"></script>
+</body></html>
