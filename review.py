@@ -4,9 +4,11 @@ import secrets
 import time
 from dataclasses import dataclass
 
+from .community import resolve_fallback
 from .onebot import OneBot
 from .policy import resolve
 from .rules import actor_rule
+from .semantics import LABELS, excerpt
 
 
 @dataclass
@@ -17,6 +19,7 @@ class Entry:
     flag: str
     expires: float
     api: OneBot
+    layer: str = "fixed"
 
 
 def classify(cfg, text):
@@ -42,7 +45,11 @@ class Review:
         for key, item in list(self.pending.items()):
             if item.expires <= now:
                 self.pending.pop(key)
-                self.audit(item, 0, "ignore", "expired")
+                if (
+                    self.store.config(f"{item.bot}:{item.group}")["timeout_policy"]
+                    == "audit"
+                ):
+                    self.audit(item, 0, "ignore", "expired")
         self.seen = {k: t for k, t in self.seen.items() if t > now}
 
     def audit(self, item, actor, action, result):
@@ -53,7 +60,7 @@ class Review:
             item.uid,
             "join",
             0,
-            "human" if actor else "fixed",
+            "human" if actor else item.layer,
             "join_review",
             action,
             result,
@@ -75,7 +82,10 @@ class Review:
             return
         scope = f"{bot}:{gid}"
         cfg = self.store.config(scope)
-        if cfg["join_mode"] == "off" or not resolve(self.config, bot, gid, "join").enabled:
+        if (
+            cfg["join_mode"] == "off"
+            or not resolve(self.config, bot, gid, "join").enabled
+        ):
             return
         decision = classify(cfg, text)
         item = Entry(uid, bot, gid, flag, time.time() + 900, OneBot(call, gid))
@@ -98,25 +108,74 @@ class Review:
         elif decision != "reject" and left and cfg["leave_review"]:
             forced = True
             decision = "manual"
-        elif decision == "pass" and cfg["join_level"]:
+        hint = "disabled"
+        label = "强制人工审核" if forced else "人工审核"
+        if (
+            decision == "manual"
+            and not forced
+            and cfg["join_mode"] == "rules"
+            and cfg["join_model"]
+            and hasattr(self, "semantic")
+        ):
+            hint = await self.semantic.ask(
+                scope, uid, "join", text, cfg["join_llm_rules"]
+            )
+            if not self.enabled(bot, gid) or self.store.config(scope) != cfg:
+                return
+            label = LABELS[hint]
+            if hint in ("allow", "deny"):
+                if scope not in self.config.get("semantic_groups", []):
+                    return
+                item.layer = "llm"
+                decision = "pass" if hint == "allow" else "reject"
+        default = (
+            resolve_fallback(cfg, "join", hint) if hasattr(self, "router") else "human"
+        )
+        if cfg["join_mode"] == "manual" and default != "human":
+            default = "ignore"
+        if decision == "manual" and default != "human":
+            item.layer = "default"
+            decision = {"allow": "pass", "deny": "reject", "ignore": "ignore"}[default]
+            if forced and decision == "pass":
+                decision = "ignore"
+        if decision == "pass" and cfg["join_level"]:
             try:
-                info = await item.api.call_private("get_stranger_info", user_id=uid, no_cache=True)
-                if int(info["user_id"]) != uid or int(info["level"]) < cfg["join_level"]:
+                info = await item.api.call_private(
+                    "get_stranger_info", user_id=uid, no_cache=True
+                )
+                if (
+                    int(info["user_id"]) != uid
+                    or int(info["level"]) < cfg["join_level"]
+                ):
                     decision = "manual"
             except Exception:
                 decision = "manual"
-            forced = decision == "manual"
+            if decision == "manual":
+                label = "等级不足或查询失败"
+                if default != "human":
+                    decision = "reject" if default == "deny" else "ignore"
         if self.store.config(scope) != cfg or not self.enabled(bot, gid):
+            return
+        if decision == "ignore":
+            self.audit(item, 0, "ignore", "ignored")
             return
         self.pending[key] = item
         if decision != "manual":
-            return await self.decide(key, bot, gid, 0, False, decision)
-        if not forced and cfg["join_mode"] == "rules" and hasattr(self, "semantic"):
-            hint = await self.semantic.ask(scope, uid, "join", text)
-            if self.pending.get(key) is not item or not self.enabled(bot, gid):
-                return
-            if hint == "review":
-                self.audit(item, 0, "undecided", "review")
+            return await self.decide(
+                key,
+                bot,
+                gid,
+                0,
+                False,
+                decision,
+                guard=lambda: (
+                    self.store.config(scope) == cfg
+                    and (
+                        item.layer != "llm"
+                        or scope in self.config.get("semantic_groups", [])
+                    )
+                ),
+            )
         self.audit(item, 0, "undecided", "waiting")
         if hasattr(self, "router"):
             await self.router.push(
@@ -125,7 +184,7 @@ class Review:
                 gid,
                 key,
                 "join",
-                f"申请人 QQ {uid} · 入群回答：{text[:160] or '未填写'}",
+                f"申请人 QQ {uid} · {label} · 入群回答：{excerpt(text)[:160] or '未填写或已隐藏'}",
                 "join",
             )
             return

@@ -28,7 +28,9 @@ def exercise(folder):
         )
     )
     with sync_playwright() as pw:
-        browser = pw.chromium.launch(executable_path=os.getenv("QGM_CHROME") or None, headless=True)
+        browser = pw.chromium.launch(
+            executable_path=os.getenv("QGM_CHROME") or None, headless=True
+        )
         page = browser.new_page(viewport={"width": 1200, "height": 900})
         page.set_default_timeout(4000)
         errors = []
@@ -41,7 +43,9 @@ def exercise(folder):
         from concurrent.futures import ThreadPoolExecutor
 
         with ThreadPoolExecutor(1) as workers:
-            page.expose_function("postData", lambda body: workers.submit(act, body).result())
+            page.expose_function(
+                "postData", lambda body: workers.submit(act, body).result()
+            )
             page.add_init_script(
                 "window.AstrBotPluginView={apiGet:()=>getData(),apiPost:(r,p)=>postData(p)}"
             )
@@ -63,6 +67,18 @@ def exercise(folder):
             page.locator("#save").click()
             page.get_by_text("保存成功").wait_for()
             assert store.config("10001:12345")["words"] == ["spam"]
+            for section in (
+                "内容审核",
+                "行为检测",
+                "操作授权",
+                "默认处理策略",
+                "消息风控",
+            ):
+                page.get_by_role("button", name=section, exact=True).click()
+                if section == "内容审核":
+                    for scene in ("群名片", "头衔", "申诉", "好友申请", "入群申请"):
+                        page.get_by_role("button", name=scene, exact=True).click()
+                    assert page.locator("[name=join_default]").input_value() == "ignore"
             page.get_by_role("button", name="规则试跑").click()
             page.locator("#text").fill("spam")
             page.locator("#run").click()

@@ -75,4 +75,8 @@ async def classify(model, provider, word):
         label = answer.strip()
     except Exception:
         return "failed"
-    return label if label in ("mute", "release", "ignore") else "invalid"
+    return (
+        label
+        if label in ("mute", "release", "ignore", "failed", "limited", "invalid")
+        else "invalid"
+    )

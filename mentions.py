@@ -29,7 +29,7 @@ def segments(event, at_type, plain_type):
             yield "invalid", ""
 
 
-def parse(parts, bot, config):
+def parse(parts, bot, config, *, manual=False):
     addressed = False
     target = None
     text = []
@@ -85,7 +85,7 @@ def parse(parts, bot, config):
     # 普通 @ 对话交回 AstrBot。未知动词仅在明确指定成员时进入可选语义判断。
     if (
         target
-        and config.get("fallback_provider")
+        and (manual or config.get("fallback_provider"))
         and len(words) in (2, 3)
         and re.fullmatch(r"[一-鿿A-Za-z]{1,24}", words[0])
     ):

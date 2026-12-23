@@ -11,8 +11,53 @@ from datetime import datetime, timedelta, timezone
 from .onebot import OneBot
 from .policy import resolve
 
+SCENES = ("message", "join", "command", "card", "appeal", "title")
+ISSUES = {
+    "failed": "failure",
+    "invalid": "failure",
+    "limited": "quota",
+    "sensitive": "sensitive",
+}
+
+
+def resolve_fallback(cfg, scene, verdict):
+    issue = ISSUES.get(verdict)
+    if issue:
+        choice = cfg[issue + "_policy"]
+        if choice == "human":
+            return "human" if fallback(cfg, scene) == "human" else "ignore"
+        if choice == "ignore":
+            return "ignore"
+    return fallback(cfg, scene)
+
+
+def fallback(cfg, scene):
+    if cfg[scene + "_human"] and (cfg["review_group"] or cfg["review_users"]):
+        return "human"
+    return cfg[scene + "_default"]
+
+
 DEFAULT = dict(
+    **{
+        scene + suffix: value
+        for scene in SCENES
+        for suffix, value in (
+            ("_model", True),
+            ("_human", True),
+            ("_default", "ignore"),
+        )
+    },
+    failure_policy="human",
+    quota_policy="human",
+    sensitive_policy="human",
+    delivery_policy="audit",
+    timeout_policy="audit",
+    duplicate_limit=0,
+    behavior_action="enforce",
     stats=False,
+    llm_rules=[],
+    join_llm_rules=[],
+    llm_all=False,
     review_group="",
     review_users=[],
     builtin=False,
@@ -41,6 +86,13 @@ DEFAULT = dict(
     report_at="",
     period="日",
 )
+DEFAULT.update(message_default="allow", card_default="allow")
+CONTENT = ("card", "appeal", "title")
+for scene in CONTENT:
+    DEFAULT.update(
+        {scene + "_allow": [], scene + "_deny": [], scene + "_llm_rules": []}
+    )
+    DEFAULT[scene + "_enabled"] = False
 TZ = timezone(timedelta(hours=8))
 PERIODS = ("昨日", "日", "周", "月", "年", "总")
 
@@ -52,12 +104,35 @@ def validate(data):
         if type(v) is not type(DEFAULT[k]):
             raise ValueError("配置类型错误")
         if isinstance(v, list) and (
-            len(v) > 200 or any(not isinstance(w, str) or not w.strip() or len(w) > 80 for w in v)
+            len(v) > 200
+            or any(not isinstance(w, str) or not w.strip() or len(w) > 80 for w in v)
         ):
             raise ValueError("每个列表最多200项，每项1至80字")
         if isinstance(v, str) and len(v) > 300:
             raise ValueError("内容太长")
     row = DEFAULT | data
+    for field in ("failure_policy", "quota_policy", "sensitive_policy"):
+        if row[field] not in ("human", "default", "ignore"):
+            raise ValueError("异常方式不正确")
+    if any(
+        row[k] not in ("audit", "ignore") for k in ("delivery_policy", "timeout_policy")
+    ):
+        raise ValueError("投递策略不正确")
+    if row["behavior_action"] not in ("enforce", "observe", "human"):
+        raise ValueError("行为处理方式不正确")
+    for rules in (
+        row["llm_rules"],
+        row["join_llm_rules"],
+        *(row[k + "_llm_rules"] for k in CONTENT),
+    ):
+        if len(rules) > 12 or any(
+            not re.fullmatch(r"(允许|拒绝)[：:]\s*\S.*", rule) for rule in rules
+        ):
+            raise ValueError("每组最多 12 条 LLM 规则，每行以允许：或拒绝：开头")
+    if any(
+        row[scene + "_default"] not in ("allow", "deny", "ignore") for scene in SCENES
+    ):
+        raise ValueError("默认方式需为放行、拒绝或忽略")
     targets = row["review_users"]
     if (
         len(targets) > 20
@@ -73,6 +148,7 @@ def validate(data):
         ("join_attempts", 0, 100),
         ("newcomer", 0, 3600),
         ("flood", 0, 100),
+        ("duplicate_limit", 0, 100),
         ("window", 1, 600),
         ("seconds", 1, 3600),
         ("repeat", 1, 10),
@@ -86,7 +162,9 @@ def validate(data):
         raise ValueError("宵禁时间格式应为 23:00-06:00")
     if not 0 <= row["votes"] <= 100 or row["period"] not in PERIODS:
         raise ValueError("票数或榜单范围有误")
-    if row["report_at"] and not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", row["report_at"]):
+    if row["report_at"] and not re.fullmatch(
+        r"(?:[01]\d|2[0-3]):[0-5]\d", row["report_at"]
+    ):
         raise ValueError("推送时间格式为 HH:MM")
     if row["join_mode"] not in ("off", "manual", "rules"):
         raise ValueError("审核模式无效")
@@ -96,7 +174,9 @@ def validate(data):
 def check(cfg, actor, text, count, clock):
     if str(actor) in cfg["exempt"]:
         return "exempt"
-    if cfg["builtin"] and re.search(r"免费领取红包|兼职刷单返利|加群领福利|代开发票", text):
+    if cfg["builtin"] and re.search(
+        r"免费领取红包|兼职刷单返利|加群领福利|代开发票", text
+    ):
         return "builtin"
     if any(w.casefold() in text.casefold() for w in cfg["words"]):
         return "word"
@@ -112,6 +192,7 @@ def check(cfg, actor, text, count, clock):
 class Community:
     def __init__(self, path):
         self.path = path
+        self.streaks = {}
         self._serial = asyncio.Lock()
         with self.db() as db:
             db.execute("PRAGMA journal_mode=WAL")
@@ -149,7 +230,11 @@ class Community:
         scope = f"{bot}:{api.group}"
         cfg = self.config(scope)
         state = resolve(config, bot, api.group, "mute")
-        if not state.enabled or state.simulate or scope not in config.get("auto_groups", []):
+        if (
+            not state.enabled
+            or state.simulate
+            or scope not in config.get("auto_groups", [])
+        ):
             return
         if field == "farewell" and cfg["leave_review"]:
             with self.db() as db:
@@ -180,7 +265,8 @@ class Community:
     def current(self, scope):
         with self.db() as db:
             row = db.execute(
-                "SELECT rev,data FROM settings WHERE scope=? ORDER BY rev DESC LIMIT 1", (scope,)
+                "SELECT rev,data FROM settings WHERE scope=? ORDER BY rev DESC LIMIT 1",
+                (scope,),
             ).fetchone()
         return (row[0], json.loads(row[1])) if row else (0, {})
 
@@ -193,7 +279,9 @@ class Community:
                     (scope,),
                 )
             )
-        return validate(json.loads(rows.get("*", "{}")) | json.loads(rows.get(scope, "{}")))
+        return validate(
+            json.loads(rows.get("*", "{}")) | json.loads(rows.get(scope, "{}"))
+        )
 
     def save(self, scope, rev, data):
         validate(data)
@@ -210,7 +298,9 @@ class Community:
             db.execute("BEGIN IMMEDIATE")
             if self.current(scope)[0] != rev:
                 raise ValueError("配置已变化，请刷新")
-            db.execute("INSERT INTO settings VALUES(?,?,?)", (scope, rev + 1, json.dumps(data)))
+            db.execute(
+                "INSERT INTO settings VALUES(?,?,?)", (scope, rev + 1, json.dumps(data))
+            )
 
     def report(self, scope, uid, period, personal=False, now=None):
         if period not in PERIODS:
@@ -234,11 +324,16 @@ class Community:
             ).fetchall()
         if personal:
             return next(
-                (f"{period}榜第{i}名，发言{n}次" for i, (u, n) in enumerate(rows, 1) if u == uid),
+                (
+                    f"{period}榜第{i}名，发言{n}次"
+                    for i, (u, n) in enumerate(rows, 1)
+                    if u == uid
+                ),
                 "本期暂无发言记录",
             )
         return f"发言{period}榜\n" + (
-            "\n".join(f"{i}. {u} · {n}次" for i, (u, n) in enumerate(rows[:10], 1)) or "暂无记录"
+            "\n".join(f"{i}. {u} · {n}次" for i, (u, n) in enumerate(rows[:10], 1))
+            or "暂无记录"
         )
 
     def observe(self, scope, uid, mid, text, cfg, now):
@@ -246,7 +341,8 @@ class Community:
         with self.db() as db:
             db.execute("DELETE FROM recent WHERE t<?", (ts - 86400,))
             if not db.execute(
-                "INSERT OR IGNORE INTO recent VALUES(?,?,?,?)", (scope, str(mid), uid, ts)
+                "INSERT OR IGNORE INTO recent VALUES(?,?,?,?)",
+                (scope, str(mid), uid, ts),
             ).rowcount:
                 return "duplicate", 0
             n = 0
@@ -264,7 +360,22 @@ class Community:
                 if cfg["flood"]
                 else 0
             )
-            return check(cfg, uid, text, count, now.strftime("%H:%M")), n
+            reason = check(cfg, uid, text, count, now.strftime("%H:%M"))
+            if cfg["duplicate_limit"] and text.strip():
+                # 只保留当前进程内的文本指纹，不保存正文。
+                fingerprint = hash(text.strip().casefold())
+                last, stamp, repeat = self.streaks.get((scope, uid), (None, 0, 0))
+                repeat = (
+                    repeat + 1
+                    if fingerprint == last and ts - stamp <= cfg["window"]
+                    else 1
+                )
+                if len(self.streaks) >= 10000:
+                    self.streaks.pop(next(iter(self.streaks)))
+                self.streaks[scope, uid] = (fingerprint, ts, repeat)
+                if reason == "clear" and repeat >= cfg["duplicate_limit"]:
+                    reason = "repeated"
+            return reason, n
 
     async def process(self, call, config, bot, gid, uid, mid, text):
         scope = f"{bot}:{gid}"
@@ -272,26 +383,76 @@ class Community:
         if not state.enabled or not mid or uid == bot:
             return
         cfg = await asyncio.to_thread(self.config, scope)
-        triggers = config.get("semantic_triggers", [])
-        candidate = scope in config.get("semantic_groups", []) and any(
-            isinstance(w, str) and w.strip() and w in text for w in triggers
-        )
-        if not candidate and not any(
-            cfg[k] for k in ("stats", "words", "night", "flood", "builtin")
+        from .semantics import LABELS, candidate
+
+        eligible = candidate(config, scope, text, cfg["llm_all"])
+        if not eligible and not any(
+            cfg[k]
+            for k in ("stats", "words", "night", "flood", "builtin", "duplicate_limit")
         ):
             return
         now = datetime.now(TZ)
         async with self._serial:
-            reason, n = await asyncio.to_thread(self.observe, scope, uid, mid, text, cfg, now)
+            reason, n = await asyncio.to_thread(
+                self.observe, scope, uid, mid, text, cfg, now
+            )
         if resolve(config, bot, gid, "mute") != state:
             return
-        if reason == "clear" and candidate and hasattr(self, "semantic"):
-            if await self.semantic.ask(scope, uid, "message", text) == "review":
-                with self.db() as db:
-                    db.execute(
-                        "INSERT INTO violations VALUES(?,?,?,?,?)",
-                        (scope, uid, int(time.time()), "semantic", "review"),
+        if reason == "clear" and eligible and hasattr(self, "semantic"):
+            verdict = (
+                await self.semantic.ask(scope, uid, "message", text, cfg["llm_rules"])
+                if cfg["message_model"]
+                else "disabled"
+            )
+            layer = "llm"
+            if verdict not in ("allow", "deny"):
+                default = resolve_fallback(cfg, "message", verdict)
+                if default != "human":
+                    verdict = default
+                    layer = "default"
+                    if hasattr(self, "router"):
+                        self.router.p.manager.record(
+                            bot,
+                            gid,
+                            0,
+                            uid,
+                            "message",
+                            0,
+                            layer,
+                            "unmatched",
+                            default,
+                            "selected",
+                            None,
+                        )
+            if verdict == "deny":
+
+                def guard():
+                    return (
+                        candidate(config, scope, text, cfg["llm_all"])
+                        and self.config(scope) == cfg
+                        and resolve(config, bot, gid, "mute") == state
                     )
+
+                if guard():
+                    await self.enforce(
+                        call, config, bot, gid, uid, mid, cfg, state, layer, guard
+                    )
+                return
+            if verdict == "ignore":
+                return
+            if verdict != "allow":
+                if (
+                    not state.simulate
+                    and hasattr(self, "router")
+                    and scope in config.get("auto_groups", [])
+                    and candidate(config, scope, text, cfg["llm_all"])
+                    and resolve(config, bot, gid, "mute") == state
+                    and self.config(scope) == cfg
+                ):
+                    await self.router.flag(
+                        call, bot, gid, uid, mid, text, LABELS[verdict], cfg, state
+                    )
+                return
         if reason in ("clear", "exempt", "duplicate"):
             if (
                 scope in config.get("auto_groups", [])
@@ -302,6 +463,42 @@ class Community:
             ):
                 return f"{uid} 今日发言已达 {n} 次"
             return
+        if reason in ("night", "flood", "repeated"):
+            if cfg["behavior_action"] == "observe":
+                with self.db() as db:
+                    db.execute(
+                        "INSERT INTO violations VALUES(?,?,?,?,?)",
+                        (scope, uid, int(time.time()), reason, "observed"),
+                    )
+                return
+            if cfg["behavior_action"] == "human":
+                if (
+                    not state.simulate
+                    and hasattr(self, "router")
+                    and scope in config.get("auto_groups", [])
+                    and self.config(scope) == cfg
+                ):
+                    await self.router.flag(
+                        call,
+                        bot,
+                        gid,
+                        uid,
+                        mid,
+                        text,
+                        {"night": "宵禁", "flood": "刷屏", "repeated": "重复消息"}[
+                            reason
+                        ],
+                        cfg,
+                        state,
+                        behavior=True,
+                    )
+                return
+        await self.enforce(call, config, bot, gid, uid, mid, cfg, state, reason)
+
+    async def enforce(
+        self, call, config, bot, gid, uid, mid, cfg, state, reason, guard=lambda: True
+    ):
+        scope = f"{bot}:{gid}"
         api = OneBot(call, gid)
         result = "observed"
         if cfg["punish"] and cfg["seconds"] <= state.limit:
@@ -315,6 +512,8 @@ class Community:
                 and scope in config.get("auto_groups", [])
             ):
                 result = "pending"
+        if not guard():
+            return "blocked"
         async with self._serial:
             row, result, duration = await asyncio.to_thread(
                 self.reserve, scope, uid, cfg, state, reason, result
@@ -322,7 +521,8 @@ class Community:
         if result == "pending":
             try:
                 if (
-                    resolve(config, bot, gid, "mute") != state
+                    not guard()
+                    or resolve(config, bot, gid, "mute") != state
                     or self.config(scope) != cfg
                     or scope not in config.get("auto_groups", [])
                 ):
@@ -336,10 +536,17 @@ class Community:
                     with self.db() as db:
                         db.execute(
                             "INSERT INTO violations VALUES(?,?,?,?,?)",
-                            (scope, uid, int(time.time()), "recall", "recall_" + recalled),
+                            (
+                                scope,
+                                uid,
+                                int(time.time()),
+                                "recall",
+                                "recall_" + recalled,
+                            ),
                         )
                     if (
-                        resolve(config, bot, gid, "mute") != state
+                        not guard()
+                        or resolve(config, bot, gid, "mute") != state
                         or self.config(scope) != cfg
                         or scope not in config.get("auto_groups", [])
                     ):
@@ -349,7 +556,11 @@ class Community:
             except Exception:
                 result = "unknown"
             with self.db() as db:
-                db.execute("UPDATE violations SET result=? WHERE rowid=?", (result, row))
+                db.execute(
+                    "UPDATE violations SET result=? WHERE rowid=?", (result, row)
+                )
+
+        return result
 
     def reserve(self, scope, uid, cfg, state, reason, result):
         ts = int(time.time())
@@ -364,19 +575,22 @@ class Community:
                 ).fetchone()[0]
                 duration = min(state.limit, duration * 2 ** min(strikes, 6))
             previous = db.execute(
-                """SELECT uid,result FROM violations WHERE scope=? AND t>?""", (scope, ts - 60)
+                """SELECT uid,result FROM violations WHERE scope=? AND t>?""",
+                (scope, ts - 60),
             ).fetchall()
             live = [u for u, r in previous if r in ("pending", "success", "unknown")]
             if result == "pending":
                 if uid in live or len(live) >= 3:
                     result = "limited"
                 elif (
-                    sum(u == uid and not r.startswith("recall_") for u, r in previous) + 1
+                    sum(u == uid and not r.startswith("recall_") for u, r in previous)
+                    + 1
                     < cfg["repeat"]
                 ):
                     result = "counting"
             row = db.execute(
-                "INSERT INTO violations VALUES(?,?,?,?,?)", (scope, uid, ts, reason, result)
+                "INSERT INTO violations VALUES(?,?,?,?,?)",
+                (scope, uid, ts, reason, result),
             ).lastrowid
         return row, result, duration
 

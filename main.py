@@ -28,7 +28,7 @@ from .semantics import Semantic
 NAME = "astrbot_plugin_qgroup_manager"
 
 
-@register(NAME, "Q-Feng-Q", "Q群管理工具", "v0.5.0")
+@register(NAME, "Q-Feng-Q", "Q群管理工具", "v0.6.0")
 class QGroupManager(Star):
     def __init__(self, context: Context, config=None):
         super().__init__(context)
@@ -44,7 +44,9 @@ class QGroupManager(Star):
         self.review.semantic = self.store.semantic = self.semantic
         self.activities = Activities(self.store, self.manager, self.config)
         self.worker = None
-        self.router = self.manager.router = self.review.router = Router(self)
+        self.router = self.store.router = self.manager.router = self.review.router = (
+            Router(self)
+        )
         self.panel = Panel(self)
         self.private = Private(self.manager, self.config)
 
@@ -93,9 +95,20 @@ class QGroupManager(Star):
         ):
             return
         if raw.get("request_type") == "friend" and raw.get("user_id"):
-            self.private.friend(
-                int(event.get_self_id()), int(raw["user_id"]), raw.get("flag")
-            )
+            bot = int(event.get_self_id())
+            if raw.get("self_id") and str(raw["self_id"]) != str(bot):
+                return
+            try:
+                await self.private.receive_friend(
+                    event.bot.api.call_action,
+                    bot,
+                    int(raw["user_id"]),
+                    raw.get("flag"),
+                    raw.get("comment") or "",
+                    self.semantic,
+                )
+            except Exception as exc:
+                logger.warning(f"好友申请处理失败 {type(exc).__name__}")
             return
         if not raw.get("group_id") or not raw.get("user_id"):
             return
@@ -265,6 +278,16 @@ class QGroupManager(Star):
         if not actor or actor == bot:
             return
         scope = f"{bot}:{gid}"
+        if (
+            args is None
+            and not self.config.get("fallback_provider")
+            and scope in self.config.get("enabled_groups", [])
+            and sum(k == "at" for k, _ in parts) == 2
+        ):
+            from .community import fallback
+
+            if fallback(self.store.config(scope), "command") != "ignore":
+                args = parse(parts, bot, self.config, manual=True)
         if args and receipt(args):
             event.should_call_llm(False)
             event.stop_event()

@@ -302,19 +302,19 @@ class Suite(unittest.IsolatedAsyncioTestCase):
         from astrbot_plugin_qgroup_manager.semantics import Semantic
 
         ctx = SimpleNamespace(
-            llm_generate=AsyncMock(
-                return_value=SimpleNamespace(completion_text="review")
-            )
+            llm_generate=AsyncMock(return_value=SimpleNamespace(completion_text="1"))
         )
         self.config.update(
             model_daily=1, semantic_groups=[self.scope], fallback_provider="mock"
         )
         model = Semantic(self.store, ctx, self.config)
         self.assertEqual(
-            await model.ask(self.scope, 10002, "message", "spam"), "review"
+            await model.ask(self.scope, 10002, "message", "spam", ["拒绝：广告"]),
+            "deny",
         )
         self.assertEqual(
-            await model.ask(self.scope, 10003, "message", "spam"), "ignore"
+            await model.ask(self.scope, 10003, "message", "spam", ["拒绝：广告"]),
+            "limited",
         )
         ctx.llm_generate.assert_awaited_once()
 
@@ -441,6 +441,296 @@ class Suite(unittest.IsolatedAsyncioTestCase):
         )
         self.config["whole_ban_groups"] = [self.scope]
         self.roles[10006] = "admin"
+
+    def setup_semantic(self, answer="0"):
+        from unittest.mock import AsyncMock
+
+        from astrbot_plugin_qgroup_manager.semantics import Semantic
+
+        self.setup_routes()
+        self.config.update(
+            semantic_groups=[self.scope],
+            semantic_triggers=["交易"],
+            fallback_provider="mock",
+        )
+        self.store.save(
+            self.scope,
+            1,
+            dict(
+                join_mode="rules",
+                review_group="88888",
+                review_users=["10002"],
+                punish=True,
+                words=["刷单"],
+                llm_rules=["拒绝：禁止私下交易", "允许：讨论游戏交易"],
+                join_llm_rules=["允许：游戏交流", "拒绝：引流广告"],
+            ),
+        )
+        self.model = AsyncMock(return_value=SimpleNamespace(completion_text=answer))
+        self.semantic = self.store.semantic = self.review.semantic = Semantic(
+            self.store, SimpleNamespace(llm_generate=self.model), self.config
+        )
+        self.store.router = self.router
+
+    async def sample(self, text):
+        await self.store.process(self.call, self.config, 10001, 12345, 10003, 77, text)
+
+    async def test_message_three_layers(self):
+        self.setup_semantic()
+        await self.sample("交易请联系123456789")
+        self.assertIn("禁止私下交易", self.model.await_args.kwargs["system_prompt"])
+        self.assertNotIn("123456789", self.model.await_args.kwargs["prompt"])
+        self.assertEqual(len(self.calls), 2)
+        for cmd, params in self.calls:
+            self.assertIn(cmd, ("send_group_msg", "send_private_msg"))
+            self.assertNotIn("123456789", params["message"])
+        key = next(iter(self.router.flags))
+        self.calls.clear()
+        await self.router.handle(self.call, 10001, 12345, 10002, ["批准", key], 1)
+        self.assertFalse(self.calls)
+        await asyncio.gather(
+            self.router.handle(self.call, 10001, 88888, 10004, ["批准", key], 2),
+            self.router.handle(self.call, 10001, 0, 10002, ["批准", key], 3),
+        )
+        self.assertEqual([c for c, _ in self.calls], ["set_group_ban"])
+
+    async def test_message_hard_first(self):
+        self.setup_semantic()
+        await self.sample("刷单交易")
+        self.model.assert_not_awaited()
+        self.assertEqual(self.calls[0][0], "set_group_ban")
+
+    async def test_message_clear(self):
+        self.setup_semantic("2")
+        await self.sample("交易系统更新")
+        self.model.assert_awaited_once()
+        self.assertFalse(self.calls)
+
+    async def test_message_fallback(self):
+        self.setup_semantic("other")
+        await self.sample("交易")
+        self.assertIn("模型返回无效", self.calls[0][1]["message"])
+        self.calls.clear()
+        await self.router.handle(
+            self.call, 10001, 0, 10002, ["拒绝", next(iter(self.router.flags))], 1
+        )
+        self.assertFalse(self.calls)
+
+    async def test_sensitive_candidate(self):
+        self.setup_semantic()
+        await self.sample("交易验证码 123456")
+        self.model.assert_not_awaited()
+        self.assertNotIn("123456", self.calls[0][1]["message"])
+
+    async def test_join_model_advice(self):
+        self.setup_semantic("2")
+        await self.review.receive(self.call, 10001, 12345, 10003, "secret", "游戏交流")
+        self.assertEqual([k for k, _ in self.calls], ["set_group_add_request"])
+        self.assertFalse(self.calls[0][1]["approve"])
+        self.assertFalse(self.review.pending)
+
+    async def test_join_allow(self):
+        self.setup_semantic("1")
+        await self.review.receive(self.call, 10001, 12345, 10003, "flag", "游戏交流")
+        self.assertEqual([k for k, _ in self.calls], ["set_group_add_request"])
+        self.assertTrue(self.calls[0][1]["approve"])
+
+    async def test_join_unmatched(self):
+        self.setup_semantic("0")
+        await self.review.receive(self.call, 10001, 12345, 10003, "flag", "其他")
+        self.assertIn("未匹配", self.calls[0][1]["message"])
+        self.assertTrue(self.review.pending)
+
+    async def test_message_deny_no_push(self):
+        self.setup_semantic("1")
+        await self.sample("私下交易")
+        self.assertEqual([k for k, _ in self.calls], ["set_group_ban"])
+
+    async def test_join_model_level_guard(self):
+        self.setup_semantic("1")
+        self.store.save(
+            self.scope, 2, self.store.current(self.scope)[1] | {"join_level": 5}
+        )
+        await self.review.receive(self.call, 10001, 12345, 10003, "flag", "游戏交流")
+        self.assertTrue(self.review.pending)
+        self.assertFalse(any(k == "set_group_add_request" for k, _ in self.calls))
+
+    async def test_panel_layers(self):
+        self.setup_semantic("0")
+        args = dict(
+            action="test",
+            scope=self.scope,
+            actor="10003",
+            text="交易",
+            values=self.store.config(self.scope),
+            count=1,
+            clock="12:00",
+        )
+        await self.panel.action(args)
+        self.model.assert_not_awaited()
+        result = await self.panel.action(dict(args, use_model=True))
+        self.assertIn("未匹配", result["model"])
+        self.assertIn("QQ", result["human"])
+        self.assertFalse(self.calls)
+
+    async def test_defaults(self):
+        self.setup_semantic()
+        for i, default in enumerate(("allow", "deny", "ignore")):
+            cfg = (
+                self.store.current(self.scope)[1]
+                | {scene + "_model": False for scene in ("message", "join", "command")}
+                | {scene + "_human": False for scene in ("message", "join", "command")}
+                | {
+                    scene + "_default": default
+                    for scene in ("message", "join", "command")
+                }
+            )
+            self.store.save(self.scope, 2 + i, cfg)
+            self.calls.clear()
+            await self.review.receive(
+                self.call, 10001, 12345, 10003, "flag" + str(i), "unknown"
+            )
+            if default == "ignore":
+                self.assertFalse(self.calls)
+            else:
+                self.assertEqual(self.calls[0][1]["approve"], default == "allow")
+            self.calls.clear()
+            await self.store.process(
+                self.call, self.config, 10001, 12345, 10003, 800 + i, "交易"
+            )
+            self.assertEqual(
+                [c for c, _ in self.calls],
+                ["set_group_ban"] if default == "deny" else [],
+            )
+            reply = await self.manager.handle(
+                self.call,
+                self.config,
+                10001,
+                12345,
+                10002,
+                False,
+                ["安静", "10003", "60"],
+                900 + i,
+                self.model,
+            )
+            if default == "ignore":
+                self.assertIsNone(reply)
+            else:
+                self.assertIn("未执行" if default == "allow" else "已拒绝", reply)
+        self.model.assert_not_awaited()
+
+    async def test_command_manual(self):
+        self.setup_semantic()
+        await self.manager.handle(
+            self.call,
+            self.config,
+            10001,
+            12345,
+            10002,
+            False,
+            ["安静", "10003", "60"],
+            980,
+            self.model,
+        )
+        key = next(iter(self.router.commands))
+        self.calls.clear()
+        result = await self.router.handle(
+            self.call, 10001, 88888, 10004, ["批准", key], 10
+        )
+        self.assertIn("未执行", result)
+        self.assertFalse(self.calls)
+
+    def customize(self, **values):
+        rev, old = self.store.current(self.scope)
+        self.store.save(self.scope, rev, old | values)
+
+    async def test_card_approval_once(self):
+        self.setup_semantic()
+        self.config["interaction_groups"] = [self.scope]
+        self.customize(card_enabled=True, card_deny=["广告"])
+        await self.message("改自己名片 广告号", 10003)
+        self.assertFalse(self.calls)
+        await self.message("改自己名片 小明", 10003, 2)
+        key = next(iter(self.router.cards))
+        self.calls.clear()
+        for i in range(2):
+            await self.router.handle(
+                self.call, 10001, 88888, 10004, ["批准", key], 100 + i
+            )
+        self.assertEqual([a for a, _ in self.calls], ["set_group_card"])
+
+    async def test_title_requires_approval(self):
+        self.setup_semantic("1")
+        self.roles[10001] = "owner"
+        self.config.update(
+            interaction_groups=[self.scope],
+            risk_permissions=[self.scope + ":ask_title"],
+        )
+        self.customize(title_enabled=True, title_llm_rules=["允许：普通称呼"])
+        await self.message("申请头衔 玩家", 10003)
+        self.model.assert_awaited_once()
+        self.assertTrue(self.calls)
+        self.assertTrue(all(a.startswith("send_") for a, _ in self.calls))
+
+    async def test_appeal_no_auto_release(self):
+        self.setup_semantic("1")
+        self.customize(appeal_enabled=True, appeal_llm_rules=["允许：误判"])
+        await self.activities.handle(
+            self.call, 10001, 12345, 10003, False, ["申诉", "误判"], 8
+        )
+        self.model.assert_awaited_once()
+        self.assertTrue(self.calls)
+        self.assertTrue(all(a.startswith("send_") for a, _ in self.calls))
+
+    async def test_behavior_without_model(self):
+        self.setup_semantic()
+        self.customize(duplicate_limit=3, behavior_action="human")
+        for i in range(3):
+            await self.store.process(
+                self.call, self.config, 10001, 12345, 10003, 100 + i, "重复文本"
+            )
+        self.model.assert_not_awaited()
+        self.assertIn("重复消息", self.calls[0][1]["message"])
+        self.assertTrue(all(a.startswith("send_") for a, _ in self.calls))
+
+    async def test_error_does_not_auto_admit(self):
+        self.setup_semantic()
+        self.model.side_effect = TimeoutError()
+        self.customize(join_human=False, join_default="allow")
+        await self.review.receive(self.call, 10001, 12345, 10003, "flag", "请求")
+        self.assertFalse(self.calls)
+
+    async def test_quota_policy(self):
+        self.setup_semantic()
+        self.config["model_daily"] = 0
+        self.customize(quota_policy="ignore")
+        await self.sample("交易")
+        self.model.assert_not_awaited()
+        self.assertFalse(self.calls)
+
+    async def test_friend_modes(self):
+        from astrbot_plugin_qgroup_manager.messaging import Private
+
+        self.setup_semantic("0")
+        self.config.update(
+            private_bots=["10001"],
+            friend_bots=["10001"],
+            friend_deny=["广告"],
+            friend_llm_rules=["允许：同学"],
+            friend_reviewers=["10002"],
+        )
+        private = Private(self.manager, self.config)
+        await private.receive_friend(
+            self.call, 10001, 10003, "f1", "广告", self.semantic
+        )
+        self.model.assert_not_awaited()
+        self.assertFalse(self.calls[0][1]["approve"])
+        await private.receive_friend(
+            self.call, 10001, 10003, "f2", "其他", self.semantic
+        )
+        self.model.assert_awaited_once()
+        self.assertEqual(self.calls[-1][0], "send_private_msg")
+        self.assertEqual(len(private.friends), 1)
 
     async def test_push_and_reply(self):
         self.setup_routes()

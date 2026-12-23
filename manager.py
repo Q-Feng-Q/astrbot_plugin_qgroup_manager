@@ -42,10 +42,14 @@ class Manager:
                 raise RuntimeError("Unsupported database version")
             if (
                 version < 2
-                and db.execute("SELECT 1 FROM sqlite_master WHERE name='audit'").fetchone()
+                and db.execute(
+                    "SELECT 1 FROM sqlite_master WHERE name='audit'"
+                ).fetchone()
             ):
                 with closing(
-                    sqlite3.connect(str(path) + f".before-v{version + 1}-{time.time_ns()}")
+                    sqlite3.connect(
+                        str(path) + f".before-v{version + 1}-{time.time_ns()}"
+                    )
                 ) as backup:
                     db.backup(backup)
             db.execute("BEGIN IMMEDIATE")
@@ -81,7 +85,17 @@ class Manager:
 
         def log(result):
             self.record(
-                bot, api.group, actor, target, op, 0, "fixed", "explicit", "pass", result, rid
+                bot,
+                api.group,
+                actor,
+                target,
+                op,
+                0,
+                "fixed",
+                "explicit",
+                "pass",
+                result,
+                rid,
             )
 
         if simulate:
@@ -111,9 +125,12 @@ class Manager:
         message_id=None,
         model=None,
         review_guard=None,
+        card_guard=None,
     ):
         request_id = (
-            f"aiocqhttp:{bot}:{gid}:{message_id}" if message_id and str(message_id) != "0" else None
+            f"aiocqhttp:{bot}:{gid}:{message_id}"
+            if message_id and str(message_id) != "0"
+            else None
         )
 
         api = OneBot(call, gid)
@@ -138,9 +155,11 @@ class Manager:
                     return "配置无效，已停止操作"
                 mode = "模拟" if state.simulate else "执行"
                 if not state.enabled:
-                    mode = {"disabled": "未开放", "conflict": "账号冲突", "emergency": "急停"}[
-                        state.reason
-                    ]
+                    mode = {
+                        "disabled": "未开放",
+                        "conflict": "账号冲突",
+                        "emergency": "急停",
+                    }[state.reason]
                 lines.append(label + " " + mode)
                 if action == "mute" and state.enabled:
                     lines.append(f"上限 {state.limit} 秒")
@@ -161,7 +180,17 @@ class Manager:
 
         def finish(rule, action, result, reply):
             self.record(
-                bot, gid, actor, target, op, seconds, layer, rule, action, result, request_id
+                bot,
+                gid,
+                actor,
+                target,
+                op,
+                seconds,
+                layer,
+                rule,
+                action,
+                result,
+                request_id,
             )
             return reply
 
@@ -199,8 +228,10 @@ class Manager:
             op = "unknown"
             if not (
                 model
-                and isinstance(provider, str)
-                and provider.strip()
+                and (
+                    hasattr(self, "router")
+                    or (isinstance(provider, str) and provider.strip())
+                )
                 and len(args) in (2, 3)
                 and re.fullmatch(r"[一-鿿A-Za-z]{1,24}", args[0])
             ):
@@ -218,7 +249,9 @@ class Manager:
             key = args[1]
             task = self.approvals.lookup(key, bot, gid)
             if not task:
-                return finish("missing", "reject", "blocked", "审批不存在、已过期或已处理")
+                return finish(
+                    "missing", "reject", "blocked", "审批不存在、已过期或已处理"
+                )
             requester, op, payload = task
             layer = "human"
 
@@ -242,7 +275,10 @@ class Manager:
         state = policy(op)
         if not state or not state.enabled:
             return finish(
-                state.reason if state else "config", "reject", "blocked", "本群管理操作已关闭"
+                state.reason if state else "config",
+                "reject",
+                "blocked",
+                "本群管理操作已关闭",
             )
         card = ""
 
@@ -259,9 +295,16 @@ class Manager:
                 data = await ops.summary(api, op)
             except Exception:
                 return finish(
-                    "protocol", "reject", "failed", "无法查询，请检查协议支持和机器人权限"
+                    "protocol",
+                    "reject",
+                    "failed",
+                    "无法查询，请检查协议支持和机器人权限",
                 )
-            if policy(op) != state or denied_action() or actor_rule(config, bot, gid, actor):
+            if (
+                policy(op) != state
+                or denied_action()
+                or actor_rule(config, bot, gid, actor)
+            ):
                 return finish("changed", "reject", "blocked", "权限已变化")
             return finish("query", "pass", "success", data)
         if op in ops.RISK and (not risk_enabled() or not request_id):
@@ -281,14 +324,24 @@ class Manager:
         elif op in LABELS:
             target = requester
             if not permitted_scope("whole_ban_groups") or not request_id:
-                return finish("risk", "reject", "blocked", "全群操作未开放或消息编号缺失")
-            if not decision and (len(args) != 2 or args[1] not in ("刷屏", "维护", "活动", "恢复")):
-                return finish("reason", "reject", "blocked", "请选择理由：刷屏、维护、活动、恢复")
+                return finish(
+                    "risk", "reject", "blocked", "全群操作未开放或消息编号缺失"
+                )
+            if not decision and (
+                len(args) != 2 or args[1] not in ("刷屏", "维护", "活动", "恢复")
+            ):
+                return finish(
+                    "reason", "reject", "blocked", "请选择理由：刷屏、维护、活动、恢复"
+                )
             if decision and actor == requester:
                 return finish("self_review", "reject", "blocked", "不能审批自己的申请")
             try:
                 role = await api.rank(actor)
-                allowed = role >= 2 if review_guard or not decision else (role == 3 or superuser)
+                allowed = (
+                    role >= 2
+                    if review_guard or not decision
+                    else (role == 3 or superuser)
+                )
                 if not decision or decision == "approve":
                     allowed = allowed and await api.rank(bot) >= 2
                     if decision:
@@ -305,12 +358,19 @@ class Manager:
                 return finish("risk_check", "reject", "blocked", "权限不足或配置已变化")
             if state.simulate:
                 return finish(
-                    "simulation", "pass", "simulated", f"模拟 {LABELS[op]}，未创建或处理审批"
+                    "simulation",
+                    "pass",
+                    "simulated",
+                    f"模拟 {LABELS[op]}，未创建或处理审批",
                 )
             if not decision:
-                task_id = self.approvals.create(bot, gid, actor, op, args[1], request_id)
+                task_id = self.approvals.create(
+                    bot, gid, actor, op, args[1], request_id
+                )
                 if not task_id:
-                    return finish("duplicate", "ignore", "skipped", "重复申请或已有任务处理中")
+                    return finish(
+                        "duplicate", "ignore", "skipped", "重复申请或已有任务处理中"
+                    )
                 if hasattr(self, "router"):
                     finish("review", "undecided", "waiting", None)
                     await self.router.push(
@@ -346,7 +406,10 @@ class Manager:
                 return finish("card_disabled", "reject", "blocked", "本群未开放改名片")
             try:
                 if len(args) != (
-                    3 if op in ("mute", "card", "selfmute", "selfcard") or op in ops.MEMBER else 2
+                    3
+                    if op in ("mute", "card", "selfmute", "selfcard")
+                    or op in ops.MEMBER
+                    else 2
                 ):
                     raise ValueError
                 name = args[1].strip()
@@ -377,16 +440,25 @@ class Manager:
                 if name.startswith("名字:") or name.startswith("名字："):
                     name = name[3:].strip()
                 if not name:
-                    return finish("empty_name", "reject", "blocked", "请提供昵称或群名片")
+                    return finish(
+                        "empty_name", "reject", "blocked", "请提供昵称或群名片"
+                    )
                 try:
                     if await api.rank(actor) < 2 and not superuser and not delegated():
                         return finish("member", "reject", "blocked", "需要群管理权限")
                     found = await matches(api, name)
                 except Exception:
                     return finish(
-                        "list_failed", "reject", "failed", "无法读取本群成员，请直接 @群友"
+                        "list_failed",
+                        "reject",
+                        "failed",
+                        "无法读取本群成员，请直接 @群友",
                     )
-                if policy(op) != state or denied_action() or actor_rule(config, bot, gid, actor):
+                if (
+                    policy(op) != state
+                    or denied_action()
+                    or actor_rule(config, bot, gid, actor)
+                ):
                     return finish("changed", "reject", "blocked", "配置已变化，请重试")
                 if chosen:
                     if (
@@ -395,7 +467,10 @@ class Manager:
                         or time.monotonic() >= chosen.expires
                     ):
                         return finish(
-                            "changed", "reject", "blocked", "候选、模式已变化或已过期，请重新发送"
+                            "changed",
+                            "reject",
+                            "blocked",
+                            "候选、模式已变化或已过期，请重新发送",
                         )
                     target = int(selected)
                 elif not found:
@@ -406,11 +481,16 @@ class Manager:
                         "未找到同名成员，请检查昵称或直接 @群友",
                     )
                 elif len(found) > 1:
-                    prompt = self.choices.begin(scope, args, op, found, request_id, state.simulate)
+                    prompt = self.choices.begin(
+                        scope, args, op, found, request_id, state.simulate
+                    )
                     return finish("ambiguous", "undecided", "waiting", prompt)
                 else:
                     target = int(next(iter(found)))
-            if op not in ("member", "selfmute", "ask_title", "selfcard") and target in (bot, actor):
+            if op not in ("member", "selfmute", "ask_title", "selfcard") and target in (
+                bot,
+                actor,
+            ):
                 return finish("protected", "reject", "blocked", "不能操作机器人或自己")
             try:
                 if op == "selfmute":
@@ -434,7 +514,9 @@ class Manager:
             except Exception:
                 return finish("lookup", "reject", "failed", "无法核实群权限，未执行")
             if not allowed:
-                return finish("hierarchy", "reject", "blocked", "操作者或机器人权限不足")
+                return finish(
+                    "hierarchy", "reject", "blocked", "操作者或机器人权限不足"
+                )
             if (
                 policy(op) != state
                 or denied_action()
@@ -444,6 +526,65 @@ class Manager:
                 return finish("changed", "reject", "blocked", "配置已变化，请重试")
             if op == "member":
                 return finish("query", "pass", "success", f"{target} 本群身份为{role}")
+        if (
+            not decision
+            and not card_guard
+            and op in ("card", "selfcard", "title", "ask_title")
+            and hasattr(self, "router")
+        ):
+            scene = "card" if op in ("card", "selfcard") else "title"
+            scope_id = f"{bot}:{gid}"
+            cfg = self.router.store.config(scope_id)
+            if scene == "card" and cfg["card_enabled"]:
+                verdict, layer = await self.router.p.semantic.content(
+                    scope_id, actor, scene, card, cfg
+                )
+                if (
+                    self.router.store.config(scope_id) != cfg
+                    or policy(op) != state
+                    or denied_action()
+                ):
+                    return finish("changed", "ignore", "blocked", None)
+                if verdict == "human":
+                    if not state.simulate and message_id:
+                        await self.router.card(
+                            call, bot, gid, actor, target, op, card, cfg, message_id
+                        )
+                    return finish(
+                        "review",
+                        "undecided",
+                        "simulated" if state.simulate else "waiting",
+                        None,
+                    )
+                if verdict != "allow":
+                    return finish(
+                        "content",
+                        verdict,
+                        "blocked",
+                        "名片不符合群规" if verdict == "deny" else None,
+                    )
+                # 模型等待期间成员权限可能改变，再次走原始权限检查。
+                retry = (
+                    ["改自己名片", card]
+                    if op == "selfcard"
+                    else ["改名片", str(target), card]
+                )
+                return await self.handle(
+                    call,
+                    config,
+                    bot,
+                    gid,
+                    actor,
+                    superuser,
+                    retry,
+                    message_id,
+                    card_guard=lambda: (
+                        self.router.store.config(scope_id) == cfg
+                        and policy(op) == state
+                    ),
+                )
+        if card_guard and not card_guard():
+            return finish("changed", "ignore", "blocked", "配置已变化，未修改名片")
         if op in ops.RISK:
             limit = {
                 "ask_title": 12,
@@ -453,7 +594,9 @@ class Manager:
                 "everyone": 160,
             }.get(op, 40)
             if not card.strip() or len(card) > limit or ops.safe(card, limit) != card:
-                return finish("arguments", "reject", "blocked", "请填写有效内容或操作理由")
+                return finish(
+                    "arguments", "reject", "blocked", "请填写有效内容或操作理由"
+                )
             try:
                 allowed = await ops.authorized(
                     api,
@@ -475,11 +618,35 @@ class Manager:
                 or actor_rule(config, bot, gid, actor)
             ):
                 return finish("risk_check", "reject", "blocked", "权限不足或配置已变化")
+            if (
+                not decision
+                and op in ("title", "ask_title")
+                and hasattr(self, "router")
+                and cfg["title_enabled"]
+            ):
+                verdict, layer = await self.router.p.semantic.content(
+                    scope_id, actor, "title", card, cfg
+                )
+                if self.router.store.config(scope_id) != cfg or verdict in (
+                    "deny",
+                    "ignore",
+                ):
+                    return finish(
+                        "content",
+                        verdict,
+                        "blocked",
+                        "头衔不符合群规" if verdict == "deny" else None,
+                    )
             if not decision or decision == "approve":
                 try:
                     fresh = await resources.prepare(api, config, bot, op, card, target)
                 except Exception:
-                    return finish("resource", "reject", "blocked", "未找到唯一可用的资源或参数无效")
+                    return finish(
+                        "resource",
+                        "reject",
+                        "blocked",
+                        "未找到唯一可用的资源或参数无效",
+                    )
                 if decision and resource != fresh:
                     return finish(
                         "resource_changed",
@@ -500,16 +667,26 @@ class Manager:
             if isinstance(resource, list):
                 description += " · 目标编号 " + "、".join(map(str, resource))
             if state.simulate:
-                return finish("simulation", "pass", "simulated", f"模拟 {description}，未执行")
+                return finish(
+                    "simulation", "pass", "simulated", f"模拟 {description}，未执行"
+                )
             if not decision:
                 data = json.dumps([target, card, resource], ensure_ascii=False)
                 task_id = self.approvals.create(bot, gid, actor, op, data, request_id)
                 if not task_id:
-                    return finish("duplicate", "ignore", "skipped", "重复申请或已有任务处理中")
+                    return finish(
+                        "duplicate", "ignore", "skipped", "重复申请或已有任务处理中"
+                    )
                 if hasattr(self, "router"):
                     finish("review", "undecided", "waiting", None)
                     await self.router.push(
-                        call, bot, gid, task_id, "risk", f"申请人 QQ {actor} · " + description, op
+                        call,
+                        bot,
+                        gid,
+                        task_id,
+                        "risk",
+                        f"申请人 QQ {actor} · " + description,
+                        op,
                     )
                     return None
                 return finish(
@@ -532,28 +709,64 @@ class Manager:
         if unresolved:
             finish("no_match", "undecided", "fallback", None)
             layer = "llm"
-            label = await classify(model, provider.strip(), args[0])
+            from .community import resolve_fallback
+
+            cfg = (
+                self.router.store.config(f"{bot}:{gid}")
+                if hasattr(self, "router")
+                else None
+            )
+            label = (
+                await classify(model, provider.strip(), args[0])
+                if provider and (not cfg or cfg["command_model"])
+                else "ignore"
+            )
             if (
-                label != op
-                or policy(op) != state
+                policy(op) != state
+                or (cfg and self.router.store.config(f"{bot}:{gid}") != cfg)
                 or denied_action()
                 or actor_rule(config, bot, gid, actor)
             ):
                 return finish("semantic_" + label, "ignore", "skipped", None)
             canonical = "禁言" if op == "mute" else "解禁"
             command = " ".join([canonical, *args[1:]])
+            if label != op:
+                default = resolve_fallback(cfg, "command", label) if cfg else "ignore"
+                if default == "human":
+                    if not state.simulate:
+                        await self.router.command(
+                            call, bot, gid, actor, args[0], target, command, op, cfg
+                        )
+                    return finish(
+                        "unmatched",
+                        "undecided",
+                        "simulated" if state.simulate else "waiting",
+                        None,
+                    )
+                layer = "default"
+                if default == "deny":
+                    return finish(
+                        "unmatched", "reject", "blocked", "未识别管理指令，已拒绝"
+                    )
+                if default == "ignore":
+                    return finish("unmatched", "ignore", "skipped", None)
             return finish(
                 "semantic_" + label,
                 "pass",
                 "suggested",
                 f"未执行。如确认，请发送 @机器人 {command}",
             )
-        if denied_action() or (op in ops.OTHER and not permitted_scope("interaction_groups")):
+        if denied_action() or (
+            op in ops.OTHER and not permitted_scope("interaction_groups")
+        ):
             return finish("changed", "reject", "blocked", "授权已变化")
         if state.simulate:
             detail = f" {seconds}秒" if op == "mute" else ""
             return finish(
-                "authorized", "pass", "simulated", f"模拟通过，未执行 {args[0]} {target}{detail}"
+                "authorized",
+                "pass",
+                "simulated",
+                f"模拟通过，未执行 {args[0]} {target}{detail}",
             )
         if not request_id:
             return finish("missing_id", "reject", "blocked", "缺少消息编号，未执行")
@@ -578,16 +791,22 @@ class Manager:
             elif op in ops.RISK or op in ("like", "poke", "selfcard"):
                 await ops.apply(api, op, target, card)
             else:
-                await api.change("mute" if op == "selfmute" else op, target, seconds, card)
+                await api.change(
+                    "mute" if op == "selfmute" else op, target, seconds, card
+                )
         except Exception:
             if key:
                 self.approvals.complete(key, "unconfirmed")
-            return finish("authorized", "pass", "unconfirmed", "操作未确认，请检查群内状态")
+            return finish(
+                "authorized", "pass", "unconfirmed", "操作未确认，请检查群内状态"
+            )
         if key:
             self.approvals.complete(key, "success")
         if op in ops.RISK or op in ops.OTHER:
             label = (ops.RISK | ops.OTHER)[op]
-            return finish("authorized", "pass", "success", f"已执行{label} {target or ''}")
+            return finish(
+                "authorized", "pass", "success", f"已执行{label} {target or ''}"
+            )
         reply = {
             "mute": f"已禁言 {target}，时长 {seconds} 秒",
             "release": f"已解禁 {target}",

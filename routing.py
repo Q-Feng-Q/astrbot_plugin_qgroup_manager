@@ -2,6 +2,7 @@
 
 import asyncio
 import re
+import secrets
 import time
 
 from .onebot import OneBot
@@ -24,13 +25,18 @@ DECISIONS = {
 
 def receipt(args):
     return bool(
-        len(args) == 2 and args[0] in DECISIONS and re.fullmatch("[0-9a-f]{10,12}", args[1])
+        len(args) == 2
+        and args[0] in DECISIONS
+        and re.fullmatch("[0-9a-f]{10,12}", args[1])
     )
 
 
 class Router:
     def __init__(self, plugin):
         self.p = plugin
+        self.flags = {}
+        self.cards = {}
+        self.commands = {}
         self.store = plugin.store
         with self.store.db() as db:
             db.execute("""CREATE TABLE IF NOT EXISTS routes(
@@ -49,12 +55,263 @@ class Router:
         state = resolve(self.p.config, bot, gid, op)
         return state.enabled and not state.simulate
 
+    def expire(self):
+        now = time.time()
+        for table, op in (
+            (self.flags, "message"),
+            (self.cards, "card"),
+            (self.commands, "command"),
+        ):
+            for key, task in list(table.items()):
+                if task[0] + 900 > now:
+                    continue
+                table.pop(key)
+                _, bot, gid, uid = task[:4]
+                if op == "message" and task[4] is None:
+                    continue
+                if self.store.config(f"{bot}:{gid}")["timeout_policy"] == "audit":
+                    self.p.manager.record(
+                        bot,
+                        gid,
+                        0,
+                        uid,
+                        op,
+                        0,
+                        "human",
+                        "review",
+                        "ignore",
+                        "expired",
+                        None,
+                    )
+        with self.store.db() as db:
+            db.execute("DELETE FROM routes WHERE expires<=?", (int(now),))
+
+    async def command(self, call, bot, gid, actor, word, target, command, op, cfg):
+        now = time.time()
+        self.commands = {k: v for k, v in self.commands.items() if v[0] > now - 900}
+        if any(
+            v[1:4] == (bot, gid, actor) and v[0] > now - 15
+            for v in self.commands.values()
+        ):
+            return
+        key = secrets.token_hex(6)
+        self.commands[key] = (now, bot, gid, actor, target, command, op, cfg)
+        await self.push(
+            call,
+            bot,
+            gid,
+            key,
+            "command",
+            f"申请人 QQ {actor} · 未识别动词「{word}」 · 候选指令 {command} · 批准只返回标准写法，不执行操作",
+            op,
+        )
+
+    def decide_command(self, bot, gid, actor, key, decision):
+        task = self.commands.get(key)
+        if not task or task[1:3] != (bot, gid) or task[0] + 900 <= time.time():
+            return "指令已处理或已过期"
+        _, _, _, requester, target, command, op, cfg = task
+        if (
+            actor in (requester, target)
+            or not self.permitted(bot, gid, op)
+            or self.store.config(f"{bot}:{gid}") != cfg
+            or actor_rule(self.p.config, bot, gid, requester)
+        ):
+            return "不能自批或配置已变化"
+        self.commands.pop(key)
+        self.p.manager.record(
+            bot,
+            gid,
+            actor,
+            target,
+            op,
+            0,
+            "human",
+            "unmatched",
+            decision,
+            "suggested" if decision == "pass" else "ignored",
+            None,
+        )
+        return {
+            "pass": f"已确认写法，未执行。请在原群发送 @机器人 {command}",
+            "reject": "已拒绝",
+            "ignore": "已忽略",
+        }[decision]
+
+    async def card(self, call, bot, gid, actor, target, op, value, cfg, mid):
+        now = time.time()
+        self.cards = {k: t for k, t in self.cards.items() if t[0] > now - 900}
+        if any(t[1:4] == (bot, gid, actor) for t in self.cards.values()):
+            return
+        key = secrets.token_hex(6)
+        self.cards[key] = (now, bot, gid, actor, target, op, value, cfg, mid)
+        await self.push(
+            call,
+            bot,
+            gid,
+            key,
+            "card",
+            f"申请人 QQ {actor} · 目标 QQ {target} · 新名片 {value}",
+            op,
+        )
+
+    async def decide_card(self, call, bot, gid, key, actor, decision, valid):
+        task = self.cards.get(key)
+        if not task or task[1:3] != (bot, gid) or task[0] + 900 <= time.time():
+            return "名片申请已处理或过期"
+        _, _, _, requester, target, op, value, cfg, mid = task
+
+        def guard():
+            return (
+                valid()
+                and self.permitted(bot, gid, op)
+                and self.store.config(f"{bot}:{gid}") == cfg
+            )
+
+        if actor in (target, requester) or not guard():
+            return "不能自批或配置已更改"
+        self.cards.pop(key)
+        self.p.manager.record(
+            bot,
+            gid,
+            actor,
+            target,
+            op,
+            0,
+            "human",
+            "review",
+            decision,
+            "confirmed" if decision == "pass" else "ignored",
+            None,
+        )
+        if decision != "pass":
+            return "已拒绝" if decision == "reject" else "已忽略"
+        args = (
+            ["改自己名片", value]
+            if op == "selfcard"
+            else ["改名片", str(target), value]
+        )
+        return await self.p.manager.handle(
+            call, self.p.config, bot, gid, requester, False, args, mid, card_guard=guard
+        )
+
+    async def flag(
+        self, call, bot, gid, uid, mid, text, label, cfg, state, behavior=False
+    ):
+        from .semantics import excerpt
+
+        now = time.time()
+        self.flags = {k: v for k, v in self.flags.items() if v[0] > now - 900}
+        recent = [
+            v[3]
+            for v in self.flags.values()
+            if v[1:3] == (bot, gid) and v[0] > now - 60
+        ]
+        if uid in recent or len(recent) >= 3:
+            self.p.manager.record(
+                bot,
+                gid,
+                0,
+                uid,
+                "message",
+                0,
+                "llm",
+                "review",
+                "ignore",
+                "limited",
+                None,
+            )
+            return
+        key = secrets.token_hex(6)
+        self.flags[key] = (now, bot, gid, uid, mid, cfg, state, behavior)
+        self.p.manager.record(
+            bot,
+            gid,
+            0,
+            uid,
+            "message",
+            0,
+            "fixed" if behavior else "llm",
+            "review",
+            "undecided",
+            "waiting",
+            None,
+        )
+        effect = "批准仅记录违规"
+        if cfg["punish"] and cfg["seconds"] <= state.limit:
+            effect = f"批准后按群规检查处罚门槛，基础禁言 {cfg['seconds']} 秒"
+            if cfg["recall"] and f"{bot}:{gid}" in self.p.config.get(
+                "message_groups", []
+            ):
+                effect += "，可能撤回原消息"
+        body = f"发言人 QQ {uid} · {label} · {effect} · 拒绝表示正常 · 摘要：{excerpt(text)[:160] or '已隐藏'}"
+        await self.push(call, bot, gid, key, "message", body, "mute")
+
+    async def decide_message(self, call, bot, gid, key, actor, decision, valid):
+        item = self.flags.get(key)
+        if not item or item[1:3] != (bot, gid):
+            return "消息已处理或已失效"
+        created, _, _, uid, mid, cfg, state, behavior = item
+        scope = f"{bot}:{gid}"
+
+        def guard():
+            return (
+                valid()
+                and time.time() < created + 900
+                and actor != uid
+                and scope in self.p.config.get("auto_groups", [])
+                and (behavior or scope in self.p.config.get("semantic_groups", []))
+                and self.store.config(scope) == cfg
+                and resolve(self.p.config, bot, gid, "mute") == state
+                and self.permitted(bot, gid, "mute")
+            )
+
+        if not guard():
+            return "审核权限不足或群配置已变化"
+        # 同一事件循环内先认领再等待协议调用，防止多人重复处罚。
+        self.flags[key] = (created, bot, gid, uid, None, cfg, state, behavior)
+        if mid is None:
+            return "消息已处理"
+        result = "ignored" if decision == "ignore" else "dismissed"
+        if decision == "pass":
+            result = await self.store.enforce(
+                call, self.p.config, bot, gid, uid, mid, cfg, state, "human", guard
+            )
+        self.p.manager.record(
+            bot,
+            gid,
+            actor,
+            uid,
+            "message",
+            0,
+            "human",
+            "review",
+            decision,
+            result,
+            None,
+        )
+        return {
+            "ignored": "已忽略",
+            "dismissed": "已判定正常",
+            "success": "已确认违规并执行禁言",
+            "observed": "已记录违规，未执行处罚",
+            "counting": "已记录违规，未达到处罚次数",
+            "limited": "已记录违规，触发处罚限流",
+            "protected": "已记录违规，成员受保护或机器人权限不足",
+            "blocked": "配置已变化，未执行",
+        }.get(result, "处罚结果待核实，请查看审计记录")
+
     async def push(self, call, bot, gid, key, kind, body, op):
         api = OneBot(call, gid)
         ttl = 86400 if kind == "appeal" else 900
         expires = int(time.time()) + ttl
 
         def log(dest, status):
+            if (
+                status in ("failed", "blocked", "unconfigured")
+                and self.store.config(f"{bot}:{gid}")["delivery_policy"] == "ignore"
+            ):
+                return
             self.p.manager.record(
                 bot,
                 gid,
@@ -81,11 +338,14 @@ class Router:
         async def send(dest):
             try:
                 if dest > 0 and (
-                    actor_rule(self.p.config, bot, gid, dest) or await api.rank(dest) < 2
+                    actor_rule(self.p.config, bot, gid, dest)
+                    or await api.rank(dest) < 2
                 ):
                     log(dest, "blocked")
                     return
-                if dest not in self.targets(bot, gid) or not self.permitted(bot, gid, op):
+                if dest not in self.targets(bot, gid) or not self.permitted(
+                    bot, gid, op
+                ):
                     return
                 prefix = "@机器人 " if dest < 0 else ""
                 cmd = ("处理申诉 " if kind == "appeal" else "批准 ") + key
@@ -94,14 +354,20 @@ class Router:
                     if kind == "appeal"
                     else "15 分钟内有效，可将批准换成拒绝或忽略"
                 )
-                message = f"【{dict(join='入群审核', appeal='申诉复核', risk='操作审批')[kind]}】来源群 {gid}\n{safe(body, 520)}\n{prefix}{cmd}\n{hint}"
+                message = f"【{dict(join='入群审核', appeal='申诉复核', risk='操作审批', message='群消息复核', command='指令复核', card='名片审核')[kind]}】来源群 {gid}\n{safe(body, 520)}\n{prefix}{cmd}\n{hint}"
                 if dest < 0:
                     await api.call_private(
-                        "send_group_msg", group_id=-dest, message=message, auto_escape=True
+                        "send_group_msg",
+                        group_id=-dest,
+                        message=message,
+                        auto_escape=True,
                     )
                 else:
                     await api.call_private(
-                        "send_private_msg", user_id=dest, message=message, auto_escape=True
+                        "send_private_msg",
+                        user_id=dest,
+                        message=message,
+                        auto_escape=True,
                     )
                 with self.store.db() as db:
                     db.execute(
@@ -144,9 +410,21 @@ class Router:
                     return "请使用 处理申诉 编号"
                 if not self.permitted(bot, gid, "mute"):
                     return "原群已停用或处于模拟模式"
-                return await self.p.activities.handle(call, bot, gid, actor, False, args, mid)
+                return await self.p.activities.handle(
+                    call, bot, gid, actor, False, args, mid
+                )
             if decision == "appeal" or (kind != "join" and cmd.endswith("入群")):
                 return "审核指令与任务类型不符"
+            if kind == "card":
+                return await self.decide_card(
+                    call, bot, gid, key, actor, decision, valid
+                )
+            if kind == "command":
+                return self.decide_command(bot, gid, actor, key, decision)
+            if kind == "message":
+                return await self.decide_message(
+                    call, bot, gid, key, actor, decision, valid
+                )
             if kind == "join":
                 return await self.p.review.decide(
                     key, bot, gid, actor, False, decision, guard=valid

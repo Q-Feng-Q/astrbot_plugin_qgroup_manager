@@ -116,3 +116,19 @@ footer{position:sticky;bottom:10px;padding:12px 18px;box-shadow:0 5px 24px #1e3a
 #chart{white-space:pre-line;line-height:2}
 #chart img{display:block;width:100%;border-radius:18px}
 @media(max-width:520px){#tabs button{font-size:12px;padding:8px 0;white-space:nowrap}}
+
+#result{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(220px,100%),1fr));gap:12px;color:#163257}
+#result div{padding:18px;background:#f2f6fe;border-radius:12px}
+#result b{color:#2355db}#result p{margin-top:10px;line-height:1.6}
+#useModel{width:auto;vertical-align:middle}
+
+#fields>.actions{display:flex;flex-wrap:wrap;gap:7px;padding:14px 20px}
+#categories button{white-space:nowrap;flex-shrink:0}
+@media(max-width:650px){
+ #categories{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:4px;overflow:visible}
+ #categories button{padding:7px 0;font-size:12px}
+ #fields>.actions{padding:12px;gap:5px}
+ #fields>.actions button{padding:6px 8px}
+ .route-guide{padding:14px 15px;overflow-wrap:anywhere}
+}
+@media(max-width:380px){#categories{grid-template-columns:repeat(3,minmax(0,1fr))}}

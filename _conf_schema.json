@@ -45,7 +45,7 @@
     "default": []
   },
   "fallback_provider": {
-    "description": "模型供应商 ID，空值关闭。未识别动词可建议标准命令，另行启用 semantic_groups 后也可标记可疑内容",
+    "description": "模型供应商 ID，空值关闭。未识别动词可建议标准命令，另行启用 semantic_groups 后按群内 LLM 规则匹配内容",
     "type": "string",
     "default": ""
   },
@@ -92,7 +92,7 @@
   "semantic_groups": {
     "type": "list",
     "default": [],
-    "description": "可选 AI 辅助群，机器人QQ:群号。仅将未命中固定规则的入群回答和含预筛词的消息片段交给已配置模型，只标记人工复核。"
+    "description": "可选 AI 辅助群，机器人QQ:群号。仅硬规则未命中才匹配 LLM 规则，命中后按规则放行或拒绝，未匹配交给 QQ 或默认处理。"
   },
   "model_daily": {
     "type": "int",
@@ -102,7 +102,7 @@
   "semantic_triggers": {
     "type": "list",
     "default": [],
-    "description": "AI 辅助预筛词，每行一个，留空不分析普通消息"
+    "description": "AI 辅助预筛词，每行一个，留空仅检查打开“检查全部文本”的群"
   },
   "asset_root": {
     "type": "string",
@@ -133,5 +133,45 @@
     "type": "bool",
     "default": true,
     "description": "群内管理指令入口，关闭后仍可独立运行已启用的统计和自动规则"
+  },
+  "friend_bots": {
+    "type": "list",
+    "default": [],
+    "description": "启用好友申请规则的机器人 QQ，需同时允许私聊管理"
+  },
+  "friend_allow": {
+    "type": "list",
+    "default": [],
+    "description": "好友申请验证语，逐行精确允许"
+  },
+  "friend_deny": {
+    "type": "list",
+    "default": [],
+    "description": "好友申请拒绝词，拒绝优先"
+  },
+  "friend_llm_rules": {
+    "type": "list",
+    "default": [],
+    "description": "好友申请 LLM 规则，每行以允许：或拒绝：开头，填写后会发送脱敏验证语给模型"
+  },
+  "friend_reviewers": {
+    "type": "list",
+    "default": [],
+    "description": "好友申请私聊通知的机器人管理员 QQ，留空由管理员私聊查询"
+  },
+  "friend_human": {
+    "type": "bool",
+    "default": true,
+    "description": "好友规则未命中转私聊人工审核"
+  },
+  "friend_default": {
+    "type": "string",
+    "default": "ignore",
+    "options": [
+      "ignore",
+      "deny",
+      "allow"
+    ],
+    "description": "关闭好友人工审核后的默认处理，忽略、拒绝或放行"
   }
 }

@@ -48,7 +48,9 @@ class Activities:
                 GROUP BY actor ORDER BY count(*) DESC LIMIT 10""",
                 (bot, gid),
             ).fetchall()
-        return "今日操作榜\n" + ("\n".join(f"{u} · {n}次" for u, n in rows) or "暂无操作")
+        return "今日操作榜\n" + (
+            "\n".join(f"{u} · {n}次" for u, n in rows) or "暂无操作"
+        )
 
     async def tick(self, now):
         day = str(now.date())
@@ -73,7 +75,9 @@ class Activities:
                     + "\n"
                     + self.daily(bot, gid)
                 )
-                await OneBot(call, gid).request("send_group_msg", message=text, auto_escape=True)
+                await OneBot(call, gid).request(
+                    "send_group_msg", message=text, auto_escape=True
+                )
             except Exception as exc:
                 from astrbot.api import logger
 
@@ -81,6 +85,14 @@ class Activities:
 
     async def run(self):
         while True:
+            if hasattr(self.manager, "router"):
+                try:
+                    self.manager.router.expire()
+                    self.manager.router.p.review.expire()
+                except Exception as exc:
+                    from astrbot.api import logger
+
+                    logger.warning(f"清理过期审核失败 {type(exc).__name__}")
             await self.tick(datetime.now(TZ))
             await asyncio.sleep(25)
 
@@ -98,11 +110,36 @@ class Activities:
         if cmd == "申诉":
             if len(args) < 2 or len(" ".join(args[1:])) > 120:
                 return "请附上不超过120字的理由"
+            if cfg["appeal_enabled"] and hasattr(self.manager, "router"):
+                verdict, layer = await self.manager.router.p.semantic.content(
+                    scope, actor, "appeal", " ".join(args[1:]), cfg
+                )
+                if (
+                    self.store.config(scope) != cfg
+                    or resolve(self.config, bot, gid, "mute") != state
+                ):
+                    return
+                self.manager.record(
+                    bot,
+                    gid,
+                    actor,
+                    actor,
+                    "appeal",
+                    0,
+                    layer,
+                    "content",
+                    verdict,
+                    "selected",
+                    None,
+                )
+                if verdict in ("deny", "ignore"):
+                    return "申诉不符合受理条件" if verdict == "deny" else None
             key = secrets.token_hex(5)
             with self.store.db() as db:
                 db.execute("BEGIN IMMEDIATE")
                 db.execute(
-                    "UPDATE appeals SET reviewer=0 WHERE reviewer IS NULL AND t<=?", (now - 86400,)
+                    "UPDATE appeals SET reviewer=0 WHERE reviewer IS NULL AND t<=?",
+                    (now - 86400,),
                 )
                 if db.execute(
                     "SELECT 1 FROM appeals WHERE scope=? AND uid=? AND reviewer IS NULL",
@@ -171,7 +208,11 @@ class Activities:
                 ).rowcount
             return "已复核，处罚未改变" if changed else "无可处理的申诉"
         if cmd == "不活跃成员":
-            days = int(args[1]) if len(args) == 2 and re.fullmatch("[1-9][0-9]?", args[1]) else 30
+            days = (
+                int(args[1])
+                if len(args) == 2 and re.fullmatch("[1-9][0-9]?", args[1])
+                else 30
+            )
             members = await api.request("get_group_member_list", no_cache=True)
             result = [
                 str(m["user_id"])
@@ -197,7 +238,16 @@ class Activities:
             with self.store.db() as db:
                 if not db.execute(
                     "INSERT OR IGNORE INTO polls VALUES(?,?,?,?,?,?,?,?)",
-                    (key, scope, actor, target, seconds, now + 300, "open", f"{scope}:{mid}"),
+                    (
+                        key,
+                        scope,
+                        actor,
+                        target,
+                        seconds,
+                        now + 300,
+                        "open",
+                        f"{scope}:{mid}",
+                    ),
                 ).rowcount:
                     return "投票已发起"
             return f"提议禁言 {target} 共 {seconds} 秒，5 分钟内 @机器人 赞同 {key} 或 反对 {key}，先达 {cfg['votes']} 票结束。"

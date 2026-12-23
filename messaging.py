@@ -14,11 +14,19 @@ from .policy import resolve
 from .resources import asset
 from .rules import actor_rule
 
-QUOTED = {"撤回": "delete_msg", "设精华": "set_essence_msg", "取消精华": "delete_essence_msg"}
+QUOTED = {
+    "撤回": "delete_msg",
+    "设精华": "set_essence_msg",
+    "取消精华": "delete_essence_msg",
+}
 
 
 def quoted(parts, bot):
-    if not parts or parts[0][0] != "reply" or not re.fullmatch("-?[0-9]{1,20}", parts[0][1]):
+    if (
+        not parts
+        or parts[0][0] != "reply"
+        or not re.fullmatch("-?[0-9]{1,20}", parts[0][1])
+    ):
         return None
     rest = [(k, v) for k, v in parts[1:] if k != "text" or v.strip()]
     if len(rest) != 2 or rest[0] != ("at", str(bot)) or rest[1][0] != "text":
@@ -73,6 +81,7 @@ class Private:
         self.config = config
         self.pending = {}
         self.friends = {}
+        self.seen_friends = {}
 
     def clean(self):
         now = time.time()
@@ -82,9 +91,9 @@ class Private:
                     del table[k]
 
     def enabled(self, bot):
-        return self.config.get("emergency_stop", True) is False and str(bot) in self.config.get(
-            "private_bots", []
-        )
+        return self.config.get("emergency_stop", True) is False and str(
+            bot
+        ) in self.config.get("private_bots", [])
 
     def friend(self, bot, uid, flag):
         self.clean()
@@ -94,6 +103,106 @@ class Private:
             and not any(v[1:] == (bot, uid, flag) for v in self.friends.values())
         ):
             self.friends[secrets.token_hex(6)] = (time.time() + 900, bot, uid, flag)
+
+    async def receive_friend(self, call, bot, uid, flag, text, semantic):
+        from copy import deepcopy
+
+        from .community import ISSUES
+        from .semantics import excerpt, hard_content
+
+        if not self.enabled(bot) or not flag or uid == bot:
+            return
+        if str(bot) not in self.config.get("friend_bots", []):
+            self.friend(bot, uid, flag)
+            return
+        now = time.time()
+        self.seen_friends = {k: t for k, t in self.seen_friends.items() if t > now}
+        if (bot, flag) in self.seen_friends:
+            return
+        self.seen_friends[bot, flag] = now + 900
+
+        def snapshot():
+            return deepcopy(
+                {k: v for k, v in self.config.items() if k.startswith("friend_")}
+            )
+
+        cfg = snapshot()
+
+        def current():
+            return (
+                self.enabled(bot)
+                and self.config.get("dry_run", True) is False
+                and snapshot() == cfg
+            )
+
+        if not current():
+            return
+        rules = cfg.get("friend_llm_rules", [])
+        if len(rules) > 12 or any(
+            not re.fullmatch(r"(允许|拒绝)[：:]\s*\S.{0,76}", w) for w in rules
+        ):
+            return
+        verdict = hard_content(
+            {
+                "friend_allow": cfg.get("friend_allow", []),
+                "friend_deny": cfg.get("friend_deny", []),
+            },
+            "friend",
+            text,
+        )
+        if not verdict and rules:
+            verdict = await semantic.ask(f"{bot}:friend", uid, "friend", text, rules)
+        if not current():
+            return
+        if verdict not in ("allow", "deny"):
+            if cfg.get("friend_human", True):
+                self.friend(bot, uid, flag)
+                key = next(
+                    k for k, v in self.friends.items() if v[1:] == (bot, uid, flag)
+                )
+                for dest in dict.fromkeys(cfg.get("friend_reviewers", [])[:20]):
+                    if (
+                        not current()
+                        or not re.fullmatch("[1-9][0-9]{4,11}", str(dest))
+                        or int(dest) in (uid, bot)
+                    ):
+                        continue
+                    try:
+                        await OneBot(call, 0).call_private(
+                            "send_private_msg",
+                            user_id=int(dest),
+                            auto_escape=True,
+                            message=f"好友申请 QQ {uid} · {safe(excerpt(text), 120) or '已隐藏'} · 15 分钟内回复 同意好友 {key} 或 拒绝好友 {key}",
+                        )
+                    except Exception:
+                        self.manager.record(
+                            bot,
+                            0,
+                            0,
+                            int(dest),
+                            "friend",
+                            0,
+                            "human",
+                            "notify",
+                            "ignore",
+                            "failed",
+                            None,
+                        )
+                return
+            verdict = (
+                "ignore" if verdict in ISSUES else cfg.get("friend_default", "ignore")
+            )
+        if verdict in ("allow", "deny"):
+            await self.manager.invoke(
+                OneBot(call, 0),
+                bot,
+                0,
+                uid,
+                "friend-" + secrets.token_hex(8),
+                "set_friend_add_request",
+                dict(flag=flag, approve=verdict == "allow", remark=""),
+                False,
+            )
 
     async def handle(self, call, bot, actor, request, text):
         self.clean()
@@ -106,12 +215,14 @@ class Private:
         api = OneBot(call, 0)
         if cmd == "好友申请":
             return (
-                "\n".join(f"{k} · QQ {v[2]}" for k, v in self.friends.items() if v[1] == bot)
+                "\n".join(
+                    f"{k} · QQ {v[2]}" for k, v in self.friends.items() if v[1] == bot
+                )
                 or "暂无待处理申请"
             )
         if cmd in ("同意好友", "拒绝好友") and len(words) >= 2:
             entry = self.friends.get(words[1])
-            if not entry or entry[1] != bot:
+            if not entry or entry[1] != bot or entry[2] == actor:
                 return "申请已失效"
             if self.config.get("dry_run", True) is not False:
                 return "模拟审批，未处理"
@@ -157,7 +268,11 @@ class Private:
             api = OneBot(call, gid)
             if gid:
                 state = resolve(self.config, bot, gid, op)
-                if not state.enabled or state.simulate or actor_rule(self.config, bot, gid, actor):
+                if (
+                    not state.enabled
+                    or state.simulate
+                    or actor_rule(self.config, bot, gid, actor)
+                ):
                     return "目标群未允许执行"
                 if uid:
                     await api.rank(uid)
@@ -171,7 +286,10 @@ class Private:
                 if params["binding"] not in self.config.get("profile_bindings", []):
                     return "绑定已变更，请重新发起"
                 for index, (method, data) in enumerate(params["changes"]):
-                    if not self.enabled(bot) or self.config.get("dry_run", True) is not False:
+                    if (
+                        not self.enabled(bot)
+                        or self.config.get("dry_run", True) is not False
+                    ):
                         return "设置变化，已停止"
                     answer = await self.manager.invoke(
                         api, bot, actor, uid, f"{request}:{index}", method, data, False
@@ -210,7 +328,9 @@ class Private:
                 if not ids:
                     return "没有匹配的好友或已授权群"
                 if len(ids) > 1:
-                    return "找到多个匹配，请改用对应编号重发：" + "、".join(sorted(ids)[:10])
+                    return "找到多个匹配，请改用对应编号重发：" + "、".join(
+                        sorted(ids)[:10]
+                    )
                 words[1] = ids.pop()
             value = words[2]
             if not 1 <= len(value) <= 500:
@@ -232,31 +352,43 @@ class Private:
                         if not found:
                             return "本群无同名成员"
                         if len(found) > 1:
-                            return "找到多个成员，请使用 QQ 号重发：" + "、".join(list(found)[:10])
+                            return "找到多个成员，请使用 QQ 号重发：" + "、".join(
+                                list(found)[:10]
+                            )
                         first = next(iter(found))
                     if not value:
                         return "格式为 群内提醒 群号 QQ号 内容"
                     uid = int(first)
                     chain.append(dict(type="at", data={"qq": first}))
                 params = dict(
-                    group_id=gid, message=chain + [dict(type="text", data={"text": value})]
+                    group_id=gid,
+                    message=chain + [dict(type="text", data={"text": value})],
                 )
         elif cmd == "改头像" and len(words) == 2:
             if not words[1].lower().endswith((".png", ".jpg", ".jpeg", ".webp")):
                 return "需要图片素材"
-            op, params = "set_qq_avatar", dict(file=asset(self.config, f"{bot}:profile", words[1]))
+            op, params = (
+                "set_qq_avatar",
+                dict(file=asset(self.config, f"{bot}:profile", words[1])),
+            )
         elif cmd == "同步人格" and len(words) == 2:
             for binding in self.config.get("profile_bindings", []):
                 row = json.loads(binding)
                 if row.get("bot") == str(bot) and row.get("persona") == words[1]:
                     changes = []
                     if row.get("nickname"):
-                        changes.append(("set_qq_profile", dict(nickname=safe(row["nickname"], 30))))
+                        changes.append(
+                            ("set_qq_profile", dict(nickname=safe(row["nickname"], 30)))
+                        )
                     if row.get("avatar"):
                         changes.append(
                             (
                                 "set_qq_avatar",
-                                dict(file=asset(self.config, f"{bot}:profile", row["avatar"])),
+                                dict(
+                                    file=asset(
+                                        self.config, f"{bot}:profile", row["avatar"]
+                                    )
+                                ),
                             )
                         )
                     if not changes:
