@@ -100,7 +100,17 @@ class Manager:
         return "已执行"
 
     async def handle(
-        self, call, config, bot, gid, actor, superuser, args, message_id=None, model=None
+        self,
+        call,
+        config,
+        bot,
+        gid,
+        actor,
+        superuser,
+        args,
+        message_id=None,
+        model=None,
+        review_guard=None,
     ):
         request_id = (
             f"aiocqhttp:{bot}:{gid}:{message_id}" if message_id and str(message_id) != "0" else None
@@ -201,6 +211,8 @@ class Manager:
         key = None
         requester = actor
         if decision:
+            if hasattr(self, "router") and not review_guard:
+                return None
             if len(args) != 2 or not re.fullmatch("[0-9a-f]{12}", args[1]):
                 return finish("bad_id", "reject", "blocked", "需要完整审批编号")
             key = args[1]
@@ -276,7 +288,7 @@ class Manager:
                 return finish("self_review", "reject", "blocked", "不能审批自己的申请")
             try:
                 role = await api.rank(actor)
-                allowed = (role == 3 or superuser) if decision else role >= 2
+                allowed = role >= 2 if review_guard or not decision else (role == 3 or superuser)
                 if not decision or decision == "approve":
                     allowed = allowed and await api.rank(bot) >= 2
                     if decision:
@@ -299,6 +311,18 @@ class Manager:
                 task_id = self.approvals.create(bot, gid, actor, op, args[1], request_id)
                 if not task_id:
                     return finish("duplicate", "ignore", "skipped", "重复申请或已有任务处理中")
+                if hasattr(self, "router"):
+                    finish("review", "undecided", "waiting", None)
+                    await self.router.push(
+                        call,
+                        bot,
+                        gid,
+                        task_id,
+                        "risk",
+                        f"申请人 QQ {actor} · " + f"{LABELS[op]}（{args[1]}）",
+                        op,
+                    )
+                    return None
                 return finish(
                     "review",
                     "undecided",
@@ -306,6 +330,8 @@ class Manager:
                     f"{LABELS[op]}（{args[1]}）等待另一位群主或超管审批，15 分钟内有效。"
                     f"请发送 @机器人 批准 {task_id}，也可将批准换成拒绝或忽略",
                 )
+            if review_guard and not review_guard():
+                return finish("changed", "reject", "blocked", "审核配置已变化")
             if not self.approvals.decide(key, bot, gid, actor, decision, request_id):
                 return finish("duplicate", "ignore", "skipped", "任务已处理或已过期")
             if decision != "approve":
@@ -430,7 +456,14 @@ class Manager:
                 return finish("arguments", "reject", "blocked", "请填写有效内容或操作理由")
             try:
                 allowed = await ops.authorized(
-                    api, op, requester, bot, target, actor if decision else None, superuser
+                    api,
+                    op,
+                    requester,
+                    bot,
+                    target,
+                    actor if decision else None,
+                    superuser,
+                    routed=bool(review_guard),
                 )
             except Exception:
                 return finish("lookup", "reject", "failed", "无法核实群权限")
@@ -473,12 +506,20 @@ class Manager:
                 task_id = self.approvals.create(bot, gid, actor, op, data, request_id)
                 if not task_id:
                     return finish("duplicate", "ignore", "skipped", "重复申请或已有任务处理中")
+                if hasattr(self, "router"):
+                    finish("review", "undecided", "waiting", None)
+                    await self.router.push(
+                        call, bot, gid, task_id, "risk", f"申请人 QQ {actor} · " + description, op
+                    )
+                    return None
                 return finish(
                     "review",
                     "undecided",
                     "waiting",
                     f"{description}。请另一位群主或超管在15分钟内 @机器人 批准 {task_id}，也可拒绝或忽略",
                 )
+            if review_guard and not review_guard():
+                return finish("changed", "reject", "blocked", "审核配置已变化")
             if not self.approvals.decide(key, bot, gid, actor, decision, request_id):
                 return finish("duplicate", "ignore", "skipped", "任务已处理或已过期")
             if decision != "approve":

@@ -67,8 +67,16 @@ def exercise(folder):
             page.locator("#text").fill("spam")
             page.locator("#run").click()
             page.get_by_text("命中违禁词", exact=False).wait_for()
-            for name in ("待审批", "操作审计", "群设置"):
+            assert page.get_by_role("button", name="待审批").count() == 0
+            for name in ("操作审计", "群设置", "审核通知"):
                 page.get_by_role("button", name=name).click()
+            page.locator("input[name=review_group]").fill("87654")
+            page.locator("textarea[name=review_users]").fill("123456\n123457")
+            page.locator("#save").click()
+            page.wait_for_function(
+                "document.getElementById('save').disabled && !document.getElementById('settings').inert"
+            )
+            assert store.config("10001:12345")["review_users"] == ["123456", "123457"]
             page.set_viewport_size({"width": 385, "height": 812})
             assert page.evaluate("document.body.scrollWidth<=innerWidth")
             for btn in page.locator("#tabs button").all():

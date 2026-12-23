@@ -118,16 +118,29 @@ class Review:
             if hint == "review":
                 self.audit(item, 0, "undecided", "review")
         self.audit(item, 0, "undecided", "waiting")
+        if hasattr(self, "router"):
+            await self.router.push(
+                call,
+                bot,
+                gid,
+                key,
+                "join",
+                f"申请人 QQ {uid} · 入群回答：{text[:160] or '未填写'}",
+                "join",
+            )
+            return
         return f"有新的入群申请 {uid}。请管理员在15分钟内 @机器人 通过入群 {key}，或使用拒绝入群、忽略入群。"
 
-    async def decide(self, key, bot, gid, actor, admin, decision):
+    async def decide(self, key, bot, gid, actor, admin, decision, guard=None):
         self.expire()
         item = self.pending.get(key)
         if not item or (item.bot, item.group) != (bot, gid):
             return "申请已失效或不在本群"
+        if actor < 0 or (actor > 0 and hasattr(self, "router") and not guard):
+            return "请由原群管理员在 QQ 审核"
         if actor > 0 and (
             actor == item.uid
-            or (await item.api.rank(actor) < 2 and not admin)
+            or await item.api.rank(actor) < 2
             or actor_rule(self.config, bot, gid, actor)
         ):
             return "没有审批权限"
@@ -139,6 +152,8 @@ class Review:
             or (actor > 0 and actor_rule(self.config, bot, gid, actor))
         ):
             return "未开放审核或机器人权限不足"
+        if guard and not guard():
+            return "审核配置已变化"
         if item.expires <= time.time() or self.pending.pop(key, None) is not item:
             return "任务已过期或已处理"
         if decision == "ignore":

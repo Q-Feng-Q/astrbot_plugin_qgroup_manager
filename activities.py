@@ -101,6 +101,9 @@ class Activities:
             key = secrets.token_hex(5)
             with self.store.db() as db:
                 db.execute("BEGIN IMMEDIATE")
+                db.execute(
+                    "UPDATE appeals SET reviewer=0 WHERE reviewer IS NULL AND t<=?", (now - 86400,)
+                )
                 if db.execute(
                     "SELECT 1 FROM appeals WHERE scope=? AND uid=? AND reviewer IS NULL",
                     (scope, actor),
@@ -110,6 +113,17 @@ class Activities:
                     "INSERT INTO appeals VALUES(?,?,?,?,?,NULL)",
                     (key, scope, actor, now, " ".join(args[1:])),
                 )
+            if hasattr(self.manager, "router"):
+                await self.manager.router.push(
+                    call,
+                    bot,
+                    gid,
+                    key,
+                    "appeal",
+                    f"申诉人 QQ {actor} · {' '.join(args[1:])}",
+                    "mute",
+                )
+                return
             return f"申诉已登记 {key}，等待管理员复核"
         if cmd in ("赞同", "反对") and len(args) == 2:
             if not cfg["votes"]:

@@ -55,6 +55,8 @@ def parse(parts, bot, config):
     words = "".join(text).split()
     if not addressed or not words or words[0].startswith("/"):
         return None
+    if len(words) == 2 and words[0] in ("同意", "通过") and re.fullmatch("[0-9a-f]{12}", words[1]):
+        return words
     if words in (["帮助"], ["状态"], ["取消选择"]) or words[0] in ("选", "选择"):
         return words
     try:

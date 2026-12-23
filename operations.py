@@ -67,7 +67,7 @@ async def summary(api, op):
     return READ[op] + "（前十条）\n" + ("\n".join(lines) or "暂无记录")
 
 
-async def authorized(api, op, actor, bot, target, reviewer=None, superuser=False):
+async def authorized(api, op, actor, bot, target, reviewer=None, superuser=False, routed=False):
     actor_rank = await api.rank(actor)
     robot = await api.rank(bot)
     if op == "ask_title":
@@ -75,13 +75,15 @@ async def authorized(api, op, actor, bot, target, reviewer=None, superuser=False
             return False
         if reviewer is None:
             return True
-        await api.rank(reviewer)
-        return reviewer not in (bot, actor) and superuser
+        rank = await api.rank(reviewer)
+        return reviewer not in (bot, actor) and (rank >= 2 if routed else superuser)
     if actor_rank < 2 or robot < 2:
         return False
     if reviewer is not None:
         role = await api.rank(reviewer)
-        if reviewer in (actor, target, bot) or (role != 3 and not superuser):
+        if reviewer in (actor, target, bot) or (
+            role < 2 if routed else (role != 3 and not superuser)
+        ):
             return False
     if op in MEMBER:
         if target in (actor, bot):

@@ -139,9 +139,13 @@ class Suite(unittest.IsolatedAsyncioTestCase):
         await self.review.receive(self.call, 10001, 12345, 10005, "private-example", "hello")
         data = self.panel.state()
         self.assertNotIn("private-example", str(data))
-        key = data["groups"][self.scope]["joins"][0][0]
+        key = next(iter(self.review.pending))
+        self.assertNotIn(key, str(data))
+        for action in ("pass", "reject", "ignore"):
+            with self.assertRaises(ValueError):
+                await self.panel.action(dict(scope=self.scope, key=key, action=action))
         await asyncio.gather(
-            self.panel.action(dict(scope=self.scope, key=key, action="pass")),
+            self.review.decide(key, 10001, 12345, 10004, False, "pass"),
             self.review.decide(key, 10001, 12345, 10002, False, "reject"),
         )
         self.assertEqual(len(self.calls), 1)
@@ -346,3 +350,91 @@ class Suite(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(len(self.calls), 1)
         self.assertIn("1次", self.store.report(self.scope, 10003, "日", True))
+
+    def setup_routes(self):
+        from astrbot_plugin_qgroup_manager.routing import Router
+        from astrbot_plugin_qgroup_manager.activities import Activities
+
+        self.activities = Activities(self.store, self.manager, self.config)
+        self.router = self.manager.router = self.review.router = Router(self)
+        self.store.save(
+            self.scope,
+            0,
+            dict(
+                join_mode="manual", review_group="88888", review_users=["10002", "10004", "10003"]
+            ),
+        )
+        self.config["whole_ban_groups"] = [self.scope]
+        self.roles[10006] = "admin"
+
+    async def test_push_and_reply(self):
+        self.setup_routes()
+        reply = await self.review.receive(self.call, 10001, 12345, 10005, "secret-test", "hello")
+        self.assertIsNone(reply)
+        key = next(iter(self.review.pending))
+        self.assertEqual(
+            {p.get("user_id", p.get("group_id")) for _, p in self.calls}, {88888, 10002, 10004}
+        )
+        for _, p in self.calls:
+            self.assertIn(key, p["message"])
+            self.assertNotIn("secret-test", p["message"])
+        self.calls.clear()
+        for group, user in [(12345, 10002), (88888, 10003), (0, 10006), (77777, 10004)]:
+            await self.router.handle(self.call, 10001, group, user, ["批准", key], 3)
+        self.assertFalse(self.calls)
+        await asyncio.gather(
+            self.router.handle(self.call, 10001, 88888, 10006, ["批准", key], 4),
+            self.router.handle(self.call, 10001, 0, 10002, ["拒绝", key], 5),
+        )
+        self.assertEqual(len(self.calls), 1)
+        self.assertEqual(self.calls[0][0], "set_group_add_request")
+
+    async def test_routed_risk(self):
+        self.setup_routes()
+        self.assertIsNone(await self.message("全群禁言 维护"))
+        key = re.search("[a-f0-9]{12}", self.calls[0][1]["message"])[0]
+        self.calls.clear()
+        await self.router.handle(self.call, 10001, 0, 10002, ["批准", key], 2)
+        self.assertFalse(self.calls)
+        await self.router.handle(self.call, 10001, 88888, 10006, ["批准", key], 3)
+        self.assertEqual(self.calls, [("set_group_whole_ban", dict(group_id=12345, enable=True))])
+
+    async def test_routed_appeal(self):
+        self.setup_routes()
+        r = await self.activities.handle(self.call, 10001, 12345, 10003, False, ["申诉", "误判"], 7)
+        self.assertIsNone(r)
+        key = re.search("[a-f0-9]{10}", self.calls[0][1]["message"])[0]
+        result = await self.router.handle(self.call, 10001, 0, 10002, ["处理申诉", key], 10)
+        self.assertIn("已复核", result)
+
+    async def test_revoked_review_route(self):
+        self.setup_routes()
+        await self.review.receive(self.call, 10001, 12345, 10005, "example", "hello")
+        key = next(iter(self.review.pending))
+        self.calls.clear()
+        self.roles[10002] = "member"
+        await self.router.handle(self.call, 10001, 0, 10002, ["批准", key], 1)
+        self.store.save(self.scope, 1, dict(join_mode="manual"))
+        await self.router.handle(self.call, 10001, 88888, 10004, ["批准", key], 2)
+        self.assertFalse(self.calls)
+
+    async def test_route_settings(self):
+        for scope, values in [
+            ("*", {"review_group": "77777"}),
+            (self.scope, {"review_group": "12345"}),
+            (self.scope, {"review_users": ["10002", "10002"]}),
+        ]:
+            self.assertRaises(ValueError, self.store.save, scope, 0, values)
+
+    async def test_no_fallback(self):
+        self.setup_routes()
+
+        async def reject(action, **kw):
+            if action.startswith("send_"):
+                self.assertNotEqual(kw.get("group_id"), 12345)
+                raise TimeoutError
+            return await self.call(action, **kw)
+
+        self.assertIsNone(await self.review.receive(reject, 10001, 12345, 10005, "a", "hello"))
+        self.assertFalse(self.calls)
+        self.assertNotIn(next(iter(self.review.pending)), str(self.panel.state()))

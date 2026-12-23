@@ -21,13 +21,14 @@ from .operations import safe
 from .panel import Panel
 from .policy import resolve
 from .review import Review
+from .routing import Router, receipt
 from .rules import actor_rule
 from .semantics import Semantic
 
 NAME = "astrbot_plugin_qgroup_manager"
 
 
-@register(NAME, "Q-Feng-Q", "Q群管理工具", "v0.3.1")
+@register(NAME, "Q-Feng-Q", "Q群管理工具", "v0.4.0")
 class QGroupManager(Star):
     def __init__(self, context: Context, config=None):
         super().__init__(context)
@@ -43,6 +44,7 @@ class QGroupManager(Star):
         self.review.semantic = self.store.semantic = self.semantic
         self.activities = Activities(self.store, self.manager, self.config)
         self.worker = None
+        self.router = self.manager.router = self.review.router = Router(self)
         self.panel = Panel(self)
         self.private = Private(self.manager, self.config)
 
@@ -96,9 +98,10 @@ class QGroupManager(Star):
         try:
             call = event.bot.api.call_action
             if raw.get("request_type") == "group" and raw.get("sub_type") == "add":
-                reply = await self.review.receive(
+                await self.review.receive(
                     call, bot, gid, uid, raw.get("flag"), raw.get("comment") or ""
                 )
+                return
             else:
                 field = {"group_increase": "welcome", "group_decrease": "farewell"}.get(
                     raw.get("notice_type")
@@ -119,7 +122,7 @@ class QGroupManager(Star):
 
     @filter.event_message_type(filter.EventMessageType.ALL, priority=2)
     async def private_command(self, event: AstrMessageEvent):
-        if event.get_platform_name() != "aiocqhttp" or event.get_group_id() or not event.is_admin():
+        if event.get_platform_name() != "aiocqhttp" or event.get_group_id():
             return
         raw = getattr(event.message_obj, "raw_message", None)
         if (
@@ -129,25 +132,44 @@ class QGroupManager(Star):
         ):
             return
         text = (event.message_str or "").strip()
-        if not text or text.split()[0] not in {
-            "私聊指挥",
-            "改头像",
-            "同步人格",
-            "连接状态",
-            "输入提示",
-            "发群消息",
-            "群内提醒",
-            "发私信",
-            "好友申请",
-            "同意好友",
-            "拒绝好友",
-            "机器人资料",
-            "改昵称",
-            "改签名",
-            "在线状态",
-            "确认指挥",
-            "取消指挥",
-        }:
+        if receipt(text.split()):
+            event.should_call_llm(False)
+            event.stop_event()
+            reply = await self.router.handle(
+                event.bot.api.call_action,
+                int(event.get_self_id()),
+                0,
+                int(event.get_sender_id()),
+                text.split(),
+                getattr(event.message_obj, "message_id", None),
+            )
+            if reply:
+                yield event.plain_result(reply)
+            return
+        if (
+            not event.is_admin()
+            or not text
+            or text.split()[0]
+            not in {
+                "私聊指挥",
+                "改头像",
+                "同步人格",
+                "连接状态",
+                "输入提示",
+                "发群消息",
+                "群内提醒",
+                "发私信",
+                "好友申请",
+                "同意好友",
+                "拒绝好友",
+                "机器人资料",
+                "改昵称",
+                "改签名",
+                "在线状态",
+                "确认指挥",
+                "取消指挥",
+            }
+        ):
             return
         if str(event.get_self_id()) not in self.config.get("private_bots", []):
             return
@@ -213,6 +235,20 @@ class QGroupManager(Star):
         if not actor or actor == bot:
             return
         scope = f"{bot}:{gid}"
+        if args and receipt(args):
+            event.should_call_llm(False)
+            event.stop_event()
+            reply = await self.router.handle(
+                event.bot.api.call_action,
+                bot,
+                gid,
+                actor,
+                args,
+                getattr(event.message_obj, "message_id", None),
+            )
+            if reply:
+                yield event.plain_result(reply)
+            return
         if scope not in self.config.get("enabled_groups", []):
             return
         self.activities.calls[bot, gid] = event.bot.api.call_action
@@ -269,53 +305,46 @@ class QGroupManager(Star):
                 )
             except Exception:
                 reply = "请检查指令参数、群权限和协议支持"
-            yield event.plain_result(reply)
+            if reply:
+                yield event.plain_result(reply)
             return
-        if args[0] in ("发言榜", "我的统计", "通过入群", "拒绝入群", "忽略入群"):
+        if args[0] in ("发言榜", "我的统计"):
             if not resolve(self.config, bot, gid, "stats").enabled or actor_rule(
                 self.config, bot, gid, actor
             ):
                 return
-            if args[0] in ("发言榜", "我的统计"):
-                if self.store.config(scope)["stats"]:
-                    reply = self.store.report(
-                        scope,
-                        actor,
-                        args[1].removesuffix("榜") if len(args) > 1 else "日",
-                        args[0] == "我的统计",
-                    )
-                    if len(args) > 2 and args[2] in ("图片", "PDF", "pdf"):
-                        from astrbot.api.message_components import File
-
-                        from .reports import render
-
-                        kind = "png" if args[2] == "图片" else "pdf"
-                        try:
-                            path = await asyncio.to_thread(
-                                render,
-                                reply,
-                                Path(self.manager.path).parent / "reports",
-                                kind,
-                                args[3] if len(args) > 3 else "海蓝",
-                            )
-                            result = (
-                                event.image_result(path)
-                                if kind == "png"
-                                else event.chain_result([File(name="发言统计.pdf", file=path)])
-                            )
-                        except Exception:
-                            result = event.plain_result(reply)
-                        yield result
-                        return
-                else:
-                    reply = "本群未开启统计"
-            elif len(args) == 2:
-                decision = {"通过入群": "pass", "拒绝入群": "reject", "忽略入群": "ignore"}[args[0]]
-                reply = await self.review.decide(
-                    args[1], bot, gid, actor, event.is_admin(), decision
+            if self.store.config(scope)["stats"]:
+                reply = self.store.report(
+                    scope,
+                    actor,
+                    args[1].removesuffix("榜") if len(args) > 1 else "日",
+                    args[0] == "我的统计",
                 )
+                if len(args) > 2 and args[2] in ("图片", "PDF", "pdf"):
+                    from astrbot.api.message_components import File
+
+                    from .reports import render
+
+                    kind = "png" if args[2] == "图片" else "pdf"
+                    try:
+                        path = await asyncio.to_thread(
+                            render,
+                            reply,
+                            Path(self.manager.path).parent / "reports",
+                            kind,
+                            args[3] if len(args) > 3 else "海蓝",
+                        )
+                        result = (
+                            event.image_result(path)
+                            if kind == "png"
+                            else event.chain_result([File(name="发言统计.pdf", file=path)])
+                        )
+                    except Exception:
+                        result = event.plain_result(reply)
+                    yield result
+                    return
             else:
-                reply = "请提供申请编号"
+                reply = "本群未开启统计"
             yield event.plain_result(reply)
             return
         reply = await self.manager.handle(

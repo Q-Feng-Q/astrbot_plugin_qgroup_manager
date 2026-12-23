@@ -1,5 +1,4 @@
 import sqlite3
-import time
 from contextlib import closing
 
 from .community import DEFAULT, check, validate
@@ -26,16 +25,6 @@ class Panel:
                     FROM audit WHERE bot=? AND gid=? ORDER BY id DESC LIMIT 50""",
                     ids,
                 ).fetchall()
-                item["pending"] = db.execute(
-                    """SELECT id,requester,operation,reason FROM approvals
-                    WHERE bot=? AND gid=? AND expires>? AND state='waiting'""",
-                    [*ids, int(time.time())],
-                ).fetchall()
-                item["joins"] = [
-                    (key, t.uid)
-                    for key, t in p.review.pending.items()
-                    if f"{t.bot}:{t.group}" == scope
-                ]
                 item["usage"] = db.execute(
                     """SELECT hit_layer,count(*) FROM audit WHERE bot=? AND gid=?
                     AND result NOT IN ('pending','fallback') GROUP BY hit_layer""",
@@ -47,12 +36,6 @@ class Panel:
                         strftime('%s','now','+8 hours','start of day','-8 hours')""",
                         (scope,),
                     ).fetchone()[0]
-                    if hasattr(p, "activities"):
-                        item["appeals"] = community.execute(
-                            """SELECT id,uid,reason FROM appeals
-                            WHERE scope=? AND reviewer IS NULL ORDER BY t DESC LIMIT 50""",
-                            (scope,),
-                        ).fetchall()
                     if hasattr(p, "semantic"):
                         item["models"] = community.execute(
                             """SELECT day,purpose,count(*),sum(tokens)
@@ -90,9 +73,6 @@ class Panel:
                 rule=check(cfg, body["actor"], body["text"], int(body["count"]), body["clock"]),
                 join=classify(cfg, body["text"]),
             )
-        elif action in ("pass", "reject", "ignore") and scope != "*":
-            bot, gid = map(int, scope.split(":"))
-            return dict(message=await p.review.decide(body["key"], bot, gid, -1, False, action))
         else:
             raise ValueError("未知请求")
         return self.state()

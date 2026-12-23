@@ -13,6 +13,8 @@ from .policy import resolve
 
 DEFAULT = dict(
     stats=False,
+    review_group="",
+    review_users=[],
     builtin=False,
     recall=False,
     escalate=False,
@@ -56,6 +58,16 @@ def validate(data):
         if isinstance(v, str) and len(v) > 300:
             raise ValueError("内容太长")
     row = DEFAULT | data
+    targets = row["review_users"]
+    if (
+        len(targets) > 20
+        or len(set(targets)) != len(targets)
+        or any(
+            not re.fullmatch("[1-9][0-9]{4,11}", v)
+            for v in targets + ([row["review_group"]] if row["review_group"] else [])
+        )
+    ):
+        raise ValueError("请填写正确的审核群号和审核 QQ，最多 20 个不重复的账号")
     for k, low, high in (
         ("join_level", 0, 200),
         ("join_attempts", 0, 100),
@@ -185,6 +197,13 @@ class Community:
 
     def save(self, scope, rev, data):
         validate(data)
+        if scope == "*" and (data.get("review_group") or data.get("review_users")):
+            raise ValueError("请为每个群单独配置审核通知")
+        if scope != "*" and (
+            data.get("review_group") == scope.split(":")[-1]
+            or scope.split(":")[0] in data.get("review_users", [])
+        ):
+            raise ValueError("不能将原群或机器人自身设为审核目标")
         if scope != "*" and not re.fullmatch(r"[1-9]\d*:[1-9]\d*", scope):
             raise ValueError("群范围无效")
         with self.db() as db:
