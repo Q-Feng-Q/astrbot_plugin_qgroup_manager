@@ -183,3 +183,101 @@ class Tests(unittest.IsolatedAsyncioTestCase):
         await self.probe("禁言 10003 60")
         self.model.assert_not_awaited()
         self.assertFalse(self.writes)
+
+    async def manage(self, text, user=10002, msg=15, group=12345, superuser=False):
+        return await self.manager.handle(self.call, self.config, 10001, group,
+                                         user, superuser, text.split(), msg)
+
+    async def apply_lock(self, action="全群禁言"):
+        import re
+        self.config["whole_ban_groups"] = ["10001:12345", "10001:12346"]
+        self.roles[10004] = "owner"
+        reply = await self.manage(action + " 维护")
+        self.assertFalse(self.writes)
+        return re.search(r"批准 ([a-f0-9]{12})", reply)[1]
+
+    async def test_query_role(self):
+        self.assertIn("管理员", await self.manage("查成员 10001"))
+        self.assertNotIn("本群身份", await self.manage("查成员 10001", 10003))
+        self.assertFalse(self.writes)
+
+    async def test_card_scope(self):
+        await self.manage("改名片 10003 新成员")
+        self.config["card_groups"] = ["10001:12345"]
+        await self.manage("改名片 10003 [CQ:at]")
+        await self.manage("改名片 10003 新成员", 10003)
+        self.assertFalse(self.writes)
+        await self.manage("改名片 10003 新成员")
+        self.assertEqual(self.writes, [("set_group_card", dict(group_id=12345,
+                            user_id=10003, card="新成员"))])
+
+    async def test_risk_closed(self):
+        self.assertIn("未开放", await self.manage("全群禁言 维护"))
+        self.config["whole_ban_groups"] = ["10001:12345"]
+        self.config["dry_run"] = True
+        self.assertIn("模拟", await self.manage("全群禁言 维护"))
+        self.assertFalse(self.writes)
+
+    async def test_review_bound(self):
+        key = await self.apply_lock()
+        cmd = "批准 " + key
+        self.config["enabled_groups"].append("10001:12346")
+        await self.manage(cmd, 10004, 16, 12346)
+        await self.manage(cmd, 10002, 17, superuser=True)
+        await self.manage(cmd, 10003, 18)
+        self.roles[10002] = "member"
+        await self.manage(cmd, 10004, 19)
+        self.assertFalse(self.writes)
+
+    async def test_review_race(self):
+        import asyncio
+        key = await self.apply_lock()
+        self.manager = Manager(self.manager.path)
+        await asyncio.gather(*(self.manage("批准 " + key, 10004, i) for i in (16, 17)))
+        self.assertEqual(self.writes, [("set_group_whole_ban", dict(group_id=12345, enable=True))])
+
+    async def test_review_rejected(self):
+        key = await self.apply_lock()
+        await self.manage("拒绝 " + key, 10004, 16)
+        await self.manage("批准 " + key, 10004, 17)
+        self.assertFalse(self.writes)
+
+    async def test_expired(self):
+        key = await self.apply_lock()
+        with closing(sqlite3.connect(self.manager.path)) as db, db:
+            db.execute("UPDATE approvals SET expires=0")
+        await self.manage("批准 " + key, 10004, 16)
+        self.assertFalse(self.writes)
+
+    async def test_unlock_timeout(self):
+        key = await self.apply_lock("解除全群禁言")
+        self.fail = True
+        self.assertIn("未确认", await self.manage("批准 " + key, 10004, 16))
+        await self.manage("批准 " + key, 10004, 17)
+        self.assertEqual(self.writes, [("set_group_whole_ban", dict(group_id=12345, enable=False))])
+
+    async def test_adapter_error(self):
+        async def bad_response(action, **kw):
+            if action == "set_group_ban":
+                return {"status": "failed", "retcode": 100}
+            return await self.call(action, **kw)
+        reply = await self.manager.handle(bad_response, self.config, 10001, 12345,
+                                          10002, False, ["解禁", "10003"], 1)
+        self.assertIn("未确认", reply)
+
+    async def test_upgrade_v1(self):
+        path = self.manager.path
+        with closing(sqlite3.connect(path)) as db, db:
+            db.execute("DROP TABLE approvals")
+            db.execute("PRAGMA user_version=1")
+            db.execute("INSERT INTO audit(result) VALUES ('success')")
+        Manager(path)
+        Manager(path)
+        snapshots = list(path.parent.glob("test.db.before-v2-*"))
+        self.assertEqual(len(snapshots), 1)
+        with closing(sqlite3.connect(snapshots[0])) as db:
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (1,))
+            self.assertEqual(db.execute("SELECT result FROM audit").fetchone(), ("success",))
+        with closing(sqlite3.connect(path)) as db:
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (2,))
+            self.assertEqual(db.execute("SELECT count(*) FROM approvals").fetchone(), (0,))

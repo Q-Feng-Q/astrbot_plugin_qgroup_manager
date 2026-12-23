@@ -48,5 +48,15 @@
     "description": "语义兜底模型供应商 ID，留空关闭，仅建议命令，不自动处罚",
     "type": "string",
     "default": ""
+  },
+  "whole_ban_groups": {
+    "description": "额外允许全群禁言与解除审批的范围，机器人QQ:群号，默认全部禁止",
+    "type": "list",
+    "default": []
+  },
+  "card_groups": {
+    "description": "额外允许改群名片的范围，机器人QQ:群号，默认全部禁止",
+    "type": "list",
+    "default": []
   }
 }

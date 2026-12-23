@@ -2,7 +2,10 @@
 import asyncio
 import re
 
-ACTIONS = {"禁言": "mute", "禁言成员": "mute", "解禁": "release", "解除禁言": "release"}
+ACTIONS = {"查成员": "member", "改名片": "card",
+           "全群禁言": "lock", "解除全群禁言": "unlock",
+           "批准": "approve", "拒绝": "reject", "忽略": "ignore",
+           "禁言": "mute", "禁言成员": "mute", "解禁": "release", "解除禁言": "release"}
 
 
 def actor_rule(config, bot, group, actor):

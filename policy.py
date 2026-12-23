@@ -44,7 +44,7 @@ def resolve(config, bot, gid, op):
             raise ValueError
         if group is not None and (not isinstance(group, str) or not group.isdecimal()):
             raise ValueError
-        if action is not None and (not group or action not in ("mute", "release")):
+        if action is not None and (not group or action not in ("mute", "release", "card", "member", "lock", "unlock")):
             raise ValueError
         if key in scopes or type(row.get("dry_run", True)) is not bool:
             raise ValueError

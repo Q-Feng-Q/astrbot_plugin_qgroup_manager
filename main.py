@@ -9,7 +9,7 @@ from .manager import Manager
 NAME = "astrbot_plugin_qgroup_manager"
 
 
-@register(NAME, "Q-Feng-Q", "Q群管理工具", "v0.1.0")
+@register(NAME, "Q-Feng-Q", "Q群管理工具", "v0.2.0")
 class QGroupManager(Star):
     def __init__(self, context: Context, config=None):
         super().__init__(context)
