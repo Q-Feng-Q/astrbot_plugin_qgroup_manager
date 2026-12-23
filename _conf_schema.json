@@ -45,7 +45,7 @@
     "default": []
   },
   "fallback_provider": {
-    "description": "语义兜底模型供应商 ID，留空关闭，仅建议命令，不自动处罚",
+    "description": "模型供应商 ID，空值关闭。未识别动词可建议标准命令，另行启用 semantic_groups 后也可标记可疑内容",
     "type": "string",
     "default": ""
   },
@@ -58,5 +58,80 @@
     "description": "额外允许改群名片的范围，机器人QQ:群号，默认全部禁止",
     "type": "list",
     "default": []
+  },
+  "risk_permissions": {
+    "type": "list",
+    "default": [],
+    "description": "高风险申请范围，每项 机器人QQ:群号:操作英文名，需双人审批"
+  },
+  "interaction_groups": {
+    "type": "list",
+    "default": [],
+    "description": "点赞、戳一戳、自禁开放范围，机器人QQ:群号"
+  },
+  "auto_groups": {
+    "type": "list",
+    "default": [],
+    "description": "授权自动处罚、入群处理及群通知的范围，机器人QQ:群号。须同时在面板配置具体规则。"
+  },
+  "private_bots": {
+    "type": "list",
+    "default": [],
+    "description": "开放超管私聊指挥与好友审核的机器人QQ"
+  },
+  "message_groups": {
+    "type": "list",
+    "default": [],
+    "description": "引用撤回和精华管理范围，机器人QQ:群号"
+  },
+  "tool_groups": {
+    "type": "list",
+    "default": [],
+    "description": "开放只读模型工具范围，机器人QQ:群号"
+  },
+  "semantic_groups": {
+    "type": "list",
+    "default": [],
+    "description": "可选 AI 辅助群，机器人QQ:群号。仅将未命中固定规则的入群回答和含预筛词的消息片段交给已配置模型，只标记人工复核。"
+  },
+  "model_daily": {
+    "type": "int",
+    "default": 30,
+    "description": "每群每日模型调用上限，0 关闭，每人间隔15秒"
+  },
+  "semantic_triggers": {
+    "type": "list",
+    "default": [],
+    "description": "AI 辅助预筛词，每行一个，留空不分析普通消息"
+  },
+  "asset_root": {
+    "type": "string",
+    "default": "",
+    "description": "NapCat 可读取的专用素材根目录（绝对路径），每个机器人QQ_群号使用独立子目录"
+  },
+  "asset_names": {
+    "type": "list",
+    "default": [],
+    "description": "可上传的文件名白名单，禁止目录、链接及凭据文件"
+  },
+  "delegates": {
+    "type": "list",
+    "default": [],
+    "description": "低风险单项授权 机器人QQ:群号:用户QQ:操作，限 member、info、files、essence、notices、like、poke"
+  },
+  "action_deny": {
+    "type": "list",
+    "default": [],
+    "description": "禁止指定操作，机器人QQ:群号:用户QQ:操作英文名，优先于授权"
+  },
+  "profile_bindings": {
+    "type": "list",
+    "default": [],
+    "description": "私聊同步人格资料，每行 JSON，字段 bot、persona、nickname、avatar，素材放在机器人QQ_profile"
+  },
+  "commands_enabled": {
+    "type": "bool",
+    "default": true,
+    "description": "群内管理指令入口，关闭后仍可独立运行已启用的统计和自动规则"
   }
 }

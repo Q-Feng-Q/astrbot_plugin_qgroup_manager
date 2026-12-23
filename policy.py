@@ -2,6 +2,8 @@ import json
 import re
 from dataclasses import dataclass
 
+from .operations import OTHER, READ, RISK
+
 
 @dataclass(frozen=True)
 class Policy:
@@ -35,7 +37,11 @@ def resolve(config, bot, gid, op):
     for raw in overrides:
         row = json.loads(raw)
         if not isinstance(row, dict) or set(row) - {
-            "bot", "group", "operation", "max_seconds", "dry_run"
+            "bot",
+            "group",
+            "operation",
+            "max_seconds",
+            "dry_run",
         }:
             raise ValueError
         key = row.get("bot"), row.get("group"), row.get("operation")
@@ -44,7 +50,11 @@ def resolve(config, bot, gid, op):
             raise ValueError
         if group is not None and (not isinstance(group, str) or not group.isdecimal()):
             raise ValueError
-        if action is not None and (not group or action not in ("mute", "release", "card", "member", "lock", "unlock")):
+        if action is not None and (
+            not group
+            or action
+            not in {"mute", "release", "card", "member", "lock", "unlock", *RISK, *READ, *OTHER}
+        ):
             raise ValueError
         if key in scopes or type(row.get("dry_run", True)) is not bool:
             raise ValueError

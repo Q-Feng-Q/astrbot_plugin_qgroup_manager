@@ -1,7 +1,14 @@
 name: astrbot_plugin_qgroup_manager
 display_name: Q群管理工具
 author: Q-Feng-Q
-version: v0.2.1
-desc: 群成员查询、名片、禁言与双人审批
+version: v0.3.0
+desc: QQ 群管理、按群规则、双人审批、入群审核和发言统计
+repo: https://github.com/Q-Feng-Q/astrbot_plugin_qgroup_manager
+astrbot_version: ">=4.30.5"
 support_platforms:
   - aiocqhttp
+views:
+  - name: manager
+    title: Q群管理
+    description: 分群策略、入群审批、规则试跑与审计
+    target: plugin_page

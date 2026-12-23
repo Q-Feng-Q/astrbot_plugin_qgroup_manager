@@ -1,7 +1,9 @@
 """群聊入口只接受真实的首位机器人提及。"""
+
 import re
 from collections.abc import Mapping
 
+from .operations import GROUP, MEMBER
 from .rules import ACTIONS, commands
 
 
@@ -14,11 +16,13 @@ def segments(event, at_type, plain_type):
                 yield "invalid", ""
                 return
             kind, data = part.get("type"), part["data"]
-            yield kind, str(data.get("qq" if kind == "at" else "text", ""))
+            yield kind, str(data.get({"at": "qq", "reply": "id"}.get(kind, "text"), ""))
         return
     for part in event.get_messages():
         if isinstance(part, at_type):
             yield "at", str(part.qq)
+        elif type(part).__name__ == "Reply":
+            yield "reply", str(part.id)
         elif isinstance(part, plain_type):
             yield "text", part.text
         else:
@@ -38,8 +42,12 @@ def parse(parts, bot, config):
             addressed = True
         elif kind == "text":
             text.append(value)
-        elif (kind == "at" and target is None and value != str(bot)
-              and re.fullmatch(r"[1-9][0-9]{4,11}", value)):
+        elif (
+            kind == "at"
+            and target is None
+            and value != str(bot)
+            and re.fullmatch(r"[1-9][0-9]{4,11}", value)
+        ):
             target = value
             text.append(" \x00 ")
         else:
@@ -63,13 +71,21 @@ def parse(parts, bot, config):
             return None
         words[1] = target
     if action:
+        if not target and action in GROUP:
+            return [words[0], " ".join(words[1:])]
+        if not target and action in MEMBER and len(words) >= 3:
+            return [words[0], " ".join(words[1:-1]), words[-1]]
         if not target and action in ("member", "release", "mute", "card"):
             end = -1 if action in ("mute", "card") else len(words)
             if end != -1 or len(words) >= 3:
                 words = [words[0], " ".join(words[1:end]), *words[end:]]
         return words
     # 普通 @ 对话交回 AstrBot。未知动词仅在明确指定成员时进入可选语义判断。
-    if (target and config.get("fallback_provider") and len(words) in (2, 3)
-            and re.fullmatch(r"[一-鿿A-Za-z]{1,24}", words[0])):
+    if (
+        target
+        and config.get("fallback_provider")
+        and len(words) in (2, 3)
+        and re.fullmatch(r"[一-鿿A-Za-z]{1,24}", words[0])
+    ):
         return words
     return None

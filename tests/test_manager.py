@@ -1,10 +1,10 @@
 import sqlite3
+import sys
 import tempfile
 import unittest
 from contextlib import closing
 from pathlib import Path
 
-import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from astrbot_plugin_qgroup_manager.manager import Manager
 from astrbot_plugin_qgroup_manager.policy import resolve
@@ -28,14 +28,17 @@ class Tests(unittest.IsolatedAsyncioTestCase):
             raise TimeoutError
 
     async def send(self, cmd, admin=False):
-        return await self.manager.handle(self.call, self.config, 10001, 12345,
-                                         10002, admin, cmd.split(), len(self.writes)+1)
+        return await self.manager.handle(
+            self.call, self.config, 10001, 12345, 10002, admin, cmd.split(), len(self.writes) + 1
+        )
 
     async def test_allow(self):
         await self.send("禁言 10003 半小时")
         await self.send("解除禁言 10003")
-        self.assertEqual(self.writes, [("set_group_ban", dict(group_id=12345,
-                          user_id=10003, duration=t)) for t in (1800, 0)])
+        self.assertEqual(
+            self.writes,
+            [("set_group_ban", dict(group_id=12345, user_id=10003, duration=t)) for t in (1800, 0)],
+        )
 
     async def test_disabled(self):
         self.config.clear()
@@ -67,7 +70,9 @@ class Tests(unittest.IsolatedAsyncioTestCase):
         await self.send("禁言 10003 5分钟")
         with closing(sqlite3.connect(self.manager.path)) as db:
             rows = db.execute("select action,result from audit order by id").fetchall()
-        self.assertEqual(rows, [("ignore","skipped"), ("pass","pending"), ("pass","unconfirmed")])
+        self.assertEqual(
+            rows, [("ignore", "skipped"), ("pass", "pending"), ("pass", "unconfirmed")]
+        )
         self.assertEqual(len(self.writes), 1)
 
     async def test_emergency(self):
@@ -91,7 +96,7 @@ class Tests(unittest.IsolatedAsyncioTestCase):
         self.config["overrides"] = [
             '{"bot":"10001","dry_run":true}',
             '{"bot":"10001","group":"12345","max_seconds":90}',
-            '{"bot":"10001","group":"12345","operation":"mute","dry_run":false}'
+            '{"bot":"10001","group":"12345","operation":"mute","dry_run":false}',
         ]
         await self.send("禁言 10003 91")
         await self.send("解禁 10003")
@@ -107,16 +112,19 @@ class Tests(unittest.IsolatedAsyncioTestCase):
     async def test_replay(self):
         for msg in (None, 0, 55, 55):
             manager = Manager(self.manager.path)
-            await manager.handle(self.call, self.config, 10001, 12345, 10002,
-                                 False, ["解禁", "10003"], msg)
+            await manager.handle(
+                self.call, self.config, 10001, 12345, 10002, False, ["解禁", "10003"], msg
+            )
         self.assertEqual(len(self.writes), 1)
 
     async def test_stop_during_lookup(self):
         async def stop(action, **kw):
             self.config["emergency_stop"] = True
             return await self.call(action, **kw)
-        await self.manager.handle(stop, self.config, 10001, 12345, 10002,
-                                  False, ["解禁", "10003"], 99)
+
+        await self.manager.handle(
+            stop, self.config, 10001, 12345, 10002, False, ["解禁", "10003"], 99
+        )
         self.assertFalse(self.writes)
 
     async def test_migration(self):
@@ -128,15 +136,18 @@ class Tests(unittest.IsolatedAsyncioTestCase):
         Manager(path)
         self.assertEqual(len(list(path.parent.glob("old.db.before-v1-*"))), 1)
         with closing(sqlite3.connect(path)) as db:
-            self.assertEqual(db.execute("SELECT result, request_id FROM audit").fetchone(),
-                             ("success", None))
+            self.assertEqual(
+                db.execute("SELECT result, request_id FROM audit").fetchone(), ("success", None)
+            )
 
     async def probe(self, cmd, answer="mute"):
         from unittest.mock import AsyncMock
+
         self.model = AsyncMock(return_value=answer)
         self.config["fallback_provider"] = "test"
-        return await self.manager.handle(self.call, self.config, 10001, 12345, 10002,
-                                         False, cmd.split(), 123, self.model)
+        return await self.manager.handle(
+            self.call, self.config, 10001, 12345, 10002, False, cmd.split(), 123, self.model
+        )
 
     async def test_exact_no_model(self):
         self.config["mute_aliases"] = ["闭麦"]
@@ -185,11 +196,13 @@ class Tests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.writes)
 
     async def manage(self, text, user=10002, msg=15, group=12345, superuser=False):
-        return await self.manager.handle(self.call, self.config, 10001, group,
-                                         user, superuser, text.split(), msg)
+        return await self.manager.handle(
+            self.call, self.config, 10001, group, user, superuser, text.split(), msg
+        )
 
     async def apply_lock(self, action="全群禁言"):
         import re
+
         self.config["whole_ban_groups"] = ["10001:12345", "10001:12346"]
         self.roles[10004] = "owner"
         reply = await self.manage(action + " 维护")
@@ -208,8 +221,9 @@ class Tests(unittest.IsolatedAsyncioTestCase):
         await self.manage("改名片 10003 新成员", 10003)
         self.assertFalse(self.writes)
         await self.manage("改名片 10003 新成员")
-        self.assertEqual(self.writes, [("set_group_card", dict(group_id=12345,
-                            user_id=10003, card="新成员"))])
+        self.assertEqual(
+            self.writes, [("set_group_card", dict(group_id=12345, user_id=10003, card="新成员"))]
+        )
 
     async def test_risk_closed(self):
         self.assertIn("未开放", await self.manage("全群禁言 维护"))
@@ -231,6 +245,7 @@ class Tests(unittest.IsolatedAsyncioTestCase):
 
     async def test_review_race(self):
         import asyncio
+
         key = await self.apply_lock()
         self.manager = Manager(self.manager.path)
         await asyncio.gather(*(self.manage("批准 " + key, 10004, i) for i in (16, 17)))
@@ -261,8 +276,10 @@ class Tests(unittest.IsolatedAsyncioTestCase):
             if action == "set_group_ban":
                 return {"status": "failed", "retcode": 100}
             return await self.call(action, **kw)
-        reply = await self.manager.handle(bad_response, self.config, 10001, 12345,
-                                          10002, False, ["解禁", "10003"], 1)
+
+        reply = await self.manager.handle(
+            bad_response, self.config, 10001, 12345, 10002, False, ["解禁", "10003"], 1
+        )
         self.assertIn("未确认", reply)
 
     async def test_upgrade_v1(self):
@@ -294,6 +311,7 @@ class Tests(unittest.IsolatedAsyncioTestCase):
             if action == "get_group_member_list":
                 return self.rows
             return await original(action, **kw)
+
         self.call = listed
 
     async def test_names_unique(self):
@@ -315,8 +333,9 @@ class Tests(unittest.IsolatedAsyncioTestCase):
         self.rows.reverse()
         await self.manage("选 2", msg=19)
         await self.manage("选 1", msg=20)
-        self.assertEqual(self.writes, [("set_group_ban", dict(group_id=12345,
-                          user_id=10005, duration=60))])
+        self.assertEqual(
+            self.writes, [("set_group_ban", dict(group_id=12345, user_id=10005, duration=60))]
+        )
 
     async def test_changed_name(self):
         self.names()
@@ -331,7 +350,7 @@ class Tests(unittest.IsolatedAsyncioTestCase):
         await self.manage("取消选择", msg=16)
         await self.manage("选 1", msg=17)
         await self.manage("解禁 小明", msg=18)
-        self.manager.choices.get((10001,12345,10002)).expires = 0
+        self.manager.choices.get((10001, 12345, 10002)).expires = 0
         await self.manage("选 1", msg=19)
         self.assertFalse(self.writes)
 

@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Q 群管理</title><link rel="stylesheet" href="style.css">
+<header><b>Q 群管理</b><span id="mode">连接中</span><button id="sync">同步群名</button><button id="refresh">刷新</button></header>
+<main><aside><input id="search" placeholder="搜索群名或号码" aria-label="搜索群号"><div id="groups"></div></aside>
+<article><h1 id="title">群管理</h1><p id="status" role="status">正在读取配置…</p>
+<nav id="tabs"></nav>
+<section id="settings"><h2>管理策略</h2><p>单群只保存修改过的字段。“继承”可恢复跟随模板。</p>
+<form id="fields"></form>
+<footer><button id="save" class="primary">保存配置</button><button id="reset">全部继承</button>
+<button id="export">导出</button><label class="upload">导入预览<input type="file" id="import" accept=".json" hidden></label>
+<select id="versions" aria-label="历史版本"></select></footer></section>
+<section id="test" hidden><h2>规则试跑</h2><p>使用当前表单，不调用模型或 QQ 接口。</p>
+<label>发言人 QQ<input id="actor" value="123456"></label><label>消息或入群回答<textarea id="text"></textarea></label>
+<label>窗口内消息数<input type="number" value="1" min="1" id="count"></label><label>北京时间<input type="time" value="12:00" id="clock"></label>
+<button id="run" class="primary">试跑</button><output id="result"></output></section>
+<section id="review" hidden></section><section id="audit" hidden></section>
+</article></main><script type="module" src="./app.js"></script></html>

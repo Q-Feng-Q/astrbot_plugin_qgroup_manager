@@ -1,4 +1,5 @@
 """同群精确匹配与短期待选。候选只在当前进程保存。"""
+
 import re
 import time
 import unicodedata
@@ -59,6 +60,6 @@ class Choices:
             return "已有待选择的操作，请先 @机器人 取消选择，再重新发送。"
         if len(members) > 10:
             return f"找到 {len(members)} 位同名成员，请直接 @目标群友或填写 QQ 号。"
-        item = Choice(tuple(args), operation, members, time.monotonic()+120, source, simulate)
+        item = Choice(tuple(args), operation, members, time.monotonic() + 120, source, simulate)
         self.items[scope] = item
         return item.prompt()

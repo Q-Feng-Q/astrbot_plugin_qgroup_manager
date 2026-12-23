@@ -1,0 +1,78 @@
+"""本地页面冒烟测试。使用空白浏览器上下文和模拟的 AstrBot 桥。"""
+
+import os
+import sys
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+
+from playwright.sync_api import sync_playwright
+
+root = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(root.parent))
+import asyncio
+
+from astrbot_plugin_qgroup_manager.community import Community
+from astrbot_plugin_qgroup_manager.manager import Manager
+from astrbot_plugin_qgroup_manager.panel import Panel
+from astrbot_plugin_qgroup_manager.review import Review
+
+
+def exercise(folder):
+    store = Community(folder / "community.db")
+    manager = Manager(folder / "audit.db")
+    cfg = {"enabled_groups": ["10001:12345"]}
+    panel = Panel(
+        SimpleNamespace(
+            store=store, manager=manager, config=cfg, review=Review(store, manager, cfg)
+        )
+    )
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=os.getenv("QGM_CHROME") or None, headless=True)
+        page = browser.new_page(viewport={"width": 1200, "height": 900})
+        page.set_default_timeout(4000)
+        errors = []
+        page.on("pageerror", lambda exc: errors.append(str(exc)))
+        page.expose_function("getData", panel.state)
+
+        def act(payload):
+            return asyncio.run(panel.action(payload))
+
+        from concurrent.futures import ThreadPoolExecutor
+
+        with ThreadPoolExecutor(1) as workers:
+            page.expose_function("postData", lambda body: workers.submit(act, body).result())
+            page.add_init_script(
+                "window.AstrBotPluginView={apiGet:()=>getData(),apiPost:(r,p)=>postData(p)}"
+            )
+
+            def serve(route):
+                filename = route.request.url.rsplit("/", 1)[-1]
+                if filename in ("index.html", "style.css", "app.js"):
+                    route.fulfill(path=str(root / "views" / "manager" / filename))
+                else:
+                    route.abort()
+
+            page.route("**/*", serve)
+            page.goto("https://local.test/index.html")
+            page.locator("#groups button").last.click()
+            page.locator("textarea[name=words]").fill("spam")
+            page.locator("#save").click()
+            page.get_by_text("保存成功").wait_for()
+            assert store.config("10001:12345")["words"] == ["spam"]
+            page.get_by_role("button", name="规则试跑").click()
+            page.locator("#text").fill("spam")
+            page.locator("#run").click()
+            page.get_by_text("消息判定 word", exact=False).wait_for()
+            for name in ("待审批", "操作审计", "群设置"):
+                page.get_by_role("button", name=name).click()
+            page.set_viewport_size({"width": 385, "height": 812})
+            assert page.evaluate("document.body.scrollWidth<=innerWidth")
+            assert not errors, errors
+        browser.close()
+
+
+if __name__ == "__main__":
+    with TemporaryDirectory() as tmp:
+        exercise(Path(tmp))
+    print("panel smoke passed")

@@ -1,4 +1,5 @@
 """OneBot v11 适配。禁止对写请求自动重试。"""
+
 import asyncio
 
 RANK = {"owner": 3, "admin": 2, "member": 1}
@@ -10,9 +11,10 @@ class OneBot:
         self.group = group
 
     async def request(self, action, **params):
-        result = await asyncio.wait_for(
-            self.call(action, group_id=self.group, **params), timeout=10
-        )
+        return await self.call_private(action, group_id=self.group, **params)
+
+    async def call_private(self, action, **params):
+        result = await asyncio.wait_for(self.call(action, **params), timeout=10)
         if isinstance(result, dict) and (
             result.get("retcode", 0) != 0 or result.get("status", "ok") != "ok"
         ):

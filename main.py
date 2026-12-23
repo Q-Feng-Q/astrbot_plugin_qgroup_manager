@@ -1,18 +1,33 @@
+import asyncio
+import json
+from collections.abc import Mapping
 from pathlib import Path
 
+from astrbot.api import logger
 from astrbot.api.event import AstrMessageEvent, filter
+from astrbot.api.message_components import At, Plain
 from astrbot.api.star import Context, Star, register
+from astrbot.api.web import json_response, request
 from astrbot.core.utils.astrbot_path import get_astrbot_data_path
 
-from astrbot.api.message_components import At, Plain
-
-from .mentions import parse, segments
+from .activities import WORDS as ACTIVITY_WORDS
+from .activities import Activities
+from .community import Community
 from .manager import Manager
+from .mentions import parse, segments
+from .messaging import Private, moderate, quoted
+from .onebot import OneBot
+from .operations import safe
+from .panel import Panel
+from .policy import resolve
+from .review import Review
+from .rules import actor_rule
+from .semantics import Semantic
 
 NAME = "astrbot_plugin_qgroup_manager"
 
 
-@register(NAME, "Q-Feng-Q", "Q群管理工具", "v0.2.1")
+@register(NAME, "Q-Feng-Q", "Q群管理工具", "v0.3.0")
 class QGroupManager(Star):
     def __init__(self, context: Context, config=None):
         super().__init__(context)
@@ -22,28 +37,297 @@ class QGroupManager(Star):
         folder.mkdir(parents=True, exist_ok=True)
         self.manager = Manager(folder / "audit.db")
 
-    async def classify_word(self, provider, word):
-        result = await self.context.llm_generate(
-            chat_provider_id=provider,
-            prompt=f"判断此动词表示禁言、解除禁言或其他。只输出 mute、release 或 ignore。含糊或否定输出 ignore。动词为「{word}」",
-            max_tokens=12,
+        self.store = Community(folder / "community.db")
+        self.review = Review(self.store, self.manager, self.config)
+        self.semantic = Semantic(self.store, self.context, self.config)
+        self.review.semantic = self.store.semantic = self.semantic
+        self.activities = Activities(self.store, self.manager, self.config)
+        self.worker = None
+        self.panel = Panel(self)
+        self.private = Private(self.manager, self.config)
+
+    async def initialize(self):
+        self.context.register_web_api(f"/{NAME}/state", self.state, ["GET"], "群管面板")
+        self.context.register_web_api(f"/{NAME}/action", self.action, ["POST"], "群管操作")
+
+        self.worker = asyncio.create_task(self.activities.run())
+
+    async def terminate(self):
+        if self.worker:
+            self.worker.cancel()
+            await asyncio.gather(self.worker, return_exceptions=True)
+
+    async def state(self):
+        return json_response({"status": "ok", "data": self.panel.state()})
+
+    async def action(self):
+        try:
+            data = await request.body()
+            if len(data) > 65536:
+                raise ValueError
+            result = await self.panel.action(json.loads(data))
+            return json_response({"status": "ok", "data": result})
+        except Exception:
+            return json_response(
+                {"status": "error", "message": "请求失败，请检查配置、权限或刷新后重试"},
+                status_code=400,
+            )
+
+    @filter.event_message_type(filter.EventMessageType.ALL)
+    async def notices(self, event: AstrMessageEvent):
+        if event.get_platform_name() != "aiocqhttp":
+            return
+        raw = getattr(event.message_obj, "raw_message", None)
+        if not isinstance(raw, Mapping):
+            raw = getattr(raw, "raw_message", None)
+        if not isinstance(raw, Mapping) or raw.get("post_type") not in ("request", "notice"):
+            return
+        if raw.get("request_type") == "friend" and raw.get("user_id"):
+            self.private.friend(int(event.get_self_id()), int(raw["user_id"]), raw.get("flag"))
+            return
+        if not raw.get("group_id") or not raw.get("user_id"):
+            return
+        bot, gid, uid = int(event.get_self_id()), int(raw["group_id"]), int(raw["user_id"])
+        if bot == uid or (raw.get("self_id") and int(raw["self_id"]) != bot):
+            return
+        scope = f"{bot}:{gid}"
+        if scope not in self.config.get("enabled_groups", []):
+            return
+        try:
+            call = event.bot.api.call_action
+            if raw.get("request_type") == "group" and raw.get("sub_type") == "add":
+                reply = await self.review.receive(
+                    call, bot, gid, uid, raw.get("flag"), raw.get("comment") or ""
+                )
+            else:
+                field = {"group_increase": "welcome", "group_decrease": "farewell"}.get(
+                    raw.get("notice_type")
+                )
+                if not field or scope not in self.config.get("auto_groups", []):
+                    return
+                state = resolve(self.config, bot, gid, field)
+                if not state.enabled or state.simulate:
+                    return
+                await self.store.changed_membership(
+                    OneBot(call, gid), self.manager, self.config, bot, uid, field, raw.get("time")
+                )
+                reply = safe(self.store.config(scope)[field].replace("{qq}", str(uid)), 300)
+            if reply:
+                await OneBot(call, gid).request("send_group_msg", message=reply, auto_escape=True)
+        except Exception as exc:
+            logger.warning(f"群管事件处理失败 {type(exc).__name__}")
+
+    @filter.event_message_type(filter.EventMessageType.ALL, priority=2)
+    async def private_command(self, event: AstrMessageEvent):
+        if event.get_platform_name() != "aiocqhttp" or event.get_group_id() or not event.is_admin():
+            return
+        raw = getattr(event.message_obj, "raw_message", None)
+        if (
+            not isinstance(raw, Mapping)
+            or raw.get("message_type") != "private"
+            or raw.get("post_type") != "message"
+        ):
+            return
+        text = (event.message_str or "").strip()
+        if not text or text.split()[0] not in {
+            "私聊指挥",
+            "改头像",
+            "同步人格",
+            "连接状态",
+            "输入提示",
+            "发群消息",
+            "群内提醒",
+            "发私信",
+            "好友申请",
+            "同意好友",
+            "拒绝好友",
+            "机器人资料",
+            "改昵称",
+            "改签名",
+            "在线状态",
+            "确认指挥",
+            "取消指挥",
+        }:
+            return
+        if str(event.get_self_id()) not in self.config.get("private_bots", []):
+            return
+        event.should_call_llm(False)
+        event.stop_event()
+        try:
+            result = await self.private.handle(
+                event.bot.api.call_action,
+                int(event.get_self_id()),
+                int(event.get_sender_id()),
+                getattr(event.message_obj, "message_id", None),
+                text,
+            )
+        except Exception:
+            result = "无法处理，请核实目标及协议支持"
+        if result:
+            yield event.plain_result(result)
+
+    @filter.llm_tool()
+    async def qgroup_read(self, event: AstrMessageEvent, query: str):
+        """读取当前群的管理状态或统计，不可执行处罚或改变配置。
+
+        Args:
+            query(string): 状态、我的统计、发言榜、群信息之一。
+        """
+        if event.get_platform_name() != "aiocqhttp" or not event.get_group_id():
+            return "当前会话不可用"
+        bot, gid, actor = (
+            int(event.get_self_id()),
+            int(event.get_group_id()),
+            int(event.get_sender_id()),
         )
-        return result.completion_text
+        scope = f"{bot}:{gid}"
+        if (
+            scope not in self.config.get("tool_groups", [])
+            or not resolve(self.config, bot, gid, "stats").enabled
+            or actor_rule(self.config, bot, gid, actor)
+        ):
+            return "未授权"
+        if query in ("我的统计", "发言榜") and self.store.config(scope)["stats"]:
+            return self.store.report(scope, actor, "日", query == "我的统计")
+        if query in ("群信息", "状态"):
+            return await self.manager.handle(
+                event.bot.api.call_action, self.config, bot, gid, actor, event.is_admin(), [query]
+            )
+        return "查询不可用"
 
     @filter.event_message_type(filter.EventMessageType.GROUP_MESSAGE, priority=2)
     async def assistant(self, event: AstrMessageEvent):
         """群内直接 @机器人 后说指令"""
         if event.get_platform_name() != "aiocqhttp" or not event.get_group_id():
             return
-        args = parse(segments(event, At, Plain), event.get_self_id(), self.config)
+        raw = getattr(event.message_obj, "raw_message", None)
+        if isinstance(raw, Mapping) and raw.get("post_type", "message") != "message":
+            return
+        parts = list(segments(event, At, Plain))
+        args = parse(parts, event.get_self_id(), self.config)
+        bot, gid, actor = (
+            int(event.get_self_id()),
+            int(event.get_group_id()),
+            int(event.get_sender_id()),
+        )
+        if not actor or actor == bot:
+            return
+        scope = f"{bot}:{gid}"
+        if scope not in self.config.get("enabled_groups", []):
+            return
+        self.activities.calls[bot, gid] = event.bot.api.call_action
+        if self.config.get("commands_enabled", True) is not True:
+            args = None
+        reply_action = quoted(parts, bot)
+        if reply_action and self.config.get("commands_enabled", True) is True:
+            event.should_call_llm(False)
+            event.stop_event()
+            try:
+                reply = await moderate(
+                    self.manager,
+                    OneBot(event.bot.api.call_action, gid),
+                    self.config,
+                    bot,
+                    actor,
+                    event.is_admin(),
+                    getattr(event.message_obj, "message_id", None),
+                    *reply_action,
+                )
+            except Exception:
+                reply = "无法读取原消息，请核实机器人权限和协议支持"
+            yield event.plain_result(reply)
+            return
         if args is None:
+            if scope in self.config.get("enabled_groups", []):
+                try:
+                    note = await self.store.process(
+                        event.bot.api.call_action,
+                        self.config,
+                        bot,
+                        gid,
+                        actor,
+                        getattr(event.message_obj, "message_id", None),
+                        event.message_str or "",
+                    )
+                    if note:
+                        yield event.plain_result(note)
+                except Exception as exc:
+                    logger.warning(f"群管规则处理失败 {type(exc).__name__}")
             return
         event.should_call_llm(False)
         event.stop_event()
+        if args[0] in ACTIVITY_WORDS:
+            try:
+                reply = await self.activities.handle(
+                    event.bot.api.call_action,
+                    bot,
+                    gid,
+                    actor,
+                    event.is_admin(),
+                    args,
+                    getattr(event.message_obj, "message_id", None),
+                )
+            except Exception:
+                reply = "请检查指令参数、群权限和协议支持"
+            yield event.plain_result(reply)
+            return
+        if args[0] in ("发言榜", "我的统计", "通过入群", "拒绝入群", "忽略入群"):
+            if not resolve(self.config, bot, gid, "stats").enabled or actor_rule(
+                self.config, bot, gid, actor
+            ):
+                return
+            if args[0] in ("发言榜", "我的统计"):
+                if self.store.config(scope)["stats"]:
+                    reply = self.store.report(
+                        scope,
+                        actor,
+                        args[1].removesuffix("榜") if len(args) > 1 else "日",
+                        args[0] == "我的统计",
+                    )
+                    if len(args) > 2 and args[2] in ("图片", "PDF", "pdf"):
+                        from astrbot.api.message_components import File
+
+                        from .reports import render
+
+                        kind = "png" if args[2] == "图片" else "pdf"
+                        try:
+                            path = await asyncio.to_thread(
+                                render,
+                                reply,
+                                Path(self.manager.path).parent / "reports",
+                                kind,
+                                args[3] if len(args) > 3 else "海蓝",
+                            )
+                            result = (
+                                event.image_result(path)
+                                if kind == "png"
+                                else event.chain_result([File(name="发言统计.pdf", file=path)])
+                            )
+                        except Exception:
+                            result = event.plain_result(reply)
+                        yield result
+                        return
+                else:
+                    reply = "本群未开启统计"
+            elif len(args) == 2:
+                decision = {"通过入群": "pass", "拒绝入群": "reject", "忽略入群": "ignore"}[args[0]]
+                reply = await self.review.decide(
+                    args[1], bot, gid, actor, event.is_admin(), decision
+                )
+            else:
+                reply = "请提供申请编号"
+            yield event.plain_result(reply)
+            return
         reply = await self.manager.handle(
-            event.bot.api.call_action, self.config, int(event.get_self_id()),
-            int(event.get_group_id()), int(event.get_sender_id()), event.is_admin(), args,
-            getattr(event.message_obj, "message_id", None), self.classify_word
+            event.bot.api.call_action,
+            self.config,
+            int(event.get_self_id()),
+            int(event.get_group_id()),
+            int(event.get_sender_id()),
+            event.is_admin(),
+            args,
+            getattr(event.message_obj, "message_id", None),
+            lambda provider, word: self.semantic.ask(scope, actor, "verb", word),
         )
         if reply:
             yield event.plain_result(reply)

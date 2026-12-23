@@ -1,0 +1,348 @@
+import asyncio
+import re
+import sys
+import tempfile
+import unittest
+from datetime import datetime, timedelta
+from pathlib import Path
+from types import SimpleNamespace
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from astrbot_plugin_qgroup_manager.community import TZ, Community, check, validate
+from astrbot_plugin_qgroup_manager.manager import Manager
+from astrbot_plugin_qgroup_manager.panel import Panel
+from astrbot_plugin_qgroup_manager.review import Review
+
+
+class Suite(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        self.manager = Manager(root / "audit.db")
+        self.store = Community(root / "community.db")
+        self.scope = "10001:12345"
+        self.config = dict(
+            enabled_groups=[self.scope],
+            auto_groups=[self.scope],
+            emergency_stop=False,
+            dry_run=False,
+        )
+        self.review = Review(self.store, self.manager, self.config)
+        self.panel = Panel(self)
+        self.calls = []
+        self.roles = {10001: "admin", 10002: "admin", 10003: "member", 10004: "owner"}
+
+    async def call(self, action, **kw):
+        if action == "get_group_member_info":
+            return dict(kw, role=self.roles[kw["user_id"]])
+        self.calls.append((action, kw))
+
+    async def message(self, text, uid=10002, mid=1):
+        return await self.manager.handle(
+            self.call, self.config, 10001, 12345, uid, False, text.split(), mid
+        )
+
+    async def test_kick(self):
+        self.config["risk_permissions"] = [self.scope + ":kick"]
+        reply = await self.message("踢人 10003 广告")
+        key = re.search("[0-9a-f]{12}", reply)[0]
+        await self.message("批准 " + key, 10002, 2)
+        self.assertFalse(self.calls)
+        await asyncio.gather(*(self.message("批准 " + key, 10004, n) for n in (3, 4)))
+        self.assertEqual(
+            self.calls,
+            [("set_group_kick", dict(group_id=12345, user_id=10003, reject_add_request=False))],
+        )
+
+    async def test_revoked(self):
+        self.config["risk_permissions"] = [self.scope + ":blacklist"]
+        reply = await self.message("拉黑 10003 广告")
+        key = re.search("[0-9a-f]{12}", reply)[0]
+        self.roles[10003] = "admin"
+        await self.message("批准 " + key, 10004, 2)
+        self.assertFalse(self.calls)
+
+    async def test_group(self):
+        self.config["risk_permissions"] = [self.scope + ":rename"]
+        reply = await self.message("改群名 测试群")
+        key = re.search("[0-9a-f]{12}", reply)[0]
+        await self.message("批准 " + key, 10004, 2)
+        self.assertEqual(self.calls[0][1]["group_name"], "测试群")
+
+    async def test_disabled(self):
+        for cmd in (
+            "设管理员 10003 协助",
+            "自禁 60",
+            "提醒全体 活动",
+            "发公告 测试",
+            "踢人 10003 广告",
+        ):
+            await self.message(cmd)
+        self.assertFalse(self.calls)
+
+    async def test_selfmute(self):
+        self.config["interaction_groups"] = [self.scope]
+        await self.message("自禁 60", 10003)
+        self.assertEqual(self.calls[0][1]["user_id"], 10003)
+
+    def test_policy(self):
+        self.store.save("*", 0, {"stats": True, "words": ["spam"]})
+        self.store.save(self.scope, 0, {"night": "23:30-05:00"})
+        cfg = self.store.config(self.scope)
+        self.assertEqual(check(cfg, 1, "SPAM", 0, "12:00"), "word")
+        for clock in ("00:00", "23:30"):
+            self.assertEqual(check(cfg, 1, "", 0, clock), "night")
+        self.assertEqual(check(cfg, 1, "", 0, "05:00"), "clear")
+        self.assertRaises(ValueError, self.store.save, self.scope, 0, {})
+        self.assertRaises(ValueError, validate, {"night": "25:00-12:00"})
+        self.assertRaises(ValueError, validate, {"punish": 1})
+        self.store.save(self.scope, 1, {})
+        self.assertTrue(self.store.config(self.scope)["stats"])
+        self.assertFalse(self.store.config(self.scope)["night"])
+
+    def test_stats(self):
+        now = datetime(2026, 1, 1, 0, 0, tzinfo=TZ)
+        cfg = validate({"stats": True})
+        for i, dt in enumerate((now - timedelta(seconds=5), now)):
+            self.store.observe(self.scope, 10003, i, "", cfg, dt)
+        self.store.observe(self.scope, 10003, 1, "", cfg, now)
+        for period in ("日", "月", "年"):
+            self.assertIn("1次", self.store.report(self.scope, 10003, period, True, now))
+        self.assertIn("2次", self.store.report(self.scope, 10003, "总", True, now))
+
+    async def test_flood(self):
+        self.store.save(self.scope, 0, dict(flood=2, punish=True))
+        for n in range(8):
+            await self.store.process(self.call, self.config, 10001, 12345, 10003, n + 1, "")
+        self.assertEqual(len(self.calls), 1)
+        self.assertEqual(self.calls[0][0], "set_group_ban")
+
+    async def test_protect(self):
+        self.store.save(self.scope, 0, dict(words=["spam"], punish=True))
+        await self.store.process(self.call, self.config, 10001, 12345, 10002, 1, "spam")
+        self.config["dry_run"] = True
+        await self.store.process(self.call, self.config, 10001, 12345, 10003, 2, "spam")
+        self.assertFalse(self.calls)
+
+    async def test_join(self):
+        self.store.save(
+            self.scope, 0, dict(join_mode="rules", join_allow=["hello"], join_deny=["hell"])
+        )
+        for _ in range(2):
+            await self.review.receive(self.call, 10001, 12345, 10005, "example", "hello")
+        self.assertEqual(len(self.calls), 1)
+        self.assertFalse(self.calls[0][1]["approve"])
+
+    async def test_manual(self):
+        self.store.save(self.scope, 0, dict(join_mode="manual"))
+        await self.review.receive(self.call, 10001, 12345, 10005, "private-example", "hello")
+        data = self.panel.state()
+        self.assertNotIn("private-example", str(data))
+        key = data["groups"][self.scope]["joins"][0][0]
+        await asyncio.gather(
+            self.panel.action(dict(scope=self.scope, key=key, action="pass")),
+            self.review.decide(key, 10001, 12345, 10002, False, "reject"),
+        )
+        self.assertEqual(len(self.calls), 1)
+
+    async def test_preview(self):
+        result = await self.panel.action(
+            dict(
+                scope=self.scope,
+                action="test",
+                actor="10002",
+                values={"words": ["ad"]},
+                text="ad",
+                clock="12:00",
+                count=1,
+            )
+        )
+        self.assertEqual(result["rule"], "word")
+        self.assertFalse(self.calls)
+
+    async def test_grants(self):
+        self.config["delegates"] = [self.scope + ":10003:member", self.scope + ":10003:mute"]
+        self.assertIn("本群身份", await self.message("查成员 10002", 10003))
+        await self.message("禁言 10002 1", 10003)
+        self.assertFalse(self.calls)
+        self.config["action_deny"] = [self.scope + ":10003:member"]
+        self.assertNotIn("本群身份", await self.message("查成员 10002", 10003))
+
+    async def test_file_guard(self):
+        self.config.update(
+            risk_permissions=[self.scope + ":upload"],
+            asset_root="/media",
+            asset_names=["test.png", "../x"],
+        )
+        self.assertNotIn("批准", await self.message("上传群文件 ../x"))
+        answer = await self.message("上传群文件 test.png")
+        key = re.search("[0-9a-f]{12}", answer)[0]
+        await self.message("批准 " + key, 10004, 2)
+        self.assertEqual(self.calls[0][1]["file"], "/media/10001_12345/test.png")
+
+    async def test_poll(self):
+        from astrbot_plugin_qgroup_manager.activities import Activities
+
+        act = Activities(self.store, self.manager, self.config)
+        self.store.save(self.scope, 0, {"votes": 2})
+
+        async def command(actor, text):
+            return await act.handle(self.call, 10001, 12345, actor, False, text.split(), 1)
+
+        msg = await command(10002, "投票禁言 10003 60")
+        key = re.search("[0-9a-f]{8}", msg)[0]
+        self.roles[10005] = "member"
+        await command(10004, "赞同 " + key)
+        self.assertIn("重复", await command(10004, "赞同 " + key))
+        self.assertIn("通过", await command(10005, "赞同 " + key))
+        self.assertFalse(self.calls)
+
+    async def test_report(self):
+        from astrbot_plugin_qgroup_manager.activities import Activities
+
+        act = Activities(self.store, self.manager, self.config)
+        act.calls[10001, 12345] = self.call
+        self.store.save(self.scope, 0, {"stats": True, "report_at": "20:00"})
+        for _ in range(2):
+            await act.tick(datetime(2026, 1, 1, 20, 0, tzinfo=TZ))
+        self.assertEqual(len(self.calls), 1)
+
+    async def test_quote(self):
+        from astrbot_plugin_qgroup_manager.messaging import moderate, quoted
+        from astrbot_plugin_qgroup_manager.onebot import OneBot
+
+        self.config["message_groups"] = [self.scope]
+        op, mid = quoted([("reply", "81"), ("at", "10001"), ("text", " 撤回")], 10001)
+
+        async def call(action, **kw):
+            if action == "get_msg":
+                return dict(group_id=12346, message_id=81, sender=dict(user_id=10003))
+            return await self.call(action, **kw)
+
+        reply = await moderate(
+            self.manager, OneBot(call, 12345), self.config, 10001, 10002, False, 7, op, mid
+        )
+        self.assertIn("原消息", reply)
+        self.assertFalse(self.calls)
+
+    async def test_private_confirm(self):
+        from astrbot_plugin_qgroup_manager.messaging import Private
+
+        self.config["private_bots"] = ["10001"]
+        private = Private(self.manager, self.config)
+
+        async def command(text, actor=10002):
+            return await private.handle(self.call, 10001, actor, 11, text)
+
+        reply = await command("群内提醒 12345 10003 测试")
+        key = re.search("[0-9a-f]{8}", reply)[0]
+        await command("确认指挥 " + key, 10004)
+        self.assertFalse(self.calls)
+        await command("确认指挥 " + key)
+        self.assertEqual(self.calls[0][1]["message"][0]["data"]["qq"], "10003")
+
+    async def test_semantic_budget(self):
+        from unittest.mock import AsyncMock
+
+        from astrbot_plugin_qgroup_manager.semantics import Semantic
+
+        ctx = SimpleNamespace(
+            llm_generate=AsyncMock(return_value=SimpleNamespace(completion_text="review"))
+        )
+        self.config.update(model_daily=1, semantic_groups=[self.scope], fallback_provider="mock")
+        model = Semantic(self.store, ctx, self.config)
+        self.assertEqual(await model.ask(self.scope, 10002, "message", "spam"), "review")
+        self.assertEqual(await model.ask(self.scope, 10003, "message", "spam"), "ignore")
+        ctx.llm_generate.assert_awaited_once()
+
+    async def test_review_level(self):
+        self.store.save(self.scope, 0, dict(join_mode="rules", join_level=8, join_allow=["yes"]))
+
+        async def call(action, **kwargs):
+            if action == "get_stranger_info":
+                return dict(user_id=10005, level=5)
+            return await self.call(action, **kwargs)
+
+        output = await self.review.receive(call, 10001, 12345, 10005, "sample", "yes")
+        self.assertIn("申请", output)
+        self.assertFalse(self.calls)
+
+    async def test_new_member(self):
+        from astrbot_plugin_qgroup_manager.onebot import OneBot
+
+        self.store.save(self.scope, 0, dict(newcomer=10))
+        for _ in range(2):
+            await self.store.changed_membership(
+                OneBot(self.call, 12345), self.manager, self.config, 10001, 10003, "welcome", 1000
+            )
+        self.assertEqual(len(self.calls), 1)
+
+    async def test_recall_snapshot(self):
+        self.config["risk_permissions"] = [self.scope + ":recall"]
+        original = self.call
+        messages = [dict(message_id=1, group_id=12345, user_id=10003, time=100)]
+
+        async def call(action, **kw):
+            if action == "get_group_msg_history":
+                return dict(messages=messages)
+            return await original(action, **kw)
+
+        self.call = call
+        reply = await self.message("批量撤回 10003 1")
+        key = re.search("[0-9a-f]{12}", reply)[0]
+        messages[0]["message_id"] = 2
+        reply = await self.message("批准 " + key, 10004, 2)
+        self.assertIn("变化", reply)
+        self.assertFalse(self.calls)
+
+    async def test_profile(self):
+        from astrbot_plugin_qgroup_manager.messaging import Private
+
+        self.config.update(
+            private_bots=["10001"],
+            profile_bindings=['{"bot":"10001","persona":"测试","nickname":"小明"}'],
+        )
+        private = Private(self.manager, self.config)
+        prompt = await private.handle(self.call, 10001, 10002, 1, "同步人格 测试")
+        key = re.search("[0-9a-f]{8}", prompt)[0]
+        await private.handle(self.call, 10001, 10002, 2, "确认指挥 " + key)
+        self.assertEqual(self.calls, [("set_qq_profile", dict(nickname="小明"))])
+
+    async def test_self_card_title(self):
+        self.config.update(
+            interaction_groups=[self.scope], risk_permissions=[self.scope + ":ask_title"]
+        )
+        self.roles[10001] = "owner"
+        await self.message("改自己名片 小明", 10003)
+        self.assertEqual(self.calls[0][0], "set_group_card")
+        answer = await self.message("申请头衔 群友", 10003, 2)
+        key = re.search("[0-9a-f]{12}", answer)[0]
+        await self.manager.handle(
+            self.call, self.config, 10001, 12345, 10002, True, ["批准", key], 3
+        )
+        self.assertEqual(self.calls[-1][0], "set_group_special_title")
+
+    async def test_builtin_recall(self):
+        self.config["message_groups"] = [self.scope]
+        self.store.save(self.scope, 0, {"builtin": True, "recall": True, "punish": True})
+        await self.store.process(self.call, self.config, 10001, 12345, 10003, 11, "兼职刷单返利")
+        self.assertEqual([k for k, _ in self.calls], ["delete_msg", "set_group_ban"])
+
+    def test_yesterday(self):
+        now = datetime(2026, 1, 1, 0, 0, tzinfo=TZ)
+        cfg = validate({"stats": True})
+        self.store.observe(self.scope, 10003, 1, "", cfg, now - timedelta(seconds=1))
+        self.store.observe(self.scope, 10003, 2, "", cfg, now)
+        self.assertIn("1次", self.store.report(self.scope, 10003, "昨日", True, now))
+
+    async def test_concurrent_message(self):
+        self.store.save(self.scope, 0, dict(stats=True, words=["spam"], punish=True))
+        await asyncio.gather(
+            *(
+                self.store.process(self.call, self.config, 10001, 12345, 10003, 11, "spam")
+                for _ in range(6)
+            )
+        )
+        self.assertEqual(len(self.calls), 1)
+        self.assertIn("1次", self.store.report(self.scope, 10003, "日", True))
