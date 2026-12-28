@@ -17,9 +17,8 @@ from .manager import Manager
 from .mentions import parse, segments
 from .messaging import Private, moderate, quoted
 from .onebot import OneBot
-from .operations import safe
 from .panel import Panel
-from .policy import resolve
+from .policy import group_scopes, resolve
 from .review import Review
 from .routing import Router, receipt
 from .rules import actor_rule
@@ -33,7 +32,7 @@ def _bot_call(event):
     return partial(event.bot.api.call_action, self_id=int(event.get_self_id()))
 
 
-@register(NAME, "Q-Feng-Q", "Q群管理工具", "v0.9.0")
+@register(NAME, "Q-Feng-Q", "Q群管理工具", "v0.10.0")
 class QGroupManager(Star):
     def __init__(self, context: Context, config=None):
         super().__init__(context)
@@ -43,6 +42,7 @@ class QGroupManager(Star):
         self.manager = Manager(folder / "audit.db")
 
         self.store = Community(folder / "community.db")
+        self.store.migrate_notices(group_scopes(self.config)[0])
         self.review = Review(self.store, self.manager, self.config)
         self.semantic = Semantic(self.store, self.context, self.config)
         self.review.semantic = self.store.semantic = self.semantic
@@ -57,6 +57,7 @@ class QGroupManager(Star):
     async def initialize(self):
         if self.worker and not self.worker.done():
             return
+        self.store.notices.closed = False
         self.context.register_web_api(f"/{NAME}/state", self.state, ["GET"], "群管面板")
         self.context.register_web_api(
             f"/{NAME}/action", self.action, ["POST"], "群管操作"
@@ -77,6 +78,7 @@ class QGroupManager(Star):
             await asyncio.gather(worker, return_exceptions=True)
         self.activities.calls.clear()
         self.panel.directory.calls.clear()
+        self.store.notices.closed = True
 
     async def state(self):
         if self.worker is None:
@@ -169,13 +171,6 @@ class QGroupManager(Star):
                     uid,
                     field,
                     raw.get("time"),
-                )
-                reply = safe(
-                    self.store.config(scope)[field].replace("{qq}", str(uid)), 300
-                )
-            if reply:
-                await OneBot(call, gid).request(
-                    "send_group_msg", message=reply, auto_escape=True
                 )
         except Exception as exc:
             logger.warning(f"群管事件处理失败 {type(exc).__name__}")

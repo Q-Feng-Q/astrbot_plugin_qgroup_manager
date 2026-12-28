@@ -73,6 +73,10 @@ def exercise(folder):
             page.goto("https://local.test/index.html")
             page.get_by_text("开始管理第一个群").wait_for()
             capture("start")
+            page.get_by_role("button", name="群内通知", exact=True).click()
+            page.get_by_text("请选择管理群", exact=True).wait_for()
+            assert not page.locator("textarea[name=welcome]").count()
+            page.get_by_role("button", name="工作台", exact=True).click()
             for width in (320, 385, 768, 900):
                 page.set_viewport_size({"width": width, "height": 800})
                 assert page.evaluate("document.body.scrollWidth<=innerWidth")
@@ -271,6 +275,80 @@ def exercise(folder):
             assert page.locator("#field-review_group").input_value() == "12346"
             page.once("dialog", lambda dialog: dialog.accept())
             page.locator("#discard").click()
+            page.get_by_role("button", name="群内通知", exact=True).click()
+            welcome = page.get_by_role("switch", name="开启入群欢迎")
+            assert not welcome.is_checked()
+            welcome.check()
+            page.locator("textarea[name=welcome]").fill("欢迎 ")
+            page.get_by_role("button", name="{提及}", exact=True).click()
+            assert page.locator(".notice-bubble").inner_text() == "欢迎 @小明"
+            page.get_by_role("button", name="违规警告", exact=True).click()
+            page.get_by_role("switch", name="开启违规警告").check()
+            assert "连续刷屏" in page.locator(".notice-bubble").inner_text()
+            page.get_by_role("switch", name="入群审核结果回执").check()
+            page.locator("#field-notice_cooldown").fill("4")
+            page.locator("#save").click()
+            page.locator("#field-notice_cooldown[aria-invalid=true]").wait_for()
+            page.locator("#field-notice_cooldown").fill("20")
+            page.locator("#save").click()
+            page.wait_for_function(
+                "document.getElementById('save').disabled && !document.getElementById('settings').inert"
+            )
+            saved = store.config("10001:12345")
+            assert saved["welcome"] == "欢迎 {提及}" and saved["welcome_enabled"]
+            assert saved["notice_cooldown"] == 20 and saved["warning_notice"]
+            assert saved["join_result_notice"] and not saved["penalty_notice"]
+            assert not store.config("*")["welcome"]
+            page.locator("#status").wait_for(state="hidden", timeout=6000)
+            capture("notices-dark")
+            page.locator("html").evaluate("el=>el.dataset.theme='light'")
+            for width in (320, 385, 650, 768, 960, 1041, 1440):
+                page.set_viewport_size({"width": width, "height": 970})
+                assert page.evaluate("document.body.scrollWidth<=innerWidth"), width
+                assert page.locator(".notice-layout").evaluate(
+                    "el=>el.scrollWidth<=el.clientWidth+1"
+                ), width
+                if width in (385, 1440):
+                    capture(f"notices-{width}")
+            page.get_by_role("button", name="入群欢迎", exact=True).click()
+            welcome.uncheck()
+            assert page.locator("textarea[name=welcome]").input_value() == "欢迎 {提及}"
+            page.locator(".notice-tools").get_by_text("重置并关闭").click()
+            assert not welcome.is_checked()
+            page.once("dialog", lambda dialog: dialog.accept())
+            page.locator("#discard").click()
+            assert welcome.is_checked()
+            cfg["enabled_groups"] = ["10001:12345", "10001:12346"]
+            page.locator("#refresh").click()
+            page.locator('#scope option[value="10001:12346"]').wait_for(
+                state="attached"
+            )
+            assert not page.locator('#scope option[value="*"]').count()
+            page.locator("#scope").select_option("10001:12346")
+            assert not welcome.is_checked()
+            assert not page.get_by_role("switch", name="入群审核结果回执").is_checked()
+            assert page.locator("#field-notice_cooldown").input_value() == "30"
+            welcome.check()
+            page.locator("textarea[name=welcome]").fill("这是二群，欢迎 {昵称}")
+            page.once("dialog", lambda dialog: dialog.dismiss())
+            page.locator("#scope").select_option("10001:12345")
+            assert page.locator("#scope").input_value() == "10001:12346"
+            page.get_by_role("button", name="保存本群设置").click()
+            page.wait_for_function(
+                "document.getElementById('save').disabled && !document.getElementById('settings').inert"
+            )
+            assert store.config("10001:12346")["welcome"] == "这是二群，欢迎 {昵称}"
+            page.locator("#scope").select_option("10001:12345")
+            assert page.locator("textarea[name=welcome]").input_value() == "欢迎 {提及}"
+            assert store.config("10001:12345") == saved
+            cfg["enabled_groups"] = ["10001:12345"]
+            page.locator("#refresh").click()
+            page.locator('#scope option[value="10001:12346"]').wait_for(
+                state="detached"
+            )
+            page.get_by_role("button", name="群聊管理", exact=True).click()
+            listing.get_by_role("button", name="通知", exact=True).click()
+            assert page.locator("#scope").input_value() == "10001:12345"
             page.get_by_role("button", name="群聊管理", exact=True).click()
             listing.get_by_role("button", name="关闭管理").click()
             page.get_by_role("button", name="确认关闭管理").click()

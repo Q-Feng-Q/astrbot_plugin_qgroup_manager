@@ -7,6 +7,8 @@ from contextlib import closing
 from .community import DEFAULT, check, resolve_fallback, validate
 from .discovery import Directory
 from .fixed import ACTIONS, TEMPLATES, explain, first
+from .notices import DEFAULTS as NOTICE_DEFAULTS
+from .notices import PRESETS, VARIABLES
 from .policy import group_scopes, resolve
 from .review import classify
 
@@ -170,7 +172,10 @@ class Panel:
         return dict(
             groups=groups,
             defaults=DEFAULT,
+            notice_fields=list(NOTICE_DEFAULTS),
             templates=TEMPLATES,
+            notice_templates=PRESETS,
+            notice_variables=VARIABLES,
             stop=p.config.get("emergency_stop", True) is not False,
             simulate=p.config.get("dry_run", True) is not False,
             checks=dict(

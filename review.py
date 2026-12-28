@@ -1,5 +1,6 @@
 """审批请求凭据只驻留内存，不交给日志、模型或浏览器。"""
 
+import logging
 import secrets
 import time
 from dataclasses import dataclass
@@ -11,6 +12,8 @@ from .policy import resolve
 from .rules import actor_rule
 from .semantics import LABELS, excerpt
 
+log = logging.getLogger(__name__)
+
 
 @dataclass
 class Entry:
@@ -21,6 +24,7 @@ class Entry:
     expires: float
     api: OneBot
     layer: str = "fixed"
+    basis: str = "人工审核"
 
 
 def classify(cfg, text):
@@ -90,6 +94,10 @@ class Review:
             return
         decision = classify(cfg, text)
         item = Entry(uid, bot, gid, flag, time.time() + 900, OneBot(call, gid))
+        if decision == "pass":
+            item.basis = "入群回答符合通过名单"
+        elif decision == "reject":
+            item.basis = "入群回答命中拒绝词"
         self.seen[bot, flag] = time.time() + 86400
         if not self.enabled(bot, gid):
             self.audit(item, 0, decision, "simulated")
@@ -105,6 +113,7 @@ class Review:
             match = first(cfg, "join", text)
             if match:
                 action = match[1]["action"]
+                item.basis = f"固定规则第 {match[0]} 条"
                 decision = {"allow": "pass", "deny": "reject", "human": "manual"}[
                     action
                 ]
@@ -114,11 +123,17 @@ class Review:
         ):
             forced = True
             decision = "reject" if cfg["join_mode"] == "rules" else "manual"
+            item.basis = (
+                "入群拒绝名单"
+                if str(uid) in cfg["join_block"]
+                else "24 小时内申请次数超限"
+            )
         elif decision != "reject" and left and cfg["leave_review"]:
             forced = True
             decision = "manual"
+            item.basis = "退群后重新申请"
         hint = "disabled"
-        label = "强制人工审核" if forced else "人工审核"
+        label = item.basis
         if (
             decision == "manual"
             and not forced
@@ -126,12 +141,17 @@ class Review:
             and cfg["join_model"]
             and hasattr(self, "semantic")
         ):
-            hint = await self.semantic.ask(
+            hint, number = await self.semantic.match_rule(
                 scope, uid, "join", text, cfg["join_llm_rules"]
             )
             if not self.enabled(bot, gid) or self.store.config(scope) != cfg:
                 return
             label = LABELS[hint]
+            if number is not None:
+                label = (
+                    f"LLM 第 {number} 条 · {excerpt(cfg['join_llm_rules'][number - 1])}"
+                )
+            item.basis = label
             if hint in ("allow", "deny"):
                 if scope not in self.config.get("semantic_groups", []):
                     return
@@ -144,6 +164,7 @@ class Review:
             default = "ignore"
         if decision == "manual" and default != "human":
             item.layer = "default"
+            item.basis = "按默认策略处理 · " + label
             decision = {"allow": "pass", "deny": "reject", "ignore": "ignore"}[default]
         if decision == "pass" and cfg["join_level"]:
             try:
@@ -158,7 +179,8 @@ class Review:
             except Exception:
                 decision = "manual"
             if decision == "manual":
-                label = "等级不足或查询失败"
+                label = "等级不足或查询失败 · " + item.basis
+                item.basis = label
                 if default != "human":
                     decision = "reject" if default == "deny" else "ignore"
         if self.store.config(scope) != cfg or not self.enabled(bot, gid):
@@ -197,7 +219,9 @@ class Review:
             return
         return f"有新的入群申请 {uid}。请管理员在15分钟内 @机器人 通过入群 {key}，或使用拒绝入群、忽略入群。"
 
-    async def decide(self, key, bot, gid, actor, admin, decision, guard=None):
+    async def decide(
+        self, key, bot, gid, actor, admin, decision, guard=None, reply_dest=None
+    ):
         self.expire()
         item = self.pending.get(key)
         if not item or (item.bot, item.group) != (bot, gid):
@@ -238,4 +262,22 @@ class Review:
             self.audit(item, actor, decision, "unconfirmed")
             return "审批结果未知，请在 QQ 核实"
         self.audit(item, actor, decision, "success")
-        return "已通过入群" if decision == "pass" else "已拒绝入群"
+        result = "已通过入群" if decision == "pass" else "已拒绝入群"
+        if snapshot["join_result_notice"] and hasattr(self, "router"):
+            method = "人工复核" if actor else "自动审核"
+            body = f"申请人 QQ {item.uid} · {result} · {method} · {item.basis}"
+            try:
+                await self.router.push(
+                    item.api.call,
+                    bot,
+                    gid,
+                    None,
+                    "join_result",
+                    body,
+                    "join",
+                    skip_dest=reply_dest,
+                    snapshot=snapshot,
+                )
+            except Exception as exc:
+                log.warning("入群回执投递失败 %s", type(exc).__name__)
+        return result

@@ -103,9 +103,14 @@ class Semantic:
             ).lastrowid
 
     async def ask(self, scope, actor, purpose, text, rules=()):
+        verdict, _ = await self.match_rule(scope, actor, purpose, text, rules)
+        return verdict
+
+    async def match_rule(self, scope, actor, purpose, text, rules=()):
+        """返回判定和本次匹配的编号，供审核回执使用，不保留模型原文。"""
         provider = self.config.get("fallback_provider")
         if not provider or self.config.get("emergency_stop", True) is not False:
-            return "ignore" if purpose == "verb" else "disabled"
+            return ("ignore" if purpose == "verb" else "disabled"), None
         if purpose != "verb":
             authorized = scope in self.config.get("semantic_groups", [])
             if purpose == "friend":
@@ -113,16 +118,16 @@ class Semantic:
                     f"{b}:friend" for b in self.config.get("friend_bots", [])
                 }
             if not authorized or not text.strip():
-                return "disabled"
+                return "disabled", None
             text = excerpt(text)
             if not text:
-                return "sensitive"
+                return "sensitive", None
         instruction = "此动词表示禁言或解禁吗？只输出 mute、release 或 ignore。"
         if purpose != "verb":
             if not rules:
-                return "empty"
+                return "empty", None
             if any(not excerpt(rule) for rule in rules):
-                return "sensitive"
+                return "sensitive", None
             scene = {
                 "message": "群消息",
                 "join": "入群回答",
@@ -137,8 +142,9 @@ class Semantic:
             )
         rid = self.reserve(scope, actor, purpose)
         if not rid:
-            return "limited"
+            return "limited", None
         result = "failed"
+        number = None
         tokens = 0
         try:
             response = await asyncio.wait_for(
@@ -160,9 +166,8 @@ class Semantic:
             elif answer == "0":
                 result = "uncertain"
             elif re.fullmatch("[1-9][0-9]?", answer) and int(answer) <= len(rules):
-                result = (
-                    "allow" if rules[int(answer) - 1].startswith("允许") else "deny"
-                )
+                number = int(answer)
+                result = "allow" if rules[number - 1].startswith("允许") else "deny"
             else:
                 result = "invalid"
         except Exception:
@@ -173,4 +178,4 @@ class Semantic:
                     "UPDATE model_calls SET result=?,tokens=? WHERE rowid=?",
                     (result, tokens, rid),
                 )
-        return result
+        return result, number

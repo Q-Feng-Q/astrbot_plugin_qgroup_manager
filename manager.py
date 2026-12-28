@@ -79,8 +79,20 @@ class Manager:
             )
 
     async def invoke(self, api, bot, actor, target, mid, op, params, simulate):
+        status = await self.invoke_status(
+            api, bot, actor, target, mid, op, params, simulate
+        )
+        return {
+            "missing_id": "消息编号缺失",
+            "simulated": "模拟通过，未执行",
+            "duplicate": "该请求已处理",
+            "unconfirmed": "结果未知，请在 QQ 核实",
+            "success": "已执行",
+        }[status]
+
+    async def invoke_status(self, api, bot, actor, target, mid, op, params, simulate):
         if not mid or str(mid) == "0":
-            return "消息编号缺失"
+            return "missing_id"
         rid = f"aiocqhttp:{bot}:{api.group}:{mid}"
 
         def log(result):
@@ -100,18 +112,18 @@ class Manager:
 
         if simulate:
             log("simulated")
-            return "模拟通过，未执行"
+            return "simulated"
         try:
             log("pending")
         except sqlite3.IntegrityError:
-            return "该请求已处理"
+            return "duplicate"
         try:
             await api.call_private(op, **params)
         except Exception:
             log("unconfirmed")
-            return "结果未知，请在 QQ 核实"
+            return "unconfirmed"
         log("success")
-        return "已执行"
+        return "success"
 
     async def handle(
         self,

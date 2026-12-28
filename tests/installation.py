@@ -34,13 +34,15 @@ def build(path, version):
                 z.write(item, f"{NAME}-main/{item.relative_to(ROOT).as_posix()}")
 
 
-async def check_group_management(ctx, request):
+async def check_group_management(ctx, request, legacy):
     """真实 aiocqhttp 路由 + 两条本地替代 WebSocket，绝不连接 QQ。"""
-    from aiocqhttp import CQHttp
+    from aiocqhttp import CQHttp, Event
     from aiocqhttp.api_impl import ResultStore
     from astrbot.core.platform.sources.aiocqhttp.aiocqhttp_platform_adapter import (
         AiocqhttpAdapter,
     )
+
+    sent = []
 
     class Socket:
         def __init__(self, bot):
@@ -54,6 +56,9 @@ async def check_group_management(ctx, request):
                 data = {"user_id": self.bot, "nickname": f"机器人{self.bot}"}
             elif action == "get_group_list":
                 data = [{"group_id": 12345, "group_name": "联调群"}]
+            elif action == "send_group_msg":
+                sent.append(params)
+                data = {"message_id": 123}
             else:
                 assert action == "get_group_member_info"
                 assert params["user_id"] == self.bot and params["group_id"] == 12345
@@ -79,6 +84,61 @@ async def check_group_management(ctx, request):
     result = await request(dict(action="manage", scope=a, enabled=True, role="owner"))
     assert result["data"]["stop"] and result["data"]["simulate"]
     assert result["data"]["groups"][a]["effective"]["stats"]
+    current = result["data"]["groups"][a]
+    if legacy:
+        assert current["values"]["welcome"] == "旧版欢迎 {qq}"
+        assert current["values"]["farewell"] == "本群退群提示"
+    assert not current["effective"]["warning_notice"]
+    assert not current["effective"]["join_result_notice"]
+    assert not result["data"]["groups"]["*"]["effective"]["welcome"]
+    plugin = ctx.get_registered_star(NAME).star_cls
+    assert not plugin.store.config(b)["welcome"]
+    global_save = await request(
+        dict(
+            action="save",
+            scope="*",
+            rev=result["data"]["groups"]["*"]["rev"],
+            values={"welcome": "不能全局发送"},
+        )
+    )
+    assert global_save["status"] == "error"
+    per_group = await request(
+        dict(
+            action="save",
+            scope=a,
+            rev=current["rev"],
+            values=current["values"] | {"welcome": "欢迎 {提及}"},
+        )
+    )
+    assert per_group["status"] == "ok"
+    notice = Event(
+        dict(
+            post_type="notice",
+            notice_type="group_increase",
+            sub_type="approve",
+            self_id=10001,
+            group_id=12345,
+            user_id=10003,
+            operator_id=10001,
+            time=12345,
+        )
+    )
+    event = adapter.create_event(await adapter.convert_message(notice))
+    await plugin.notices(event)
+    assert not sent
+    with patch.dict(
+        plugin.config, dict(emergency_stop=False, dry_run=False, auto_groups=[a])
+    ):
+        await plugin.notices(event)
+        await plugin.notices(event)
+    assert (
+        len(sent) == 1 and sent[0]["self_id"] == 10001 and sent[0]["group_id"] == 12345
+    )
+    assert sent[0]["message"] == [
+        {"type": "text", "data": {"text": "欢迎 "}},
+        {"type": "at", "data": {"qq": "10003"}},
+    ]
+    print("已通过分群通知、模拟静默、真实适配器的提及消息与重复事件检查")
     other = await request(dict(action="manage", scope=b, enabled=True, role="member"))
     assert "error" in other["data"]
     adapter.bot._wsr_api_clients.clear()
@@ -136,6 +196,7 @@ async def verify(root):
 
     with patch("astrbot.core.star.star_manager.Metric.upload", new_callable=AsyncMock):
         try:
+            legacy = False
             for version in (0, 1):
                 archive = root / "package.zip"
                 build(archive, version)
@@ -162,11 +223,18 @@ async def verify(root):
                 assert (
                     data["stop"] and data["simulate"] and list(data["groups"]) == ["*"]
                 )
-                assert data["groups"]["*"]["rev"] == version
+                assert data["groups"]["*"]["rev"] == version + int(legacy)
                 assert len(ctx.registered_web_apis) == 2
                 if not version:
+                    legacy = "notice_fields" not in data
+                    initial = {"stats": True}
+                    if legacy:
+                        initial.update(welcome="旧版欢迎 {qq}", farewell="旧版退群提示")
+                        meta.star_cls.store.save(
+                            "10001:12345", 0, {"farewell": "本群退群提示"}
+                        )
                     saved = await request(
-                        dict(action="save", scope="*", rev=0, values={"stats": True})
+                        dict(action="save", scope="*", rev=0, values=initial)
                     )
                     assert saved["status"] == "ok"
                     assert saved["data"]["groups"]["*"]["rev"] == 1
@@ -183,7 +251,7 @@ async def verify(root):
                     assert (await request(dict(action="reject", scope="*")))[
                         "status"
                     ] == "error"
-            await check_group_management(ctx, request)
+            await check_group_management(ctx, request, legacy)
             worker = meta.star_cls.worker
             assert (await pm.reload(NAME))[0] and worker.done()
             assert len(ctx.registered_web_apis) == 2
@@ -208,7 +276,7 @@ async def verify(root):
             ] == "error"
             await pm.turn_on_plugin(NAME)
             assert list((await request())["data"]["groups"]) == ["*"]
-            assert (await request())["data"]["groups"]["*"]["rev"] == 1
+            assert (await request())["data"]["groups"]["*"]["rev"] == 1 + int(legacy)
             await pm.uninstall_plugin(NAME, delete_config=False, delete_data=False)
             assert (await request())["status"] == "error"
             assert (root / "data" / "plugin_data" / NAME / "community.db").is_file()

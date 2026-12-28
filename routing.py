@@ -337,7 +337,9 @@ class Router:
             "mute",
         )
 
-    async def push(self, call, bot, gid, key, kind, body, op):
+    async def push(
+        self, call, bot, gid, key, kind, body, op, *, skip_dest=None, snapshot=None
+    ):
         api = OneBot(call, gid)
         ttl = 86400 if kind == "appeal" else 900
         expires = int(time.time()) + ttl
@@ -368,6 +370,7 @@ class Router:
         if not dests:
             log(0, "unconfigured")
             return
+        dests.discard(skip_dest)
         with self.store.db() as db:
             db.execute("DELETE FROM routes WHERE expires<=?", (int(time.time()),))
 
@@ -383,17 +386,32 @@ class Router:
                     bot, gid, op
                 ):
                     return
-                prefix = "@机器人 " if dest < 0 else ""
-                cmd = ("处理申诉 " if kind == "appeal" else "批准 ") + (key or "")
-                hint = (
-                    "24 小时内复核，不自动解除处罚"
-                    if kind == "appeal"
-                    else "15 分钟内有效，可将批准换成拒绝或忽略"
-                )
-                message = f"【{dict(join='入群审核', appeal='申诉复核', risk='操作审批', message='群消息复核', command='指令复核', card='名片审核', alert='处罚暂停')[kind]}】来源群 {gid}\n{safe(body, 520)}\n{prefix}{cmd}\n{hint}"
                 if kind == "alert":
                     message = "【处罚暂停】" + body
+                elif kind == "join_result":
+                    if (
+                        not self.p.review.enabled(bot, gid)
+                        or self.store.config(f"{bot}:{gid}") != snapshot
+                    ):
+                        return
+                    message = f"【入群审核结果】来源群 {gid}\n{safe(body, 520)}"
                 else:
+                    title = {
+                        "join": "入群审核",
+                        "appeal": "申诉复核",
+                        "risk": "操作审批",
+                        "message": "群消息复核",
+                        "command": "指令复核",
+                        "card": "名片审核",
+                    }[kind]
+                    prefix = "@机器人 " if dest < 0 else ""
+                    cmd = ("处理申诉 " if kind == "appeal" else "批准 ") + (key or "")
+                    hint = (
+                        "24 小时内复核，不自动解除处罚"
+                        if kind == "appeal"
+                        else "15 分钟内有效，可将批准换成拒绝或忽略"
+                    )
+                    message = f"【{title}】来源群 {gid}\n{safe(body, 520)}\n{prefix}{cmd}\n{hint}"
                     message += "\n可直接引用本条回复" + (
                         "「处理申诉」"
                         if kind == "appeal"
@@ -413,7 +431,7 @@ class Router:
                         message=message,
                         auto_escape=True,
                     )
-                if kind == "alert":
+                if kind in ("alert", "join_result"):
                     log(dest, "success")
                     return
                 mid = result.get("message_id") if isinstance(result, dict) else None
@@ -484,7 +502,7 @@ class Router:
                 )
             if kind == "join":
                 return await self.p.review.decide(
-                    key, bot, gid, actor, False, decision, guard=valid
+                    key, bot, gid, actor, False, decision, guard=valid, reply_dest=dest
                 )
             action = {"pass": "批准", "reject": "拒绝", "ignore": "忽略"}[decision]
             return await self.p.manager.handle(

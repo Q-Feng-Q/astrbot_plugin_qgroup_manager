@@ -202,6 +202,50 @@ class Framework(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(decisions[0].kwargs["approve"])
         self.ctx.llm_generate.assert_not_called()
 
+    async def test_adapter_welcome_uses_correct_group_and_account(self):
+        self.cfg.update(
+            dry_run=False,
+            enabled_groups=["10001:12345", "10001:12346"],
+            auto_groups=["10001:12345", "10001:12346"],
+        )
+        self.plugin.store.save("10001:12345", 0, {"welcome": "一群欢迎 {提及}"})
+        self.plugin.store.save("10001:12346", 0, {"welcome": "二群欢迎 {qq}"})
+        adapter = object.__new__(AiocqhttpAdapter)
+        adapter.metadata = SimpleNamespace(name="aiocqhttp", id="local")
+        adapter.bot = SimpleNamespace(api=SimpleNamespace(call_action=self.api))
+        self.api.side_effect = None
+        self.api.return_value = {"message_id": 100}
+        for gid in (12345, 12345, 12346, 99999):
+            raw = Event(
+                dict(
+                    post_type="notice",
+                    notice_type="group_increase",
+                    sub_type="approve",
+                    self_id=10001,
+                    group_id=gid,
+                    operator_id=10002,
+                    user_id=10003,
+                    time=123456,
+                )
+            )
+            event = adapter.create_event(await adapter.convert_message(raw))
+            await self.plugin.notices(event)
+        calls = self.api.await_args_list
+        self.assertEqual(len(calls), 2)
+        self.assertEqual([c.args[0] for c in calls], ["send_group_msg"] * 2)
+        self.assertEqual([c.kwargs["self_id"] for c in calls], [10001, 10001])
+        self.assertEqual([c.kwargs["group_id"] for c in calls], [12345, 12346])
+        self.assertEqual(
+            calls[0].kwargs["message"],
+            [
+                {"type": "text", "data": {"text": "一群欢迎 "}},
+                {"type": "at", "data": {"qq": "10003"}},
+            ],
+        )
+        self.assertEqual(calls[1].kwargs["message"], "二群欢迎 10003")
+        self.assertTrue(calls[1].kwargs["auto_escape"])
+        self.ctx.llm_generate.assert_not_called()
+
     async def test_ignore(self):
         event = self.event([dict(type="text", data={"text": "随便聊聊"})])
         self.assertFalse([r async for r in self.plugin.assistant(event)])

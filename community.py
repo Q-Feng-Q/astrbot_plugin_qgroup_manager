@@ -9,6 +9,8 @@ from contextlib import closing, contextmanager
 from datetime import datetime, timedelta, timezone
 
 from .fixed import first, validate_rules
+from .notices import DEFAULTS as NOTICE_DEFAULTS
+from .notices import Notices, active
 from .onebot import OneBot
 from .policy import resolve
 
@@ -79,8 +81,7 @@ DEFAULT = dict(
     night="",
     seconds=60,
     punish=False,
-    welcome="",
-    farewell="",
+    **NOTICE_DEFAULTS,
     join_allow=[],
     join_deny=[],
     join_mode="off",
@@ -151,6 +152,7 @@ def validate(data):
     ):
         raise ValueError("请填写正确的审核群号和审核 QQ，最多 20 个不重复的账号")
     for k, low, high in (
+        ("notice_cooldown", 5, 300),
         ("join_level", 0, 200),
         ("join_attempts", 0, 100),
         ("newcomer", 0, 3600),
@@ -206,6 +208,7 @@ class Community:
     def __init__(self, path):
         self.path = path
         self.streaks = {}
+        self.notices = Notices(self)
         self._serial = asyncio.Lock()
         with self.db() as db:
             db.execute("PRAGMA journal_mode=WAL")
@@ -241,31 +244,45 @@ class Community:
             ).fetchone()[0]
 
     async def changed_membership(self, api, manager, config, bot, uid, field, stamp):
+        if field not in ("welcome", "farewell"):
+            return
         scope = f"{bot}:{api.group}"
-        cfg = self.config(scope)
-        state = resolve(config, bot, api.group, "mute")
+        state = resolve(config, bot, api.group, field)
         if (
             not state.enabled
             or state.simulate
             or scope not in config.get("auto_groups", [])
         ):
             return
+        cfg = self.config(scope)
+        if not self.notices.claim(
+            (scope, uid, field, str(stamp or "")), 3600 if stamp else 5
+        ):
+            return
+        keys = [field]
+        member = None
         if field == "farewell" and cfg["leave_review"]:
             with self.db() as db:
                 db.execute("INSERT OR IGNORE INTO departed VALUES(?,?)", (scope, uid))
         if field == "welcome":
             with self.db() as db:
                 db.execute("DELETE FROM departed WHERE scope=? AND uid=?", (scope, uid))
+            state = resolve(config, bot, api.group, "mute")
+            if stamp and not state.simulate and 0 < cfg["newcomer"] <= state.limit:
+                try:
+                    member, rank = await api.member(uid)
+                    can_mute = rank == 1 and await api.rank(bot) >= 2
+                except Exception:
+                    can_mute = False
+            else:
+                can_mute = False
             if (
-                stamp
-                and 0 < cfg["newcomer"] <= state.limit
-                and await api.rank(uid) == 1
-                and await api.rank(bot) >= 2
+                can_mute
                 and state == resolve(config, bot, api.group, "mute")
                 and cfg == self.config(scope)
                 and scope in config.get("auto_groups", [])
             ):
-                await manager.invoke(
+                result = await manager.invoke_status(
                     api,
                     bot,
                     bot,
@@ -275,6 +292,11 @@ class Community:
                     dict(group_id=api.group, user_id=uid, duration=cfg["newcomer"]),
                     False,
                 )
+                if result == "success":
+                    keys.append("newcomer_notice")
+        await self.notices.send(
+            api, config, bot, uid, cfg, keys, member=member, seconds=cfg["newcomer"]
+        )
 
     def current(self, scope):
         with self.db() as db:
@@ -283,6 +305,41 @@ class Community:
                 (scope,),
             ).fetchone()
         return (row[0], json.loads(row[1])) if row else (0, {})
+
+    def migrate_notices(self, managed_scopes):
+        """将旧版共享文案一次性复制给已有群，保留旧版本和各群的显式覆盖。"""
+        with self.db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute(
+                "SELECT rev,data FROM settings WHERE scope='*' ORDER BY rev DESC LIMIT 1"
+            ).fetchone()
+            if not row:
+                return
+            defaults = json.loads(row[1])
+            inherited = {
+                key: defaults.pop(key) for key in NOTICE_DEFAULTS if key in defaults
+            }
+            if not inherited:
+                return
+            rows = {
+                scope: (rev, json.loads(raw))
+                for scope, rev, raw in db.execute(
+                    """SELECT scope,rev,data FROM settings AS s WHERE scope!='*'
+                    AND rev=(SELECT max(rev) FROM settings WHERE scope=s.scope)"""
+                )
+            }
+            for scope in set(managed_scopes) | rows.keys():
+                rev, values = rows.get(scope, (0, {}))
+                merged = inherited | values
+                if merged != values:
+                    db.execute(
+                        "INSERT INTO settings VALUES(?,?,?)",
+                        (scope, rev + 1, json.dumps(merged)),
+                    )
+            db.execute(
+                "INSERT INTO settings VALUES('*',?,?)",
+                (row[0] + 1, json.dumps(defaults)),
+            )
 
     def config(self, scope):
         with self.db() as db:
@@ -293,12 +350,17 @@ class Community:
                     (scope,),
                 )
             )
+        shared = json.loads(rows.get("*", "{}"))
+        for key in NOTICE_DEFAULTS:
+            shared.pop(key, None)
         return validate(
-            json.loads(rows.get("*", "{}")) | json.loads(rows.get(scope, "{}"))
+            shared | (json.loads(rows.get(scope, "{}")) if scope != "*" else {})
         )
 
     def save(self, scope, rev, data):
         validate(data)
+        if scope == "*" and data.keys() & NOTICE_DEFAULTS.keys():
+            raise ValueError("请先选择具体群，再设置群内通知")
         if scope == "*" and (data.get("review_group") or data.get("review_users")):
             raise ValueError("请为每个群单独配置审核通知")
         if scope != "*" and (
@@ -556,8 +618,11 @@ class Community:
         scope = f"{bot}:{gid}"
         api = OneBot(call, gid)
         result = "observed"
+        member = None
+        recalled = False
         if cfg["punish"] and cfg["seconds"] <= state.limit:
-            if await api.rank(uid) != 1 or await api.rank(bot) < 2:
+            member, rank = await api.member(uid)
+            if rank != 1 or await api.rank(bot) < 2:
                 result = "protected"
             elif state.simulate:
                 result = "simulated"
@@ -570,7 +635,7 @@ class Community:
         if not guard():
             return "blocked"
         async with self._serial:
-            row, result, duration = await asyncio.to_thread(
+            row, result, duration, count = await asyncio.to_thread(
                 self.reserve, scope, uid, cfg, state, reason, result
             )
         if (
@@ -591,9 +656,9 @@ class Community:
                 if cfg["recall"] and scope in config.get("message_groups", []):
                     try:
                         await api.call_private("delete_msg", message_id=int(mid))
-                        recalled = "success"
+                        recalled = True
                     except Exception:
-                        recalled = "unknown"
+                        recalled = False
                     with self.db() as db:
                         db.execute(
                             "INSERT INTO violations VALUES(?,?,?,?,?)",
@@ -602,7 +667,7 @@ class Community:
                                 uid,
                                 int(time.time()),
                                 "recall",
-                                "recall_" + recalled,
+                                "recall_success" if recalled else "recall_unknown",
                             ),
                         )
                     if (
@@ -621,6 +686,47 @@ class Community:
                     "UPDATE violations SET result=? WHERE rowid=?", (result, row)
                 )
 
+        if (result == "success" or recalled) and guard():
+            await self.notices.send(
+                api,
+                config,
+                bot,
+                uid,
+                cfg,
+                ["penalty_notice"],
+                member=member,
+                reason=reason,
+                count=count,
+                seconds=duration if result == "success" else 0,
+                recalled=recalled,
+            )
+        elif (
+            (result == "counting" or (result == "observed" and not cfg["punish"]))
+            and active(cfg, "warning_notice")
+            and not state.simulate
+            and scope in config.get("auto_groups", [])
+            and guard()
+            and self.notices.claim((scope, uid, "warning"), cfg["notice_cooldown"])
+        ):
+            if member is None:
+                try:
+                    member, rank = await api.member(uid)
+                except Exception:
+                    return result
+                if rank != 1:
+                    return result
+            if guard():
+                await self.notices.send(
+                    api,
+                    config,
+                    bot,
+                    uid,
+                    cfg,
+                    ["warning_notice"],
+                    member=member,
+                    reason=reason,
+                    count=count,
+                )
         return result
 
     def reserve(self, scope, uid, cfg, state, reason, result):
@@ -640,6 +746,9 @@ class Community:
                 (scope, ts - 60),
             ).fetchall()
             live = [u for u, r in previous if r in ("pending", "success", "unknown")]
+            count = 1 + sum(
+                u == uid and not r.startswith("recall_") for u, r in previous
+            )
             if result == "pending":
                 if db.execute(
                     "SELECT 1 FROM breakers WHERE scope=? AND until>?", (scope, ts)
@@ -647,11 +756,7 @@ class Community:
                     result = "paused"
                 elif uid in live:
                     result = "limited"
-                elif (
-                    sum(u == uid and not r.startswith("recall_") for u, r in previous)
-                    + 1
-                    < cfg["repeat"]
-                ):
+                elif count < cfg["repeat"]:
                     result = "counting"
                 elif len(live) >= cfg["fuse_limit"]:
                     db.execute(
@@ -663,7 +768,7 @@ class Community:
                 "INSERT INTO violations VALUES(?,?,?,?,?)",
                 (scope, uid, ts, reason, result),
             ).lastrowid
-        return row, result, duration
+        return row, result, duration, count
 
     def snapshot(self, scopes):
         output = {}
