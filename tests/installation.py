@@ -34,6 +34,57 @@ def build(path, version):
                 z.write(item, f"{NAME}-main/{item.relative_to(ROOT).as_posix()}")
 
 
+async def check_group_management(ctx, request):
+    """真实 aiocqhttp 路由 + 两条本地替代 WebSocket，绝不连接 QQ。"""
+    from aiocqhttp import CQHttp
+    from aiocqhttp.api_impl import ResultStore
+    from astrbot.core.platform.sources.aiocqhttp.aiocqhttp_platform_adapter import (
+        AiocqhttpAdapter,
+    )
+
+    class Socket:
+        def __init__(self, bot):
+            self.bot = bot
+
+        async def send(self, message):
+            payload = json.loads(message)
+            action, params = payload["action"], payload["params"]
+            assert params["self_id"] == self.bot
+            if action == "get_login_info":
+                data = {"user_id": self.bot, "nickname": f"机器人{self.bot}"}
+            elif action == "get_group_list":
+                data = [{"group_id": 12345, "group_name": "联调群"}]
+            else:
+                assert action == "get_group_member_info"
+                assert params["user_id"] == self.bot and params["group_id"] == 12345
+                data = dict(params, role="owner" if self.bot == 10001 else "member")
+            asyncio.get_running_loop().call_soon(
+                ResultStore.add,
+                dict(status="ok", retcode=0, data=data, echo=payload["echo"]),
+            )
+
+    adapter = object.__new__(AiocqhttpAdapter)
+    adapter.metadata = SimpleNamespace(name="aiocqhttp", id="local")
+    adapter.bot = CQHttp(import_name="aiocqhttp")
+    adapter.bot._wsr_api_clients.update(
+        {str(bot): Socket(bot) for bot in (10001, 10002)}
+    )
+    ctx.platform_manager.platform_insts = [adapter]
+    a, b = "10001:12345", "10002:12345"
+    view = (await request(dict(action="sync", scope="*")))["data"]
+    assert view["directory"]["entries"] == {a: "联调群", b: "联调群"}
+    assert list(view["groups"]) == ["*"]
+    roles = await request(dict(action="roles", scope="*", scopes=[a, b]))
+    assert roles["data"] == {a: "owner", b: "member"}
+    result = await request(dict(action="manage", scope=a, enabled=True, role="owner"))
+    assert result["data"]["stop"] and result["data"]["simulate"]
+    assert result["data"]["groups"][a]["effective"]["stats"]
+    other = await request(dict(action="manage", scope=b, enabled=True, role="member"))
+    assert "error" in other["data"]
+    adapter.bot._wsr_api_clients.clear()
+    print("已通过双账号群发现、机器人身份、开关持久化写入与冲突检查")
+
+
 async def verify(root):
     from astrbot.core import astrbot_config, db_helper, sp
     from astrbot.core.star.context import Context
@@ -132,9 +183,15 @@ async def verify(root):
                     assert (await request(dict(action="reject", scope="*")))[
                         "status"
                     ] == "error"
+            await check_group_management(ctx, request)
             worker = meta.star_cls.worker
             assert (await pm.reload(NAME))[0] and worker.done()
             assert len(ctx.registered_web_apis) == 2
+            assert "10001:12345" in (await request())["data"]["groups"]
+            disabled = await request(
+                dict(action="manage", scope="10001:12345", enabled=False)
+            )
+            assert list(disabled["data"]["groups"]) == ["*"]
             worker = ctx.get_registered_star(NAME).star_cls.worker
             await pm.turn_off_plugin(NAME)
             print(
@@ -150,6 +207,7 @@ async def verify(root):
                 "status"
             ] == "error"
             await pm.turn_on_plugin(NAME)
+            assert list((await request())["data"]["groups"]) == ["*"]
             assert (await request())["data"]["groups"]["*"]["rev"] == 1
             await pm.uninstall_plugin(NAME, delete_config=False, delete_data=False)
             assert (await request())["status"] == "error"

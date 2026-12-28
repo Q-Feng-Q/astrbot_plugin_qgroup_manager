@@ -10,7 +10,7 @@
     "default": true
   },
   "enabled_groups": {
-    "description": "主执行账号与群号，每行 机器人QQ:群号，同群多个账号时禁止执行",
+    "description": "可在「Q群管理 → 群聊管理」点选开关。也可每行填写 机器人QQ:群号，同群只选一个账号",
     "type": "list",
     "default": []
   },

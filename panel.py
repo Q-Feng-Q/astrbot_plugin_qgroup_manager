@@ -5,6 +5,7 @@ import sqlite3
 from contextlib import closing
 
 from .community import DEFAULT, check, resolve_fallback, validate
+from .discovery import Directory
 from .fixed import ACTIONS, TEMPLATES, explain, first
 from .policy import group_scopes, resolve
 from .review import classify
@@ -14,6 +15,7 @@ class Panel:
     def __init__(self, plugin):
         self.plugin = plugin
         self.group_names = {}
+        self.directory = Directory(plugin)
 
     def review_preview(self, scope, scene, cfg):
         """解释已命中的人工规则，不发通知，也不尝试替用户授权。"""
@@ -32,14 +34,31 @@ class Panel:
             return "本群未加入 auto_groups，不推送"
         return "转 QQ 人工复核，实际投递时校验权限"
 
-    async def sync(self):
+    async def sync(self, force=False):
         from .onebot import OneBot
 
         p = self.plugin
+        directory = await self.directory.discover(force)
         scopes = set(group_scopes(p.config)[0])
+        if directory["bots"] or directory["failed"]:
+            self.group_names = {
+                **{k: v for k, v in self.group_names.items() if k in scopes},
+                **directory["entries"],
+            }
+            return self.state() | {
+                "directory": directory,
+                "sync": {
+                    "bots": len(directory["bots"]),
+                    "updated": len(scopes.intersection(directory["entries"])),
+                    "failed": directory["failed"],
+                },
+            }
+        # 旧适配器只提供事件回调时，仍支持同步已管理的群名。
         calls = {
             b: call
-            for (b, g), call in p.activities.calls.items()
+            for (b, g), call in getattr(
+                getattr(p, "activities", None), "calls", {}
+            ).items()
             if f"{b}:{g}" in scopes
         }
         updated = set()
@@ -56,8 +75,52 @@ class Panel:
                 # 协议端还可能抛出自己的断线异常。保留其他账号成功的结果。
                 failed += 1
         return self.state() | {
-            "sync": dict(bots=len(calls), updated=len(updated), failed=failed)
+            "directory": directory,
+            "sync": dict(bots=len(calls), updated=len(updated), failed=failed),
         }
+
+    def _deactivate(self, bot, gid):
+        """关闭后不再接收旧审核回执，重新开启时也不能重放。"""
+        p = self.plugin
+        pair = bot, gid
+        if hasattr(p, "activities"):
+            p.activities.calls.pop(pair, None)
+        if hasattr(p, "private"):
+            for key, task in list(p.private.pending.items()):
+                if (key[0], task[2]) == pair:
+                    p.private.pending.pop(key)
+        for key, entry in list(p.review.pending.items()):
+            if (entry.bot, entry.group) == pair:
+                p.review.pending.pop(key)
+        for key in list(p.manager.choices.items):
+            if key[:2] == pair:
+                p.manager.choices.items.pop(key)
+        if hasattr(p, "router"):
+            for tasks in (p.router.flags, p.router.cards, p.router.commands):
+                for key, task in list(tasks.items()):
+                    if task[1:3] == pair:
+                        tasks.pop(key)
+            with p.store.db() as db:
+                db.execute(
+                    """DELETE FROM review_quotes WHERE bot=? AND ticket IN
+                    (SELECT ticket FROM routes WHERE bot=? AND gid=?)""",
+                    (bot, bot, gid),
+                )
+                db.execute("DELETE FROM routes WHERE bot=? AND gid=?", pair)
+                db.execute(
+                    "UPDATE appeals SET reviewer=0 WHERE scope=? AND reviewer IS NULL",
+                    (f"{bot}:{gid}",),
+                )
+                db.execute(
+                    "UPDATE polls SET state='expired' WHERE scope=? AND state='open'",
+                    (f"{bot}:{gid}",),
+                )
+        with closing(sqlite3.connect(p.manager.path)) as db, db:
+            db.execute(
+                """UPDATE approvals SET state='expired'
+                WHERE bot=? AND gid=? AND state='waiting'""",
+                pair,
+            )
 
     def state(self):
         p = self.plugin
@@ -125,9 +188,33 @@ class Panel:
     async def action(self, body):
         p = self.plugin
         scope = body["scope"]
+        action = body["action"]
+        if action == "manage":
+            enabled = body["enabled"]
+            error = await self.directory.manage(scope, enabled, body.get("role"))
+            if error:
+                return {"error": error}
+            bot, gid = map(int, scope.split(":"))
+            if not enabled:
+                self._deactivate(bot, gid)
+            p.manager.record(
+                bot,
+                gid,
+                -1,
+                bot,
+                "management",
+                0,
+                "fixed",
+                "enable" if enabled else "disable",
+                "pass",
+                "success",
+                None,
+            )
+            return self.state()
+        if action == "roles" and scope == "*":
+            return await self.directory.roles(body["scopes"])
         if scope != "*" and scope not in group_scopes(p.config)[0]:
             raise ValueError("群不在管理范围")
-        action = body["action"]
         if action == "fixed_preview":
             # 单条试跑仅判断条件，不使用保存的配置，不触发外部调用。
             row = body["rule"]
@@ -151,7 +238,7 @@ class Panel:
                 png = ""
             return dict(png=png, text=summary(data))
         if action == "sync":
-            return await self.sync()
+            return await self.sync(body.get("force") is True)
         elif action == "save":
             p.store.save(scope, body["rev"], body["values"])
         elif action == "test":

@@ -15,14 +15,28 @@
 </header>
 <aside>
   <div class="caption">工作空间</div><nav id="tabs"></nav>
-  <div class="caption groupcap">我的群组<button id="sync" aria-label="同步群名" title="同步群名"></button></div>
+  <div class="caption groupcap">已开启管理<button id="sync" aria-label="发现群聊" title="发现群聊"></button></div>
   <div class="search"><input id="search" placeholder="搜索群名或群号" aria-label="搜索群名或群号"></div>
   <div id="groups"></div>
-  <div class="sidefoot">AstrBot <span>v0.8.0</span></div>
+  <div class="sidefoot">AstrBot <span>v0.9.0</span></div>
 </aside>
 <main>
   <div class="heading"><div><h1 id="title">群管概览</h1><p id="sub">正在连接 AstrBot…</p></div><select id="scope" aria-label="切换管理范围"></select></div>
   <div id="status" role="status" hidden></div>
+  <section id="directory" class="box" hidden>
+    <div class="boxhead">
+      <div><h2>机器人加入的群聊</h2><p id="scanCount" aria-live="polite">正在发现群聊…</p></div>
+      <button id="rescan">重新发现</button>
+    </div>
+    <div id="scanInfo" class="check-warning" hidden></div>
+    <div class="group-filters">
+      <input type="search" id="groupQuery" placeholder="搜索群名、群号、机器人昵称或 QQ" aria-label="搜索群聊和机器人">
+      <select id="account" aria-label="按机器人筛选"></select>
+      <select id="managed" aria-label="按管理状态筛选"><option value="all">全部状态</option><option value="on">已开启</option><option value="off">未开启</option></select>
+    </div>
+    <div id="discovered"></div>
+    <div id="pagination" hidden></div>
+  </section>
   <section id="home"></section>
   <section id="settings" hidden>
     <div id="categories"></div>

@@ -86,7 +86,7 @@ footer{position:sticky;bottom:10px;padding:12px 18px;box-shadow:0 5px 24px #1e3a
 #categories button{font-weight:500}
 #status{top:74px}
 @media(max-width:850px){
- nav{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:4px}
+ nav{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:4px}
  nav button{width:100%;flex-direction:column;align-items:center;justify-content:center;gap:3px;font-size:12px;padding:7px 0}
  .brand{font-size:15px}.brand img{flex:none}
  #categories{flex-wrap:nowrap;overflow:auto;padding-bottom:4px}
@@ -158,6 +158,7 @@ button.primary:not(:disabled){box-shadow:0 3px 6px #1d50d31c}
 .route-guide p{margin:0;color:#495e7a}
 .route-guide summary{color:var(--blue);padding:5px 0 0;font-size:13px;font-weight:500}
 .route-guide details p{margin-top:6px}
+#routeChoices{margin-top:12px;width:min(100%,460px)}
 #categories{gap:5px}
 #categories button{color:#445978}
 #categories button.active{color:#164ed3;background:white;border-color:#c3d5fb;box-shadow:0 2px 5px #244c9612}
@@ -380,4 +381,66 @@ html[data-theme=dark]{
 @media(min-width:851px){
  [data-theme=dark] aside :is(#tabs button:not(.active),#groups button,#sync){background:transparent;color:#c7d8f3}
  [data-theme=dark] aside :is(#groups button.active,#groups button:hover,#tabs button:hover){background:#224370;color:white}
+}
+
+/* 群目录按机器人区分同一群的多条连接。 */
+#directory .boxhead{align-items:flex-start;flex-wrap:wrap}
+#scanCount{margin-top:4px}
+#rescan{font-size:13px;white-space:nowrap}
+#rescan svg{width:16px;height:16px}
+#scanInfo{margin:0 20px 14px;font-size:13px}
+.group-filters{display:grid;grid-template-columns:minmax(0,1fr) minmax(160px,28%) minmax(122px,17%);gap:10px;padding:4px 20px 18px}
+.group-filters>*{width:100%;font-size:13px}
+.directory-grid{display:grid;align-items:center;grid-template-columns:minmax(0,1.35fr) minmax(0,1fr) 106px minmax(148px,1.05fr) 142px;gap:12px;padding:15px 21px;border-top:1px solid var(--line)}
+.directory-titles{padding-block:10px;color:var(--mute);font-size:12px;background:var(--panel,#f7f9fd)}
+.directory-titles span:last-child{text-align:right;padding-right:10px}
+.directory-row b,.directory-row small,.management-body{overflow-wrap:anywhere}
+.directory-row small{font-variant-numeric:tabular-nums}
+.directory-row{scroll-margin-top:calc(var(--top) + 16px)}
+.directory-row.located{background:var(--soft)}
+.directory-row .pill{white-space:normal;overflow-wrap:anywhere}
+.directory-row .pill:before{flex:none}
+.directory-role{display:flex;gap:4px;align-items:center;flex-wrap:wrap}
+.directory-role .link{font-size:12px}
+.directory-row .actions,#pagination{justify-content:flex-end}
+.directory-row .actions .link{padding-inline:3px}
+.directory-row .close-group{color:var(--mute)}
+.directory-row .close-group:hover{color:#c33c4a;border-color:#efb5bc;background:#fff4f4}
+#pagination{display:flex;align-items:center;gap:10px;padding:14px 20px;border-top:1px solid var(--line);font-size:13px;color:var(--mute)}
+#pagination span{margin-right:auto}
+.management-body{padding:22px;display:grid;gap:14px}
+.management-body b{font-size:17px}
+.management-body p{font-size:14px;line-height:1.7}
+dialog .dialog-actions .stop-group{background:#bf394f;color:white;border-color:#bf394f}
+@media(max-width:1040px){
+ .directory-titles{display:none}
+ .directory-row{grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto;gap:10px 16px}
+ .directory-row .actions{grid-area:1/3/3/4}
+ .directory-role{grid-area:2/2}
+ .directory-state{grid-area:2/1}
+}
+@media(max-width:650px){
+ .group-filters{padding:2px 14px 14px;grid-template-columns:minmax(0,1fr) 105px;gap:8px}
+ .group-filters input{grid-column:1/-1}
+ .group-filters select{padding:8px}
+ #directory .boxhead{gap:8px;align-items:center}
+ #scanInfo{margin-inline:14px}
+ .directory-row{grid-template-columns:minmax(0,1fr) auto;padding:14px;gap:8px}
+ .directory-row .pair{grid-column:1}
+ .directory-bot{grid-area:2/1;display:flex;align-items:baseline;flex-wrap:wrap;gap:0 6px}
+ .directory-bot b{font-size:12px;color:var(--mute);font-weight:500}
+ .directory-row .actions{grid-area:3/1/4/3;justify-content:flex-end}
+ .directory-role{grid-area:2/2;justify-content:flex-end}
+ .directory-state{grid-area:1/2;justify-self:end;max-width:135px}
+ #pagination{padding:12px;gap:6px;font-size:12px}
+ #pagination button{padding:6px 9px}
+}
+@media(max-width:419px){
+ #tabs{gap:1px}
+ #tabs button{font-size:11px}
+ aside{padding-inline:5px}
+ #directory .boxhead>div{display:contents}
+ #scanCount{order:1;width:100%;margin:0}
+ #rescan{padding:6px;gap:4px}
+ .directory-row .avatar{display:none}
 }

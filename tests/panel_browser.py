@@ -21,7 +21,12 @@ from astrbot_plugin_qgroup_manager.review import Review
 def exercise(folder):
     store = Community(folder / "community.db")
     manager = Manager(folder / "audit.db")
-    cfg = {"enabled_groups": ["10001:12345"]}
+
+    class Config(dict):
+        def save_config(self):
+            self.saved = list(self["enabled_groups"])
+
+    cfg = Config(enabled_groups=["10001:12345"])
     panel = Panel(
         SimpleNamespace(
             store=store, manager=manager, config=cfg, review=Review(store, manager, cfg)
@@ -180,6 +185,98 @@ def exercise(folder):
             capture("dark-rules")
             page.keyboard.press("Escape")
             page.locator("html").evaluate("el=>el.dataset.theme='light'")
+
+            # 同群多机器人、无预填群号、角色失败与旧群恢复。
+            async def call(action, self_id, **kw):
+                if action == "get_login_info":
+                    return dict(
+                        user_id=self_id, nickname="小舟" if self_id == 10001 else "晚风"
+                    )
+                if action == "get_group_list":
+                    return [
+                        dict(group_id=12345, group_name="方舟交流一群"),
+                        dict(group_id=12346, group_name="新手互助群"),
+                        dict(group_id=12347, group_name="活动通知群"),
+                        dict(group_id=12348, group_name="开发与测试群"),
+                        dict(group_id=12349, group_name="游戏交流群"),
+                    ]
+                assert action == "get_group_member_info" and kw["user_id"] == self_id
+                if kw["group_id"] == 12348:
+                    raise TimeoutError
+                return dict(
+                    kw,
+                    role="member"
+                    if self_id == 10002
+                    else "owner"
+                    if kw["group_id"] == 12346
+                    else "admin",
+                )
+
+            client = SimpleNamespace(
+                api=SimpleNamespace(call_action=call),
+                _wsr_api_clients={"10001": None, "10002": None},
+            )
+            adapter = SimpleNamespace(
+                metadata=SimpleNamespace(name="aiocqhttp"), bot=client
+            )
+            panel.plugin.context = SimpleNamespace(
+                platform_manager=SimpleNamespace(platform_insts=[adapter])
+            )
+            panel.directory._last = None
+            cfg["enabled_groups"] = []
+            page.goto("https://local.test/index.html#directory")
+            page.reload()
+            listing = page.locator("#discovered")
+            listing.get_by_text("管理员", exact=True).first.wait_for()
+            assert not cfg["enabled_groups"]
+            assert listing.locator(".directory-row").count() == 8
+            assert (
+                listing.get_by_text("身份待核实")
+                .first.locator("../..")
+                .get_by_role("button", name="开启管理")
+                .is_disabled()
+            )
+            page.get_by_role("button", name="下一页").click()
+            assert listing.locator(".directory-row").count() == 2
+            page.locator("#account").select_option("10002")
+            page.locator("#groupQuery").fill("方舟")
+            listing.get_by_role("button", name="开启管理").click()
+            page.get_by_text("机器人是普通成员", exact=False).wait_for()
+            page.get_by_role("button", name="取消", exact=True).click()
+            page.locator("#account").select_option("10001")
+            listing.get_by_role("button", name="开启管理").click()
+            page.get_by_role("button", name="确认开启管理").click()
+            listing.get_by_role("button", name="关闭管理").wait_for()
+            assert cfg.saved == ["10001:12345"]
+            page.locator("#groupQuery").fill("")
+            page.locator("#account").select_option("all")
+            listing.get_by_text("由 10001 管理").wait_for()
+            page.locator("#groupQuery").blur()
+            page.locator("#status").wait_for(state="hidden", timeout=6000)
+            for width in (320, 385, 650, 768, 960, 1041, 1440):
+                page.set_viewport_size({"width": width, "height": 880})
+                assert page.evaluate("document.body.scrollWidth<=innerWidth")
+                assert listing.evaluate("el=>el.scrollWidth<=el.clientWidth+1"), width
+                if width in (385, 1440):
+                    capture(f"directory-{width}")
+            page.locator("html").evaluate("el=>el.dataset.theme='dark'")
+            capture("directory-dark")
+            page.locator("#managed").select_option("on")
+            listing.get_by_role("button", name="设置", exact=True).click()
+            page.get_by_role("button", name="审核通知", exact=True).click()
+            choices = page.get_by_label("选择独立审核群")
+            assert choices.locator('option[value="12345"]').count() == 0
+            assert choices.locator("option").count() == 5
+            choices.select_option("12346")
+            assert page.locator("#field-review_group").input_value() == "12346"
+            page.once("dialog", lambda dialog: dialog.accept())
+            page.locator("#discard").click()
+            page.get_by_role("button", name="群聊管理", exact=True).click()
+            listing.get_by_role("button", name="关闭管理").click()
+            page.get_by_role("button", name="确认关闭管理").click()
+            listing.get_by_role("button", name="开启管理").first.wait_for()
+            assert cfg.saved == []
+            assert store.config("10001:12345")["fixed_rules"][0]["enabled"]
             assert not errors, errors
         browser.close()
 
