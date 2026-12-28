@@ -512,3 +512,73 @@ dialog .dialog-actions .stop-group{background:#bf394f;color:white;border-color:#
  #tabs button{flex-direction:row;gap:3px}
  #tabs svg{width:14px;height:14px}
 }
+/* 规则模板 */
+.rule-pack{border-top:1px solid var(--line);overflow-wrap:anywhere}
+.pack-head,.pack-title,.pack-head h3,.pack-line,.pack-tools,.pack-part label,.pack-result,.pack-part li{display:flex;align-items:center;gap:10px}
+.pack-head,.pack-line,.pack-result,.pack-part li{justify-content:space-between}
+.pack-head{background:var(--panel,#f3f7ff);padding:20px 24px;flex-wrap:wrap}
+.pack-title{gap:13px;min-width:0}
+.pack-title .icon{background:var(--surface,white);color:var(--blue);box-shadow:0 3px 10px #1446bc0e;border-radius:13px;flex:none;width:46px;height:46px}
+.pack-title svg{width:24px;height:24px}
+.pack-head h3{font-size:18px;flex-wrap:wrap}
+.pack-head p{margin:4px 0 0}
+.pack-head .actions{gap:14px}
+.pack-head .primary{min-height:40px;padding:9px 18px}
+.pack-head .pill{background:var(--soft);color:var(--blue);font-size:11px;font-weight:500}
+.pack-head .pill:before{display:none}
+.pack-layout{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.03fr)}
+.pack-preview,.pack-parts{min-width:0;padding:20px 24px}
+.pack-preview{border-right:1px solid var(--line)}
+.pack-line{flex-wrap:wrap;min-height:29px}
+.pack-line h3{font-size:15px}
+.pack-preview textarea{display:block;width:100%;min-height:246px;line-height:1.9;resize:vertical;padding:13px 16px;margin-top:12px;field-sizing:content}
+.pack-preview textarea[readonly]{background:var(--panel,#f7f9fd)}
+.pack-tools{margin:8px 0;flex-wrap:wrap;gap:2px 14px}
+.pack-tools small{margin-left:auto}
+.pack-tools .over-limit{color:#c13c45}
+.pack-guide,.pack-policy p{font-size:12px;line-height:1.75}
+.pack-examples{background:var(--panel,#f4f7fc);padding:16px;margin-top:20px;border-radius:12px}
+.pack-examples .actions{margin-top:11px;gap:6px;flex-wrap:wrap}
+.pack-examples button{font-size:12px;padding:6px 10px}
+.pack-policy{margin-top:18px}
+.pack-policy p{margin-top:6px}
+.pack-part{position:relative;padding:14px 0;border-bottom:1px solid var(--line)}
+.pack-part:last-of-type{border:0;padding-bottom:0}
+.pack-bottom{display:none}
+[data-theme=dark] #categories button:not(.active){color:var(--mute)}
+.pack-part label{width:fit-content;max-width:calc(100% - 60px);cursor:pointer;align-items:flex-start}
+.pack-part input{width:16px;height:16px;accent-color:var(--blue);margin:3px 0 0;flex:none;cursor:pointer}
+.pack-part input:disabled{cursor:default}
+.pack-part small{margin:4px 0 0 26px;line-height:1.75}
+.pack-part summary{position:absolute;top:12px;right:0;padding:4px 2px 4px 7px}
+.pack-part summary,.pack-result summary{color:var(--blue);font-size:12px;cursor:pointer}
+.pack-part ol{margin:10px 0 0 26px;padding:6px 12px;background:var(--panel,#f5f8fe);border-radius:10px}
+.pack-part li{font-size:12px;line-height:1.65;padding:7px 0}
+.pack-part li+li{border-top:1px solid var(--line)}
+.pack-part li b{font-weight:500;flex:none;border-radius:6px;font-size:12px;padding:3px 7px}
+.pack-result{align-items:flex-start;flex-wrap:wrap;background:var(--soft);padding:12px 22px;font-size:13px;color:var(--blue)}
+.pack-result p{margin:5px 0;font-size:12px}
+@media(max-width:1150px){
+ .pack-preview,.pack-parts,.pack-head{padding:16px}
+ .pack-head .actions{gap:9px}
+ .pack-preview textarea{font-size:13px;padding:12px}
+}
+@media(max-width:955px) and (min-width:851px),(max-width:720px){
+ .pack-layout{grid-template-columns:1fr}
+ .pack-preview{border-right:0;border-bottom:1px solid var(--line)}
+ .pack-head .actions{width:100%;justify-content:space-between}
+ .pack-title .icon{width:38px;height:38px}
+ .pack-title{align-items:flex-start}
+ .pack-head p{font-size:12px}
+ .pack-head h3{font-size:16px}
+ .pack-preview textarea{line-height:1.8;min-height:210px}
+ .pack-part small{margin-left:25px}
+ .pack-part ol{margin-left:0}
+ .pack-part label{font-size:13px}
+ .pack-bottom{display:flex;width:100%;margin-top:16px}
+ .pack-tools{gap:4px 10px}
+ .pack-line{gap:3px}
+ .pack-result{padding:12px 16px}
+ .pack-examples{padding:12px}
+ .pack-examples button{padding:6px}
+}

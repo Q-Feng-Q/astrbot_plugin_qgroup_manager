@@ -11,6 +11,8 @@ from .onebot import OneBot
 from .policy import resolve
 
 WORDS = {
+    "群规": "group_rules",
+    "查看群规": "group_rules",
     "投票禁言": "vote",
     "赞同": "vote",
     "反对": "vote",
@@ -107,6 +109,15 @@ class Activities:
         api = OneBot(call, gid)
         cmd = args[0]
         now = int(time.time())
+        if cmd in ("群规", "查看群规"):
+            if len(args) != 1:
+                return "请直接 @机器人 群规"
+            public = cfg["group_rules"].strip()
+            return (
+                "【本群群规】\n" + public
+                if public
+                else "本群尚未设置公开群规，请查看群公告。"
+            )
         if cmd == "申诉":
             if len(args) < 2 or len(" ".join(args[1:])) > 120:
                 return "请附上不超过120字的理由"

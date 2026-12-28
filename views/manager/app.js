@@ -47,7 +47,7 @@ const noticeKinds={
 for(const [key,[name]] of Object.entries(noticeKinds)){
  labels[key]=name+'文案';labels[key+'_enabled']=name+'开关'
 }
-Object.assign(labels,{notice_cooldown:'警告合并间隔',join_result_notice:'入群审核结果回执'})
+Object.assign(labels,{notice_cooldown:'警告合并间隔',join_result_notice:'入群审核结果回执',group_rules:'公开群规'})
 let noticeKind='welcome'
 const scenes={message:'群消息',join:'入群申请',card:'群名片',title:'头衔',appeal:'申诉',command:'未知管理动词'}
 const sceneKeys={}
@@ -67,6 +67,7 @@ const policies={human:'优先人工，无人则忽略',default:'使用场景默�
 const logOptions={audit:'保留审计，不执行',ignore:'静默忽略'}
 const choices={behavior_action:{enforce:'按处罚设置处理',observe:'仅记录',human:'转 QQ 人工复核'},failure_policy:policies,quota_policy:policies,sensitive_policy:policies,delivery_policy:logOptions,timeout_policy:logOptions}
 const sections=[
+ ['规则模板','group_rules'],
  ['消息风控','builtin words exempt llm_all llm_rules','message'],
  ['固定规则',''],
  ['内容审核','','join'],
@@ -92,7 +93,7 @@ function group(k){
 let ruleQuery='',ruleScope='all',ruleStatus='all',trialId=0
 function openSection(k,title){
  change(k,'settings')
- if(k===scope&&page==='settings'){section=sections.findIndex(s=>s[0]===title);fields()}
+ if(k===scope&&page==='settings'){section=sections.findIndex(s=>s[0]===title);render()}
 }
 function change(k,where=page){
  if(['dashboard','notices'].includes(where)&&k==='*')k=keys()[0]||'*'
@@ -342,7 +343,7 @@ function onboarding(root){
   step.append(node('b',title),node('p',tip),node('code',example));steps.append(step)
  }
  const actions=node('div','','setup-actions')
- actions.append(node('span','可先编辑默认模板并试跑，无需连接 QQ。'),button('查看规则模板',()=>openSection('*','固定规则')),button('试跑规则',()=>change('*','test'),'primary'))
+ actions.append(node('span','可先编辑默认模板并试跑，无需连接 QQ。'),button('查看规则模板',()=>openSection('*','规则模板')),button('试跑规则',()=>change('*','test'),'primary'))
  start.append(steps,actions);root.append(start)
 }
 function issues(k){
@@ -438,6 +439,7 @@ function home(){
  }
  groups.append(roster)
  for(const [img,name,desc,go,tone] of [
+  ['shield','规则模板','引用通用交流群规则',()=>openSection(target,'规则模板'),'green'],
   ['rules','固定规则',scope==='*'?'编辑默认模板与匹配顺序':'选择正则模板，调整优先级',()=>openSection(scope,'固定规则'),''],
   ['test','规则试跑','用样例检查匹配结果',()=>change(scope,'test'),'purple'],
   ['chat','审核通知',target?'设置审核群和私聊接收人':'需先添加管理群',()=>openRoute(scope),'green']
@@ -667,7 +669,8 @@ function fixedEditor(){
   }
   count.textContent=(filtered?'匹配 '+n+' / '+rows.length+' 条':'共 '+rows.length+' 条')+'　已启用 '+rows.filter(r=>r.enabled).length+' 条'
   empty.hidden=!!n
-  empty.replaceChildren(node('strong',rows.length?'没有符合条件的规则':'还没有固定规则'),node('p',rows.length?'试试其他关键词或清除筛选。':'从 12 个正则模板开始，也可以按关键词或完整文本匹配。'))
+  empty.replaceChildren(node('strong',rows.length?'没有符合条件的规则':'还没有固定规则'),node('p',rows.length?'试试其他关键词或清除筛选。':'可引用通用交流群规则，或从 '+Object.keys(templates).length+' 个正则模板中添加单条规则。'))
+  if(!rows.length)empty.append(button('查看规则模板',()=>openSection(scope,'规则模板'),'link'))
   if(filtered)empty.append(button('清除筛选',()=>{search.value='';kind.value=status.value='all';filter()},'link'))
  }
  search.oninput=kind.onchange=status.onchange=filter;filter()
@@ -719,6 +722,172 @@ function reviewChoices(){
 }
 const noticeField=k=>state.notice_fields?.includes(k)||false
 function noticeActive(cfg,k){return cfg[k+'_enabled']!==false&&!!cfg[k]?.trim()}
+function ruleTemplateEditor(){
+ const parent=$('fields'), tpl=state.rule_templates?.general
+ if(!tpl){
+  parent.append(node('p','当前插件版本尚未提供整套规则模板，请更新后刷新。','empty'))
+  return
+ }
+ const local=scope!=='*', groupData=state.groups[scope], effective={...defaults(),...draft}
+ const root=node('div','','rule-pack'),head=node('div','','pack-head')
+ const title=node('div','','pack-title'),name=node('div')
+ const heading=node('h3',tpl.name)
+ heading.append(node('span','内置模板','pill'))
+ name.append(heading,node('p',local?'将规则加入「'+groupName(scope)+'」的草稿，已有设置优先。':'仅引用检查规则，保存后影响继承这些字段的群。'))
+ title.append(glyph('shield'),name)
+ const actions=node('div','','actions'),apply=button(local?'引用到本群':'引用到默认模板',()=>quoteParts(),'primary')
+ apply.prepend(icon('plus'))
+ const selectedCount=node('small')
+ actions.append(selectedCount,apply);head.append(title,actions)
+ const result=node('div','','pack-result');result.hidden=true;result.setAttribute('role','status')
+ const layout=node('div','','pack-layout'),left=node('div','','pack-preview'),right=node('div','','pack-parts')
+ const publicTitle=node('div','','pack-line'),mark=node('span','','pill gray')
+ publicTitle.append(node('h3','公开群规'),mark)
+ const text=node('textarea')
+ text.id='field-group_rules';text.name='group_rules';text.setAttribute('aria-label','公开群规')
+ text.readOnly=!local;text.value=local?(draft.group_rules??tpl.public):tpl.public
+ text.placeholder='输入本群的公开群规，最多 300 字'
+ const tools=node('div','','pack-tools'),counter=node('small')
+ const useText=button('仅引用文案',()=>quoteParts(['public']),'link')
+ const toNotice=button('插入欢迎语',()=>{
+  if(!text.value.trim())return note('请先填写公开群规')
+  if(Array.from(text.value).length>300)return note('公开群规最多 300 字')
+  const content=draft.welcome||state.notice_templates.welcome
+  const updated=content.includes('{群规}')?content:content.trimEnd()+'\n{群规}'
+  if(Array.from(updated).length>300)return note('请先缩短欢迎语，再插入群规')
+  draft.group_rules=text.value
+  draft.welcome_enabled=noticeActive(effective,'welcome')
+  draft.welcome=updated
+  noticeKind='welcome'
+  change(scope,'notices')
+  note(draft.welcome_enabled?'已插入本群群规，保存后生效':'已插入群规。欢迎通知仍关闭，可按需开启。')
+ },'link')
+ const resetText=button('还原示例',()=>{
+  text.value=tpl.public;text.dispatchEvent(new Event('input'))
+ },'link')
+ if(local)tools.append(useText,resetText,toNotice,counter)
+ else tools.append(node('small','公开群规由每个群单独保存，请先在上方选群。'))
+ const guide=node('p',local?'群员可在 QQ 发送「@机器人 群规」查看保存的文案。修改这里的文字不会改变机器人的判断条件。':'上方文案仅供预览，不会写入默认模板。','pack-guide')
+ left.append(publicTitle,text,tools,guide)
+ const preview=node('div','','pack-examples')
+ preview.append(node('b','用当前草稿试跑'),node('small','只检查匹配结果，不调用模型、不发消息。'))
+ const examples=node('div','','actions')
+ for(const [label,sample] of [['刷单招募',state.templates.task_offer[2]],['防骗提醒','当心刷单返利骗局，不要给陌生人转账。'],['连续刷屏','明天一起出发吗？']]){
+  examples.append(button(label,()=>{
+   $('scenario').value='message';$('text').value=sample
+   $('count').value=label==='连续刷屏'?8:1;$('streak').value=1
+   $('useModel').checked=false
+   change(scope,'test');$('run').click()
+  }))
+ }
+ preview.append(examples);left.append(preview)
+ const toggles=new Map()
+ const rightTitle=node('div','','pack-line')
+ rightTitle.append(node('h3','选择引用内容'),node('small','展开可查看具体规则'))
+ right.append(rightTitle)
+ function part(key,caption,tip,rows=[],selected=true){
+  const block=node('div','','pack-part')
+  const box=node('input');box.type='checkbox';box.checked=selected
+  box.setAttribute('aria-label','引用'+caption);box.onchange=updateCount
+  toggles.set(key,box)
+  const label=node('label');label.append(box,node('b',caption))
+  block.append(label,node('small',tip))
+  if(rows.length){
+   const details=node('details'),summary=node('summary',rows.length+' 条')
+   summary.setAttribute('aria-label','查看'+caption+'详情')
+   details.append(summary)
+   const list=node('ol')
+   for(const row of rows){
+    const li=node('li')
+    if(typeof row==='string')li.textContent=row
+    else{
+     const title=row.mode==='template'?state.templates[row.value][0]:row.value
+     li.append(node('span',fixedScenes[row.scene]+' · '+title),node('b',fixedActions[row.action],'choice '+row.action))
+    }
+    list.append(li)
+   }
+   details.append(list);block.append(details)
+  }
+  right.append(block)
+ }
+ if(local)part('public','公开群规','单独保存在本群，不会覆盖已有群规。')
+ part('message','群消息防护','明确招揽刷单、博彩按违规处理，拉群与可疑交易转人工。',tpl.message)
+ part('behavior','刷屏与重复消息',tpl.behavior.window+' 秒内 '+tpl.behavior.flood+' 条，或连续重复 '+tpl.behavior.duplicate_limit+' 次。仅记录，已有行为设置时跳过。')
+ part('join','入群申请','可疑申请交给管理员，沿用原有入群审核模式。',tpl.join)
+ part('identity','名片与头衔','疑似冒充管理人员时复核，需先开启对应内容审核。',tpl.identity)
+ part('llm_rules','群消息 LLM 规则','区分防骗提醒、正常讨论和恶意招揽。沿用本群授权和预筛范围。',tpl.llm_rules)
+ part('join_llm_rules','入群 LLM 拒绝规则','可选。规则优先且模型已授权时，命中会自动拒绝入群。',tpl.join_llm_rules,false)
+ const applyBottom=button('引用所选内容',()=>quoteParts(),'primary pack-bottom')
+ right.append(applyBottom)
+ const help=node('div','','pack-policy')
+ help.append(node('b','引用前须知'),node('p','仅补充缺少的规则，保留已有顺序、停用项、名单和授权。不会开启自动处罚或新增审核接收人。'))
+ if(local){
+  const notes=[]
+  if(effective.punish)notes.push('本群已开启自动处罚，新增违规会沿用当前处罚设置。')
+  if(!effective.review_group&&!effective.review_users?.length)notes.push('本群未指定审核群或审核 QQ，人工任务暂时无法投递。')
+  if(effective.join_mode!=='rules')notes.push('入群检查需要切换到规则优先。')
+  if(!groupData.checks?.semantic||!state.checks?.provider)notes.push('本群尚未具备模型调用条件。')
+  else if(effective.llm_all&&effective.message_model)notes.push('本群已启用全量模型检查，请留意用量。')
+  else if(!state.checks.triggers)notes.push('请在插件配置中设置群消息预筛词。')
+  if(notes.length)help.append(node('p',notes.join(' ')))
+ }
+ left.append(help)
+ layout.append(left,right);root.append(head,result,layout);parent.append(root)
+ function checked(){return [...toggles].filter(([,box])=>box.checked&&!box.disabled).map(([k])=>k)}
+ function updateCount(){
+  const n=checked().length
+  selectedCount.textContent='已选 '+n+' 项';apply.disabled=applyBottom.disabled=!n
+ }
+ function updateText(){
+  const current=local&&!!draft.group_rules?.trim()
+  mark.textContent=current?'本群文案':'模板示例'
+  mark.className=current?'pill green':'pill gray'
+  if(local){
+   const length=Array.from(text.value).length
+   counter.textContent=length+' / 300'
+   counter.className=length>300?'over-limit':''
+   useText.hidden=current
+   resetText.hidden=!current||text.value===tpl.public
+   const box=toggles.get('public')
+   box.disabled=current;box.checked=!current
+  }
+  updateCount()
+ }
+ text.oninput=()=>{if(local){draft.group_rules=text.value;updateText();changes()}}
+ updateText()
+ async function quoteParts(parts=checked()){
+  if(!parts.length||busy)return
+  if(!local&&!confirm('将所选规则加入默认模板草稿？保存后，继承这些字段的群会同步更新。'))return
+  if(!validateDraft())return
+  busy=true;$('settings').inert=true;$('scope').disabled=true
+  try{
+   const out=await api.apiPost('action',{action:'quote_template',scope,template:'general',parts,values:draft,rev:groupData.rev,shared_rev:state.groups['*'].rev})
+   if(out.error)return note(out.error)
+   const summary=[]
+   const config={...defaults(),...draft}
+   if(out.patch.fixed_rules)summary.push((out.patch.fixed_rules.length-config.fixed_rules.length)+' 条固定规则')
+   const modelCount=['llm_rules','join_llm_rules'].reduce((n,k)=>n+(out.patch[k]?.length??config[k].length)-config[k].length,0)
+   if(modelCount)summary.push(modelCount+' 条模型规则')
+   if(out.patch.group_rules)summary.push('公开群规')
+   if(out.patch.flood)summary.push('刷屏检测')
+   draft={...draft,...out.patch}
+   if(out.patch.group_rules)text.value=out.patch.group_rules
+   updateText()
+   result.replaceChildren()
+   result.append(node('b',out.added?'草稿已添加'+summary.join('、')+'，保存后生效。':'已保留现有配置，没有需要补充的项。'))
+   if(out.skipped.length){
+    const details=node('details')
+    details.append(node('summary','查看保留的设置（'+out.skipped.length+'）'))
+    for(const reason of out.skipped)details.append(node('p',reason))
+    result.append(details)
+   }
+   result.hidden=false
+   result.scrollIntoView({block:'nearest'})
+  }finally{
+   busy=false;$('settings').inert=false;$('scope').disabled=false;changes()
+  }
+ }
+}
 function noticeEditor(){
  const root=$('fields'),key=noticeKind,flag=key+'_enabled',data=state.groups[scope]
  root.replaceChildren()
@@ -766,6 +935,13 @@ function noticeEditor(){
  variables.append(node('small','插入变量'))
  for(const token of state.notice_variables[key]){
   variables.append(button('{'+token+'}',()=>{
+   if(token==='群规'){
+    if(message.value.includes('{群规}'))return note('这条通知已经引用了群规')
+    if(!draft.group_rules?.trim()&&state.rule_templates?.general){
+     draft.group_rules=state.rule_templates.general.public
+     note('已把通用群规加入本群草稿，可在规则模板中修改')
+    }
+   }
    message.setRangeText('{'+token+'}',message.selectionStart,message.selectionEnd,'end')
    message.focus();message.dispatchEvent(new Event('input'))
   }))
@@ -773,6 +949,7 @@ function noticeEditor(){
  const counter=node('small'),origin=node('span'),tools=node('div','','notice-tools')
  const restore=button('重置并关闭',()=>{delete draft[flag];delete draft[key];fields()},'link')
  tools.append(origin,restore,button('使用示例',()=>{message.value=preset;message.dispatchEvent(new Event('input'))},'link'),counter)
+ if(state.notice_variables[key].includes('群规'))tools.insertBefore(button('编辑群规',()=>openSection(scope,'规则模板'),'link'),counter)
  const chat=node('div','','notice-sample'),bubble=node('div','','notice-bubble')
  const previewTitle=node('div','','notice-preview-head')
  previewTitle.append(node('b','群聊预览'),node('small','示例数据，不会发送到 QQ'))
@@ -840,12 +1017,15 @@ function noticeEditor(){
    处理结果:(cfg.recall?'已撤回消息并':'已')+'禁言 '+duration,
    处罚提示:cfg.punish&&cfg.repeat>1?'一分钟内累计 '+cfg.repeat+' 次将按群规处理。':''}
   bubble.replaceChildren()
-  let mentioned=false
+  let mentioned=false,rulesShown=false
   const sample=(s,k)=>{
    for(const part of s.trim().split(/(\{[^{}\r\n]+\})/g)){
     const v=part.slice(1,-1)
     if(!part.startsWith('{')||!state.notice_variables[k].includes(v))bubble.append(part)
-    else if(v==='提及'&&!mentioned){bubble.append(node('span','@小明'));mentioned=true}
+    else if(v==='群规'){
+     if(!rulesShown)bubble.append(cfg.group_rules?.trim()||'请查看本群公告。')
+     rulesShown=true
+    }else if(v==='提及'&&!mentioned){bubble.append(node('span','@小明'));mentioned=true}
     else bubble.append(String(v==='提及'?vars.昵称:vars[v]))
    }
   }
@@ -877,9 +1057,10 @@ function fields(){
  $('reset').hidden=scope==='*'
  $('revision').textContent='版本 '+data.rev
  $('sectionName').textContent=sections[section][0]
- $('categories').replaceChildren(...sections.map(([title],i)=>button(title,()=>{section=i;fields()},i===section?'active':'')))
+ $('categories').replaceChildren(...sections.map(([title],i)=>button(title,()=>{section=i;render()},i===section?'active':'')))
  if(scope!=='*')$('categories').append(button('通知设置',()=>change(scope,'notices'),'link'))
  $('fields').replaceChildren()
+ if(sections[section][0]==='规则模板'){ruleTemplateEditor();changes();return}
  if(sections[section][0]==='审核通知'){
   const guide=node('div','','route-guide')
   if(scope==='*'){
@@ -980,7 +1161,7 @@ function render(){
   directory:'每群选择一个机器人。关闭管理后保留规则和统计。',
   notices:scope==='*'?'每个群单独设置通知，默认关闭。':'当前群 '+scope.split(':')[1]+' · 机器人 '+scope.split(':')[0]+'。所有修改仅对本群生效。',
   home:'查看群组状态、审核通知与近期操作',
-  settings:scope==='*'?'编辑默认模板。保存后，跟随模板的群组将同步更新。':'仅保存本群修改的字段，未修改项跟随默认模板。',
+  settings:scope==='*'?'编辑默认模板。保存后，跟随模板的群组将同步更新。':sections[section][0]==='规则模板'?'引用后可继续逐条调整，保存只影响当前群。':'仅保存本群修改的字段，未修改项跟随默认模板。',
 
   test:'按当前表单预览硬规则、LLM 判断和 QQ 复核。默认不调用模型。入群试跑仅检查回答和拒绝名单。',
   audit:'每群展示最近 50 条处理记录和 30 条自动规则记录。'
@@ -1076,6 +1257,7 @@ function validateDraft(){
  }
  bounds.notice_cooldown=[5,300]
  for(const [key,value] of Object.entries(draft)){
+  if(key==='group_rules'&&Array.from(value).length>300)return invalid(key,'公开群规最多 300 字')
   if(Object.hasOwn(noticeKinds,key)){
    if(Array.from(value).length>300)return invalid(key,'文案最多 300 字')
    if(!value.trim()&&draft[key+'_enabled']===true)return invalid(key,'请填写文案或关闭该通知')
@@ -1163,6 +1345,7 @@ run(async()=>{
  await refresh()
  if(location.hash==='#directory')change('*','directory')
  if(location.hash==='#notices')change(keys()[0]||'*','notices')
+ if(location.hash==='#templates')openSection(keys()[0]||'*','规则模板')
  run(()=>scan(false))()
  if(location.hash==='#dashboard')change(scope,'dashboard')
  if(location.hash==='#fixed'){change(keys()[0]||'*','settings');section=sections.findIndex(s=>s[0]==='固定规则');fields()}

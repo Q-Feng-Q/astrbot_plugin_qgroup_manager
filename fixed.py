@@ -60,6 +60,20 @@ TEMPLATES = {
         "私聊发收款码",
     ),
     "spam": ("连续重复字符", r"([^\s])\1{7,}", "哈哈哈哈哈哈哈哈"),
+    "task_offer": (
+        "招募刷单返佣",
+        r"^(?:急招|诚招|招募|高薪招)(?:线上|兼职)?(?:刷单|做单|点赞任务)(?:员|兼职|人员)?"
+        r"[\s,，、:：!！-]{0,4}(?:日结返佣|日结佣金|返利|返佣|赚佣金|日结)"
+        r"[\s,，、:：!！-]{0,4}(?:私聊|私信|加我|联系我)(?:报名|咨询|加入|领取)?[!！。.\s]*$",
+        "招募刷单兼职，日结返佣，私聊报名",
+    ),
+    "bet_offer": (
+        "招揽博彩开户",
+        r"^(?:博彩|百家乐|体育投注)(?:平台|网站)?(?:新用户|新人|首次)?(?:开户|充值)"
+        r"[\s,，、:：!！-]{0,4}(?:送彩金|送现金|高额返水)"
+        r"[\s,，、:：!！-]{0,4}(?:私聊|私信|加我|联系我)(?:注册|领取|拿链接|开户)?[!！。.\s]*$",
+        "博彩平台新人开户送彩金，私信领取",
+    ),
 }
 PATTERNS = {k: re.compile(v[1], re.I) for k, v in TEMPLATES.items()}
 SCOPES = ("message", "join", "card", "title", "appeal")
@@ -72,6 +86,11 @@ def normalize(text):
         .casefold()
         .translate(dict.fromkeys(map(ord, "\u200b\u200c\u200d\ufeff")))
     )
+
+
+def condition(row):
+    """引用模板和手工编辑按同一标准识别重复条件。"""
+    return row["scene"], row["mode"], normalize(row["value"]).strip()
 
 
 def validate_rules(rows):
@@ -92,15 +111,14 @@ def validate_rules(rows):
             or row["mode"] not in ("template", "exact", "contains")
         ):
             raise ValueError("规则字段无效")
-        mode = row["mode"]
-        text = normalize(row["value"]).strip()
+        key = condition(row)
+        _, mode, text = key
         if (
             not text
             or len(row["value"]) > 100
             or (mode == "template" and row["value"] not in PATTERNS)
         ):
             raise ValueError("请选择模板或填写 1 至 100 个字符")
-        key = (row["scene"], mode, text)
         if row["enabled"] and key in seen:
             raise ValueError("同一场景存在重复或冲突的固定规则")
         if row["enabled"]:

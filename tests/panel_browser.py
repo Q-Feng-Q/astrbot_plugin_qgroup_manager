@@ -13,6 +13,7 @@ sys.path.insert(0, str(root.parent))
 import asyncio
 
 from astrbot_plugin_qgroup_manager.community import Community
+from astrbot_plugin_qgroup_manager.fixed import TEMPLATES
 from astrbot_plugin_qgroup_manager.manager import Manager
 from astrbot_plugin_qgroup_manager.panel import Panel
 from astrbot_plugin_qgroup_manager.review import Review
@@ -81,7 +82,17 @@ def exercise(folder):
                 page.set_viewport_size({"width": width, "height": 800})
                 assert page.evaluate("document.body.scrollWidth<=innerWidth")
             page.get_by_role("button", name="查看规则模板").click()
-            page.get_by_role("button", name="新增规则").wait_for()
+            page.get_by_role("button", name="引用到默认模板").wait_for()
+            assert (
+                page.get_by_label("公开群规", exact=True).get_attribute("readonly")
+                is not None
+            )
+            page.once("dialog", lambda dialog: dialog.accept())
+            page.get_by_role("button", name="引用到默认模板").click()
+            page.locator(".pack-result").wait_for()
+            assert store.current("*") == (0, {})
+            page.once("dialog", lambda dialog: dialog.accept())
+            page.locator("#discard").click()
             cfg["enabled_groups"] = ["10001:12345", "wrong", "10001:12345"]
             page.reload()
             page.get_by_text("管理范围配置无效").wait_for()
@@ -138,7 +149,7 @@ def exercise(folder):
             assert store.config("10001:12345")["review_users"] == ["123456", "123457"]
             page.get_by_role("button", name="固定规则", exact=True).click()
             page.get_by_role("button", name="新增规则").click()
-            assert page.locator(".tile").count() == 12
+            assert page.locator(".tile").count() == len(TEMPLATES)
             page.get_by_role("button", name="外部网址").click()
             page.get_by_role("button", name="添加规则", exact=True).click()
             page.get_by_role("button", name="查看未保存修改").click()
@@ -355,6 +366,71 @@ def exercise(folder):
             listing.get_by_role("button", name="开启管理").first.wait_for()
             assert cfg.saved == []
             assert store.config("10001:12345")["fixed_rules"][0]["enabled"]
+            cfg["enabled_groups"] = ["10001:12345", "10001:23456"]
+            page.reload()
+            page.locator("#groups button").last.click()
+            page.get_by_role("button", name="规则模板", exact=True).click()
+            assert page.locator("#scope").input_value() == "10001:23456"
+            quote = page.get_by_role("button", name="引用到本群", exact=True)
+            assert not page.get_by_label("引用入群 LLM 拒绝规则").is_checked()
+            assert page.get_by_label("引用群消息防护").is_checked()
+            assert "友善交流" in page.get_by_label("公开群规", exact=True).input_value()
+            page.locator(".pack-part details").first.locator("summary").click()
+            page.get_by_text("群消息 · 招募刷单返佣", exact=True).wait_for()
+            for width in (320, 385, 660, 768, 900, 960, 1041, 1440):
+                page.set_viewport_size({"width": width, "height": 980})
+                assert page.evaluate("document.body.scrollWidth<=innerWidth"), width
+                assert page.locator(".rule-pack").evaluate(
+                    "el=>el.scrollWidth<=el.clientWidth+1"
+                ), width
+                if width in (385, 1440):
+                    capture(f"templates-{width}")
+            page.locator("html").evaluate("el=>el.dataset.theme='dark'")
+            capture("templates-dark")
+            page.locator(".pack-part details").first.locator("summary").click()
+            await_text = page.locator(".pack-result")
+            await_text.wait_for(state="hidden")
+            quote.click()
+            await_text.wait_for()
+            assert store.current("10001:23456") == (0, {})
+            page.get_by_role("button", name="刷单招募").click()
+            page.get_by_text("第 1 条 · 招募刷单返佣 · 拒绝", exact=True).wait_for()
+            assert not page.locator("#useModel").is_checked()
+            page.locator("#back").click()
+            quote.click()
+            page.get_by_text(
+                "已保留现有配置，没有需要补充的项。", exact=True
+            ).wait_for()
+            page.get_by_role("button", name="插入欢迎语").click()
+            assert not page.get_by_role("switch", name="开启入群欢迎").is_checked()
+            assert "友善交流" in page.locator(".notice-bubble").inner_text()
+            assert (
+                page.locator("textarea[name=welcome]").input_value().endswith("{群规}")
+            )
+            page.get_by_role("button", name="编辑群规", exact=True).click()
+            page.get_by_label("公开群规", exact=True).fill("本群只讨论学习，禁止刷屏。")
+            page.locator("#save").click()
+            page.wait_for_function(
+                "document.getElementById('save').disabled && !document.getElementById('settings').inert"
+            )
+            imported = store.config("10001:23456")
+            assert imported["group_rules"] == "本群只讨论学习，禁止刷屏。"
+            assert len(imported["fixed_rules"]) == 15
+            assert len(imported["llm_rules"]) == 5 and not imported["join_llm_rules"]
+            assert not imported["welcome_enabled"] and not imported["punish"]
+            assert (
+                imported["join_mode"] == "off"
+                and imported["behavior_action"] == "observe"
+            )
+            assert store.config("10001:12345") == saved
+            assert store.current("*") == (0, {})
+            page.get_by_role("button", name="群内通知", exact=True).click()
+            assert "本群只讨论学习" in page.locator(".notice-bubble").inner_text()
+            page.locator("#scope").select_option("10001:12345")
+            assert "本群只讨论学习" not in page.locator(".notice-bubble").inner_text()
+            page.get_by_role("button", name="{群规}", exact=True).click()
+            assert "友善交流" in page.locator(".notice-bubble").inner_text()
+            assert store.config("10001:12345") == saved
             assert not errors, errors
         browser.close()
 

@@ -19,7 +19,7 @@ PRESETS = {
     "warning_notice": "⚠️ {提及} 因{违规原因}收到提醒，请留意群规。\n近一分钟已记录 {违规次数} 次。{处罚提示}",
     "penalty_notice": "🚫 {提及} 因{违规原因}，{处理结果}。",
 }
-COMMON = ["提及", "昵称", "qq", "群号"]
+COMMON = ["提及", "昵称", "qq", "群号", "群规"]
 VARIABLES = {
     "welcome": COMMON,
     "farewell": ["昵称", "qq", "群号"],
@@ -32,6 +32,7 @@ DEFAULTS = {
     **{key + "_enabled": True for key in PRESETS},
     "notice_cooldown": 30,
     "join_result_notice": False,
+    "group_rules": "",
 }
 TOKEN = re.compile(r"\{([^{}\r\n]+)\}")
 REASONS = {
@@ -74,6 +75,7 @@ def render(cfg, keys, uid, gid, nickname, values):
     fields = {"qq": str(uid), "群号": str(gid), "昵称": nickname, **values}
     segments = []
     mentioned = False
+    rules_shown = False
 
     def text(value):
         if value:
@@ -93,6 +95,10 @@ def render(cfg, keys, uid, gid, nickname, values):
             if token == "提及" and not mentioned:
                 segments.append({"type": "at", "data": {"qq": str(uid)}})
                 mentioned = True
+            elif token == "群规":
+                if not rules_shown:
+                    text(cfg["group_rules"].strip() or "请查看本群公告。")
+                    rules_shown = True
             else:
                 text(nickname if token == "提及" else fields[token])
         text(template[start:])

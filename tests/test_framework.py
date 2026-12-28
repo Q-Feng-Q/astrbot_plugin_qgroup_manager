@@ -61,6 +61,55 @@ class Framework(unittest.IsolatedAsyncioTestCase):
             SimpleNamespace(api=SimpleNamespace(call_action=self.api)),
         )
 
+    async def test_rule_book_is_public_text_only_and_needs_a_real_mention(self):
+        self.plugin.store.save(
+            "10001:12345",
+            0,
+            dict(
+                group_rules="请友善交流，勿刷屏。",
+                words=["内部限制词"],
+                llm_rules=["拒绝：内部审核说明"],
+                review_group="88888",
+            ),
+        )
+        for cmd in ("群规", "查看群规"):
+            parts = [
+                dict(type="at", data={"qq": "10001"}),
+                dict(type="text", data={"text": cmd}),
+            ]
+            event = self.event(parts)
+            event.message_obj.sender.user_id = "10003"
+            replies = [r async for r in self.plugin.assistant(event)]
+            self.assertEqual(
+                replies[0].chain[0].text, "【本群群规】\n请友善交流，勿刷屏。"
+            )
+            self.assertTrue(event.is_stopped())
+        for parts in (
+            [dict(type="text", data={"text": "群规"})],
+            [
+                dict(type="at", data={"qq": "10001"}),
+                dict(type="text", data={"text": "/群规"}),
+            ],
+        ):
+            event = self.event(parts)
+            self.assertFalse([r async for r in self.plugin.assistant(event)])
+            self.assertFalse(event.is_stopped())
+        self.cfg["emergency_stop"] = True
+        blocked = [
+            r
+            async for r in self.plugin.assistant(
+                self.event(
+                    [
+                        dict(type="at", data={"qq": "10001"}),
+                        dict(type="text", data={"text": "群规"}),
+                    ]
+                )
+            )
+        ]
+        self.assertNotIn("请友善交流", blocked[0].chain[0].text)
+        self.ctx.llm_generate.assert_not_called()
+        self.api.assert_not_awaited()
+
     async def test_dashboard(self):
         self.plugin.store.save("10001:12345", 0, {"stats": True})
         parts = [

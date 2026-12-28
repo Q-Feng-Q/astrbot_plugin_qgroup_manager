@@ -88,6 +88,10 @@ async def check_group_management(ctx, request, legacy):
     if legacy:
         assert current["values"]["welcome"] == "旧版欢迎 {qq}"
         assert current["values"]["farewell"] == "本群退群提示"
+    else:
+        assert current["values"]["welcome"] == "本群欢迎 {提及}"
+        assert current["values"]["notice_cooldown"] == 25
+        assert current["values"]["words"] == ["保留已有规则"]
     assert not current["effective"]["warning_notice"]
     assert not current["effective"]["join_result_notice"]
     assert not result["data"]["groups"]["*"]["effective"]["welcome"]
@@ -102,15 +106,37 @@ async def check_group_management(ctx, request, legacy):
         )
     )
     assert global_save["status"] == "error"
+    preset = result["data"]["rule_templates"]["general"]
+    quoted = await request(
+        dict(
+            action="quote_template",
+            scope=a,
+            rev=current["rev"],
+            shared_rev=result["data"]["groups"]["*"]["rev"],
+            template="general",
+            parts=["public", "message", "behavior", "llm_rules"],
+            values=current["values"],
+        )
+    )
+    assert quoted["status"] == "ok"
+    updates = quoted["data"]["patch"]
+    assert updates["group_rules"] == preset["public"]
+    assert (
+        len(updates["fixed_rules"]) == 6 and not plugin.store.config(a)["group_rules"]
+    )
+    assert not plugin.store.config(b)["group_rules"]
     per_group = await request(
         dict(
             action="save",
             scope=a,
             rev=current["rev"],
-            values=current["values"] | {"welcome": "欢迎 {提及}"},
+            values=current["values"] | updates | {"welcome": "欢迎 {提及}\n{群规}"},
         )
     )
     assert per_group["status"] == "ok"
+    if not legacy:
+        assert plugin.store.config(a)["notice_cooldown"] == 25
+        assert plugin.store.config(a)["words"] == ["保留已有规则"]
     notice = Event(
         dict(
             post_type="notice",
@@ -137,7 +163,10 @@ async def check_group_management(ctx, request, legacy):
     assert sent[0]["message"] == [
         {"type": "text", "data": {"text": "欢迎 "}},
         {"type": "at", "data": {"qq": "10003"}},
+        {"type": "text", "data": {"text": "\n"}},
+        {"type": "text", "data": {"text": preset["public"]}},
     ]
+    print("已通过规则模板引用、草稿隔离和本群欢迎语展开检查")
     print("已通过分群通知、模拟静默、真实适配器的提及消息与重复事件检查")
     other = await request(dict(action="manage", scope=b, enabled=True, role="member"))
     assert "error" in other["data"]
@@ -233,6 +262,16 @@ async def verify(root):
                         meta.star_cls.store.save(
                             "10001:12345", 0, {"farewell": "本群退群提示"}
                         )
+                    else:
+                        meta.star_cls.store.save(
+                            "10001:12345",
+                            0,
+                            dict(
+                                welcome="本群欢迎 {提及}",
+                                notice_cooldown=25,
+                                words=["保留已有规则"],
+                            ),
+                        )
                     saved = await request(
                         dict(action="save", scope="*", rev=0, values=initial)
                     )
@@ -255,7 +294,10 @@ async def verify(root):
             worker = meta.star_cls.worker
             assert (await pm.reload(NAME))[0] and worker.done()
             assert len(ctx.registered_web_apis) == 2
-            assert "10001:12345" in (await request())["data"]["groups"]
+            reloaded = (await request())["data"]["groups"]["10001:12345"]["effective"]
+            assert "友善交流" in reloaded["group_rules"]
+            assert len(reloaded["fixed_rules"]) == 6
+            assert not reloaded["punish"] and not reloaded["recall"]
             disabled = await request(
                 dict(action="manage", scope="10001:12345", enabled=False)
             )

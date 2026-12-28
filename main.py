@@ -32,7 +32,7 @@ def _bot_call(event):
     return partial(event.bot.api.call_action, self_id=int(event.get_self_id()))
 
 
-@register(NAME, "Q-Feng-Q", "Q群管理工具", "v0.10.0")
+@register(NAME, "Q-Feng-Q", "Q群管理工具", "v0.11.0")
 class QGroupManager(Star):
     def __init__(self, context: Context, config=None):
         super().__init__(context)

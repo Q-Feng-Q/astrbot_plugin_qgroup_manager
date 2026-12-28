@@ -11,6 +11,7 @@ from .notices import DEFAULTS as NOTICE_DEFAULTS
 from .notices import PRESETS, VARIABLES
 from .policy import group_scopes, resolve
 from .review import classify
+from .rule_templates import RULE_TEMPLATES, quote
 
 
 class Panel:
@@ -174,6 +175,7 @@ class Panel:
             defaults=DEFAULT,
             notice_fields=list(NOTICE_DEFAULTS),
             templates=TEMPLATES,
+            rule_templates=RULE_TEMPLATES,
             notice_templates=PRESETS,
             notice_variables=VARIABLES,
             stop=p.config.get("emergency_stop", True) is not False,
@@ -220,6 +222,22 @@ class Panel:
             return await self.directory.roles(body["scopes"])
         if scope != "*" and scope not in group_scopes(p.config)[0]:
             raise ValueError("群不在管理范围")
+        if action == "quote_template":
+            # 返回表单差异，仍需管理员使用原有保存入口提交。
+            rev = p.store.current(scope)[0]
+            shared_rev, shared = p.store.current("*")
+            if body.get("rev") != rev or body.get("shared_rev") != shared_rev:
+                return {"error": "群设置或默认模板已变化，请刷新后重新引用"}
+            try:
+                return quote(
+                    body.get("template"),
+                    body.get("parts"),
+                    scope,
+                    shared if scope != "*" else {},
+                    body.get("values"),
+                )
+            except ValueError as exc:
+                return {"error": str(exc)}
         if action == "fixed_preview":
             # 单条试跑仅判断条件，不使用保存的配置，不触发外部调用。
             row = body["rule"]
