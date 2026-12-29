@@ -16,6 +16,8 @@ ACTIONS = {
     "通过入群": "join",
     "拒绝入群": "join",
     "忽略入群": "join",
+    "违规记录": "violations",
+    "纠正误判": "correction",
     "查成员": "member",
     "改名片": "card",
     "全群禁言": "lock",

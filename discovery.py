@@ -63,6 +63,7 @@ class Directory:
         self.plugin = plugin
         self.entries = {}
         self.calls = {}
+        self.bot_calls = {}
         self._scan = asyncio.Lock()
         self._limit = asyncio.Semaphore(4)
         self._last = None
@@ -101,7 +102,7 @@ class Directory:
                 *(self._account(b, call) for b, call in connections(context)),
                 return_exceptions=True,
             )
-            entries, calls, bots = {}, {}, {}
+            entries, calls, bots, bot_calls = {}, {}, {}, {}
             failed = 0
             for account in accounts:
                 if isinstance(account, BaseException):
@@ -109,6 +110,7 @@ class Directory:
                     continue
                 bot, call, nickname, groups = account
                 bots[str(bot)] = nickname
+                bot_calls[bot] = call
                 for row in groups:
                     if not isinstance(row, dict):
                         continue
@@ -120,6 +122,7 @@ class Directory:
                         entries[scope] = label(row.get("group_name"))
                         calls[scope] = call
             self.calls, self.entries = calls, entries
+            self.bot_calls = bot_calls
             self._last = time.monotonic()
             self._result = {"entries": entries, "bots": bots, "failed": failed}
             return self._result

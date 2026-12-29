@@ -1,8 +1,8 @@
 name: astrbot_plugin_qgroup_manager
 display_name: Q群管理工具
 author: Q-Feng-Q
-version: "v0.11.0"
-short_desc: QQ 群管，支持免斜杠指令、通用群规模板、分群通知、QQ 人工复核和群聊统计看板。
+version: "v0.12.0"
+short_desc: QQ 群管，支持免斜杠指令、批量引用群规、违规积分、分群通知、QQ 复核和群聊统计。
 desc: 在 QQ 群中直接 @机器人 管理成员。按群配置固定规则、可选 LLM 和人工复核，审核通知可发送至独立管理群或多个 QQ。支持发言统计图片、操作审计和高风险操作双人确认。默认急停、模拟，不接管任何群。
 category: utility
 tags:

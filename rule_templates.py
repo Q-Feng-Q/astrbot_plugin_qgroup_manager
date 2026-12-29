@@ -1,4 +1,7 @@
-"""可按需引用的群规。模板只生成草稿，权限与各群现有设置由原流程管理。"""
+"""可按需引用的群规。单群生成草稿，批量引用校验所有群版本后一次提交。"""
+
+import json
+import secrets
 
 from .community import validate
 from .fixed import TEMPLATES, condition, normalize
@@ -53,6 +56,7 @@ PARTS = (
     "llm_rules",
     "join_llm_rules",
 )
+CUSTOM_PARTS = (*PARTS, "words", "appeal")
 
 
 def language_condition(rule):
@@ -60,23 +64,27 @@ def language_condition(rule):
     return normalize(rule).split(":", 1)[1].strip()
 
 
-def quote(name, parts, scope, shared, draft):
+def quote(name, parts, scope, shared, draft, *, catalog=None):
     """合并到当前表单，不写数据库，也不调用模型或协议端。"""
+    if catalog is None:
+        catalog = RULE_TEMPLATES
     if (
         not isinstance(name, str)
-        or name not in RULE_TEMPLATES
+        or name not in catalog
         or not isinstance(parts, list)
         or not parts
-        or any(part not in PARTS for part in parts)
+        or any(
+            part not in CUSTOM_PARTS or not catalog[name].get(part) for part in parts
+        )
         or len(parts) != len(set(parts))
     ):
         raise ValueError("请选择有效的规则模板和引用范围")
     if scope == "*" and "public" in parts:
         raise ValueError("公开群规需在具体群中设置")
-    validate(draft)
+    validate(draft, partial=True)
     original = shared | draft
     cfg = validate(original)
-    template = RULE_TEMPLATES[name]
+    template = catalog[name]
     patch, skipped = {}, []
     added = 0
     if "public" in parts:
@@ -94,7 +102,7 @@ def quote(name, parts, scope, shared, draft):
     rows = cfg["fixed_rules"]
     seen = {condition(row) for row in rows}
     additions = []
-    for part in ("message", "join", "identity"):
+    for part in ("message", "join", "identity", "appeal"):
         if part not in parts:
             continue
         for row in template[part]:
@@ -110,6 +118,7 @@ def quote(name, parts, scope, shared, draft):
                     "join": "入群",
                     "card": "名片",
                     "title": "头衔",
+                    "appeal": "申诉",
                 }[row["scene"]]
                 skipped.append(f"{scene}已设置「{label}」")
                 continue
@@ -120,6 +129,18 @@ def quote(name, parts, scope, shared, draft):
             raise ValueError("合并后超过 48 条固定规则，请减少引用范围或整理已有规则")
         patch["fixed_rules"] = rows + additions
         added += len(additions)
+    if "words" in parts:
+        words = {word.casefold() for word in cfg["words"]}
+        new_words = []
+        for word in template["words"]:
+            if word.casefold() not in words:
+                new_words.append(word)
+                words.add(word.casefold())
+        if new_words:
+            patch["words"] = cfg["words"] + new_words
+            added += len(new_words)
+        if len(new_words) < len(template["words"]):
+            skipped.append("保留已有的相同违禁词")
     for field in ("llm_rules", "join_llm_rules"):
         if field not in parts:
             continue
@@ -140,3 +161,139 @@ def quote(name, parts, scope, shared, draft):
             added += len(new)
     validate(original | patch)
     return dict(patch=patch, added=added, skipped=skipped)
+
+
+def extract(name, cfg):
+    """只从服务端已保存的配置中挑选规则，不复制审核去向、权限和通知。"""
+    if (
+        not isinstance(name, str)
+        or not 1 <= len(name.strip()) <= 32
+        or not name.isprintable()
+    ):
+        raise ValueError("模板名称请填写 1 至 32 个可见字符")
+    template = {"name": name.strip(), "public": cfg["group_rules"].strip()}
+    for field in ("llm_rules", "join_llm_rules", "words"):
+        template[field] = cfg[field].copy()
+    for part, scenes in (
+        ("message", ("message",)),
+        ("join", ("join",)),
+        ("identity", ("card", "title")),
+        ("appeal", ("appeal",)),
+    ):
+        template[part] = [
+            row.copy() for row in cfg["fixed_rules"] if row["scene"] in scenes
+        ]
+    template["behavior"] = {}
+    if cfg["flood"] or cfg["duplicate_limit"] or cfg["night"]:
+        template["behavior"] = {
+            field: cfg[field]
+            for field in (
+                "flood",
+                "window",
+                "night",
+                "duplicate_limit",
+                "behavior_action",
+            )
+        }
+    if not any(template.get(key) for key in CUSTOM_PARTS):
+        raise ValueError("此群还没有可复用的规则，请先保存规则或公开群规")
+    return template
+
+
+class Library:
+    def __init__(self, store):
+        self.store = store
+
+    def catalog(self, db=None):
+        if db is None:
+            with self.store.db() as conn:
+                return self.catalog(conn)
+        return RULE_TEMPLATES | {
+            key: json.loads(raw)
+            for key, raw in db.execute(
+                "SELECT id,body FROM rule_library ORDER BY rowid DESC"
+            )
+        }
+
+    def checked(self, db, scope, expected):
+        rev, data = self.store.current(scope, db)
+        if type(expected) is not int or rev != expected:
+            group = "默认模板" if scope == "*" else f"群 {scope}"
+            raise ValueError(f"{group} 的配置已变化，请刷新后重试")
+        return data
+
+    def create(self, scope, body):
+        if scope == "*":
+            raise ValueError("请先选择具体群")
+        with self.store.db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            shared = self.checked(db, "*", body.get("shared_rev"))
+            local = self.checked(db, scope, body.get("rev"))
+            template = extract(body.get("name"), validate(shared | local))
+            catalog = self.catalog(db)
+            if len(catalog) - len(RULE_TEMPLATES) >= 30:
+                raise ValueError("最多可保存 30 个自定义模板")
+            if any(
+                template["name"].casefold() == item["name"].casefold()
+                for item in catalog.values()
+            ):
+                raise ValueError("此模板名称已存在，请使用其他名称")
+            key = "custom_" + secrets.token_hex(8)
+            db.execute(
+                "INSERT INTO rule_library VALUES(?,?,?)",
+                (key, template["name"], json.dumps(template)),
+            )
+            return dict(template=key, rule_templates=self.catalog(db))
+
+    def remove(self, key):
+        if not isinstance(key, str) or key in RULE_TEMPLATES:
+            raise ValueError("不能删除内置模板")
+        with self.store.db() as db:
+            if not db.execute("DELETE FROM rule_library WHERE id=?", (key,)).rowcount:
+                raise ValueError("模板已删除，请刷新")
+            return dict(rule_templates=self.catalog(db))
+
+    def batch(self, body, allowed, *, commit=False):
+        targets = body.get("targets")
+        if not isinstance(targets, dict) or not 1 <= len(targets) <= 50:
+            raise ValueError("请选择 1 至 50 个已管理群")
+        if "*" in targets or not targets.keys() <= set(allowed):
+            raise ValueError("存在不在管理范围内的群，请刷新")
+        if commit and body.get("confirmed") is not True:
+            raise ValueError("请先检查变更清单再确认")
+        with self.store.db() as db:
+            db.execute("BEGIN IMMEDIATE" if commit else "BEGIN")
+            shared = self.checked(db, "*", body.get("shared_rev"))
+            catalog = self.catalog(db)
+            rows, changes = [], []
+            for scope, rev in targets.items():
+                local = self.checked(db, scope, rev)
+                try:
+                    plan = quote(
+                        body.get("template"),
+                        body.get("parts"),
+                        scope,
+                        shared,
+                        local,
+                        catalog=catalog,
+                    )
+                except ValueError as exc:
+                    raise ValueError(f"群 {scope} 无法引用，{exc}") from exc
+                patch = plan["patch"]
+                if patch:
+                    changes.append((scope, rev + 1, json.dumps(local | patch)))
+                cfg = validate(shared | local)
+                rows.append(
+                    dict(
+                        scope=scope,
+                        added=plan["added"],
+                        skipped=plan["skipped"],
+                        fields=list(patch),
+                        punish=cfg["punish"],
+                        points=cfg["points_enabled"],
+                        join=cfg["join_mode"] == "rules",
+                    )
+                )
+            if commit:
+                db.executemany("INSERT INTO settings VALUES(?,?,?)", changes)
+            return dict(rows=rows, changed=len(changes))

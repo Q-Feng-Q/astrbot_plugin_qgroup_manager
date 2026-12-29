@@ -5,6 +5,7 @@ import re
 import secrets
 import time
 
+from .monitor import ReminderLog
 from .onebot import OneBot
 from .operations import safe
 from .policy import resolve
@@ -24,6 +25,8 @@ DECISIONS = {
 
 
 def receipt(args):
+    if args and args[0] in ("违规记录", "纠正误判"):
+        return True
     return bool(
         len(args) == 2
         and args[0] in DECISIONS
@@ -38,11 +41,8 @@ class Router:
         self.cards = {}
         self.commands = {}
         self.store = plugin.store
+        self.reminders = ReminderLog(self.store)
         with self.store.db() as db:
-            db.execute("""CREATE TABLE IF NOT EXISTS routes(
-                bot INTEGER, gid INTEGER, ticket TEXT, kind TEXT, dest INTEGER,
-                expires INTEGER, PRIMARY KEY(bot,ticket,dest))""")
-
             db.execute("""CREATE TABLE IF NOT EXISTS review_quotes(
               bot INTEGER,dest INTEGER,mid TEXT,ticket TEXT,expires INTEGER,
               PRIMARY KEY(bot,dest,mid))""")
@@ -219,10 +219,23 @@ class Router:
         )
 
     async def flag(
-        self, call, bot, gid, uid, mid, text, label, cfg, state, behavior=False
+        self,
+        call,
+        bot,
+        gid,
+        uid,
+        mid,
+        text,
+        label,
+        cfg,
+        state,
+        behavior=False,
+        source="human",
     ):
         from .semantics import excerpt
 
+        if not cfg["message_human"] or not self.targets(bot, gid):
+            return
         now = time.time()
         self.flags = {k: v for k, v in self.flags.items() if v[0] > now - 900}
         recent = [
@@ -246,7 +259,7 @@ class Router:
             )
             return
         key = secrets.token_hex(6)
-        self.flags[key] = (now, bot, gid, uid, mid, cfg, state, behavior)
+        self.flags[key] = (now, bot, gid, uid, mid, cfg, state, behavior, source)
         self.p.manager.record(
             bot,
             gid,
@@ -268,13 +281,30 @@ class Router:
             ):
                 effect += "，可能撤回原消息"
         body = f"发言人 QQ {uid} · {label} · {effect} · 拒绝表示正常 · 摘要：{excerpt(text)[:160] or '已隐藏'}"
-        await self.push(call, bot, gid, key, "message", body, "mute")
+        scope = f"{bot}:{gid}"
+        await self.push(
+            call,
+            bot,
+            gid,
+            key,
+            "message",
+            body,
+            "mute",
+            guard=lambda: (
+                key in self.flags
+                and self.flags[key][4] is not None
+                and time.time() < now + 900
+                and self.store.config(scope) == cfg
+                and scope in self.p.config.get("auto_groups", [])
+                and (behavior or scope in self.p.config.get("semantic_groups", []))
+            ),
+        )
 
     async def decide_message(self, call, bot, gid, key, actor, decision, valid):
         item = self.flags.get(key)
         if not item or item[1:3] != (bot, gid):
             return "消息已处理或已失效"
-        created, _, _, uid, mid, cfg, state, behavior = item
+        created, _, _, uid, mid, cfg, state, behavior, source = item
         scope = f"{bot}:{gid}"
 
         def guard():
@@ -292,13 +322,23 @@ class Router:
         if not guard():
             return "审核权限不足或群配置已变化"
         # 同一事件循环内先认领再等待协议调用，防止多人重复处罚。
-        self.flags[key] = (created, bot, gid, uid, None, cfg, state, behavior)
+        self.flags[key] = (created, bot, gid, uid, None, cfg, state, behavior, source)
         if mid is None:
             return "消息已处理"
         result = "ignored" if decision == "ignore" else "dismissed"
         if decision == "pass":
             result = await self.store.enforce(
-                call, self.p.config, bot, gid, uid, mid, cfg, state, "human", guard
+                call,
+                self.p.config,
+                bot,
+                gid,
+                uid,
+                mid,
+                cfg,
+                state,
+                source,
+                guard,
+                approved=True,
             )
         self.p.manager.record(
             bot,
@@ -318,7 +358,9 @@ class Router:
             "dismissed": "已判定正常",
             "success": "已确认违规并执行禁言",
             "observed": "已记录违规，未执行处罚",
-            "counting": "已记录违规，未达到处罚次数",
+            "counting": "已记录违规，未达到处罚门槛",
+            "warning": "已记录违规，未执行禁言",
+            "warning_cooldown": "已记录，提醒处于冷却期",
             "limited": "已记录违规，触发处罚限流",
             "protected": "已记录违规，成员受保护或机器人权限不足",
             "blocked": "配置已变化，未执行",
@@ -338,11 +380,25 @@ class Router:
         )
 
     async def push(
-        self, call, bot, gid, key, kind, body, op, *, skip_dest=None, snapshot=None
+        self,
+        call,
+        bot,
+        gid,
+        key,
+        kind,
+        body,
+        op,
+        *,
+        skip_dest=None,
+        snapshot=None,
+        only_dest=None,
+        guard=None,
     ):
         api = OneBot(call, gid)
         ttl = 86400 if kind == "appeal" else 900
         expires = int(time.time()) + ttl
+        if kind == "join" and key in self.p.review.pending:
+            expires = min(expires, int(self.p.review.pending[key].expires))
 
         def log(dest, status):
             if (
@@ -355,7 +411,7 @@ class Router:
                 gid,
                 0,
                 abs(dest),
-                "notify",
+                kind if kind in ("reminder", "role_watch") else "notify",
                 0,
                 "fixed",
                 "review_group" if dest < 0 else "review_user",
@@ -371,6 +427,8 @@ class Router:
             log(0, "unconfigured")
             return
         dests.discard(skip_dest)
+        if only_dest is not None:
+            dests.intersection_update({only_dest})
         with self.store.db() as db:
             db.execute("DELETE FROM routes WHERE expires<=?", (int(time.time()),))
 
@@ -386,7 +444,15 @@ class Router:
                     bot, gid, op
                 ):
                     return
-                if kind == "alert":
+                if dest > 0 and actor_rule(self.p.config, bot, gid, dest):
+                    log(dest, "blocked")
+                    return
+                if guard and not guard():
+                    return
+                if kind in ("reminder", "role_watch"):
+                    title = "审核即将到期" if kind == "reminder" else "机器人权限异常"
+                    message = f"【{title}】来源群 {gid}\n{safe(body, 420)}"
+                elif kind == "alert":
                     message = "【处罚暂停】" + body
                 elif kind == "join_result":
                     if (
@@ -431,7 +497,7 @@ class Router:
                         message=message,
                         auto_escape=True,
                     )
-                if kind in ("alert", "join_result"):
+                if kind in ("alert", "join_result", "role_watch", "reminder"):
                     log(dest, "success")
                     return
                 mid = result.get("message_id") if isinstance(result, dict) else None
@@ -455,10 +521,63 @@ class Router:
 
         await asyncio.gather(*(send(d) for d in dests))
 
+    async def discipline(self, call, bot, dest, actor, args):
+        from .discipline import correct, history
+
+        if len(args) != 3 or not re.fullmatch("[1-9][0-9]{4,11}", args[1]):
+            return
+        gid = int(args[1])
+        scope = f"{bot}:{gid}"
+
+        def authorized():
+            return (
+                dest in self.targets(bot, gid)
+                and self.permitted(bot, gid, "mute")
+                and not actor_rule(self.p.config, bot, gid, actor)
+            )
+
+        if not authorized():
+            return
+        if await OneBot(call, gid).rank(actor) < 2 or not authorized():
+            return "请由来源群群主或管理员复核"
+        value = args[2].lower()
+        if args[0] == "违规记录":
+            if not re.fullmatch("[1-9][0-9]{4,11}", value):
+                return "请使用 违规记录 来源群号 成员QQ"
+            return history(self.store, scope, int(value))
+        if not re.fullmatch("[0-9a-f]{10}", value):
+            return "请使用 纠正误判 来源群号 违规编号"
+        try:
+            uid, score = correct(self.store, scope, value, actor)
+        except ValueError as exc:
+            return str(exc)
+        self.p.manager.record(
+            bot,
+            gid,
+            actor,
+            uid,
+            "correction",
+            0,
+            "human",
+            value,
+            "pass",
+            "success",
+            None,
+        )
+        points = (
+            f"当前 {score} 分。" if self.store.config(scope)["points_enabled"] else ""
+        )
+        return f"已纠正 {value}，不再计入后续处罚。{points}已有禁言需另行解除。"
+
     async def handle(self, call, bot, chat, actor, args, mid):
         if not receipt(args) or not actor or actor == bot:
             return
         dest = -chat if chat else actor
+        if args[0] in ("违规记录", "纠正误判"):
+            try:
+                return await self.discipline(call, bot, dest, actor, args)
+            except Exception:
+                return "未确认复核结果，请检查原群权限和审计记录"
         cmd, key = args
         with self.store.db() as db:
             row = db.execute(

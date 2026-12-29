@@ -4,14 +4,14 @@ import re
 import sqlite3
 from contextlib import closing
 
-from .community import DEFAULT, check, resolve_fallback, validate
+from .community import DEFAULT, check, fallback, resolve_fallback, validate
 from .discovery import Directory
 from .fixed import ACTIONS, TEMPLATES, explain, first
 from .notices import DEFAULTS as NOTICE_DEFAULTS
 from .notices import PRESETS, VARIABLES
 from .policy import group_scopes, resolve
-from .review import classify
-from .rule_templates import RULE_TEMPLATES, quote
+from .review import hard_join, join_fallback
+from .rule_templates import Library, quote
 
 
 class Panel:
@@ -19,11 +19,26 @@ class Panel:
         self.plugin = plugin
         self.group_names = {}
         self.directory = Directory(plugin)
+        self.library = Library(plugin.store)
 
-    def review_preview(self, scope, scene, cfg):
+    def review_preview(self, scope, scene, cfg, choice=None):
         """解释已命中的人工规则，不发通知，也不尝试替用户授权。"""
-        if not cfg["review_group"] and not cfg["review_users"]:
-            return "需要人工复核，未配置接收人"
+        choice = choice or fallback(cfg, scene)
+        if choice != "human":
+            issue = (
+                "人工复核已关闭"
+                if not cfg[scene + "_human"]
+                else (
+                    "未配置接收人"
+                    if not cfg["review_group"] and not cfg["review_users"]
+                    else "按本群策略"
+                )
+            )
+            return (
+                issue
+                + "，"
+                + {"allow": "放行", "deny": "拒绝", "ignore": "忽略"}[choice]
+            )
         if scope == "*":
             return "审核通知需要逐群配置"
         config = self.plugin.config
@@ -36,6 +51,86 @@ class Panel:
         if scene in ("message", "join") and scope not in config.get("auto_groups", []):
             return "本群未加入 auto_groups，不推送"
         return "转 QQ 人工复核，实际投递时校验权限"
+
+    async def join_preview(self, scope, cfg, uid, text, use_model):
+        from .semantics import LABELS
+
+        p = self.plugin
+        count, _, left = p.store.join_facts(scope, uid)
+        rule = hard_join(cfg, uid, text, count + 1, left)
+        label = rule.basis
+        if cfg["join_attempts"] and scope != "*" and cfg["join_mode"] != "off":
+            label += (
+                f" · 本次为 24 小时内第 {count + 1} 次，上限 {cfg['join_attempts']} 次"
+            )
+        data = dict(
+            join=rule.decision, rule=label, basis=label, model="跳过", human="无需推送"
+        )
+        if rule.index:
+            data["hits"] = explain(cfg, "join", text)
+            data["basis"] = data["hits"][0]
+        if rule.decision == "off":
+            return data
+        if scope != "*":
+            policy = resolve(p.config, *scope.split(":"), "join")
+            if (
+                not policy.enabled
+                or policy.simulate
+                or scope not in p.config.get("auto_groups", [])
+            ):
+                data["human"] = (
+                    "群管理已暂停"
+                    if not policy.enabled
+                    else "当前为模拟模式，不处理申请"
+                    if policy.simulate
+                    else "本群未加入 auto_groups，不处理申请"
+                )
+                return data
+        choice = {"pass": "allow", "reject": "deny"}.get(rule.decision)
+        hint = "disabled"
+        if not choice and not rule.forced:
+            if not cfg["join_model"]:
+                data["model"] = "本群已关闭入群模型判断"
+            elif not cfg["join_llm_rules"]:
+                data["model"] = LABELS["empty"]
+            elif scope not in p.config.get("semantic_groups", []) or not p.config.get(
+                "fallback_provider"
+            ):
+                data["model"] = "模型未授权"
+            elif not use_model:
+                data["model"] = "符合模型判断条件，本次未调用"
+                data["human"] = "未匹配时 · " + self.review_preview(
+                    scope, "join", cfg, join_fallback(cfg, "uncertain", False)
+                )
+                if cfg["join_level"]:
+                    data["human"] += f"。自动通过前需核实 QQ 等级 ≥ {cfg['join_level']}"
+                return data
+            else:
+                hint = await p.semantic.ask(
+                    scope, uid, "join", text, cfg["join_llm_rules"], preview=True
+                )
+                data["model"] = LABELS[hint]
+                if hint in ("allow", "deny"):
+                    choice = hint
+        choice = choice or join_fallback(cfg, hint, rule.forced)
+        if choice == "allow" and cfg["join_level"]:
+            next_step = self.review_preview(
+                scope, "join", cfg, join_fallback(cfg, hint, True)
+            )
+            data["human"] = (
+                f"自动通过需协议确认 QQ 等级 ≥ {cfg['join_level']}。不足或查询失败时，{next_step}"
+            )
+        elif choice == "human":
+            data["human"] = self.review_preview(scope, "join", cfg)
+            if rule.blocked:
+                data["human"] += "，只能拒绝或忽略"
+        else:
+            data["human"] = {
+                "allow": "允许入群",
+                "deny": "拒绝入群",
+                "ignore": "忽略申请",
+            }[choice]
+        return data
 
     async def sync(self, force=False):
         from .onebot import OneBot
@@ -104,6 +199,10 @@ class Panel:
                     if task[1:3] == pair:
                         tasks.pop(key)
             with p.store.db() as db:
+                if hasattr(p, "monitor"):
+                    db.execute(
+                        "DELETE FROM role_checks WHERE scope=?", (f"{bot}:{gid}",)
+                    )
                 db.execute(
                     """DELETE FROM review_quotes WHERE bot=? AND ticket IN
                     (SELECT ticket FROM routes WHERE bot=? AND gid=?)""",
@@ -159,9 +258,14 @@ class Panel:
                     ids,
                 ).fetchall()
                 with p.store.db() as community:
+                    if hasattr(p, "monitor") and item["effective"]["review_role_watch"]:
+                        item["role_check"] = community.execute(
+                            "SELECT role,checked FROM role_checks WHERE scope=?",
+                            (scope,),
+                        ).fetchone()
                     item["today_rules"] = community.execute(
-                        """SELECT count(*) FROM violations WHERE scope=? AND t>=
-                        strftime('%s','now','+8 hours','start of day','-8 hours')""",
+                        """SELECT coalesce(sum(hits),0) FROM rule_daily
+                        WHERE scope=? AND day=date('now','+8 hours')""",
                         (scope,),
                     ).fetchone()[0]
                     if hasattr(p, "semantic"):
@@ -175,7 +279,7 @@ class Panel:
             defaults=DEFAULT,
             notice_fields=list(NOTICE_DEFAULTS),
             templates=TEMPLATES,
-            rule_templates=RULE_TEMPLATES,
+            rule_templates=self.library.catalog(),
             notice_templates=PRESETS,
             notice_variables=VARIABLES,
             stop=p.config.get("emergency_stop", True) is not False,
@@ -222,6 +326,38 @@ class Panel:
             return await self.directory.roles(body["scopes"])
         if scope != "*" and scope not in group_scopes(p.config)[0]:
             raise ValueError("群不在管理范围")
+        if action == "insights":
+            from .insights import report
+
+            scopes = group_scopes(p.config)[0] if scope == "*" else [scope]
+            return await asyncio.to_thread(report, p.store, scopes, body.get("days", 7))
+        if action in (
+            "create_template",
+            "remove_template",
+            "batch_preview",
+            "batch_apply",
+        ):
+            try:
+                if action == "create_template":
+                    return self.library.create(scope, body)
+                if action == "remove_template":
+                    return self.library.remove(body.get("template"))
+                managed, invalid = group_scopes(p.config)
+                if invalid:
+                    return {"error": "群管理范围有误，请先修正配置"}
+                allowed = [
+                    key
+                    for key in managed
+                    if resolve(
+                        {**p.config, "emergency_stop": False}, *key.split(":"), "mute"
+                    ).enabled
+                ]
+                plan = self.library.batch(body, allowed, commit=action == "batch_apply")
+                if action == "batch_apply":
+                    return dict(changed=plan["changed"], state=self.state())
+                return plan
+            except ValueError as error:
+                return {"error": str(error)}
         if action == "quote_template":
             # 返回表单差异，仍需管理员使用原有保存入口提交。
             rev = p.store.current(scope)[0]
@@ -235,6 +371,7 @@ class Panel:
                     scope,
                     shared if scope != "*" else {},
                     body.get("values"),
+                    catalog=self.library.catalog(),
                 )
             except ValueError as exc:
                 return {"error": str(exc)}
@@ -263,7 +400,10 @@ class Panel:
         if action == "sync":
             return await self.sync(body.get("force") is True)
         elif action == "save":
-            p.store.save(scope, body["rev"], body["values"])
+            try:
+                p.store.save(scope, body["rev"], body["values"])
+            except ValueError as error:
+                return {"error": str(error)}
         elif action == "test":
             cfg = validate(body["values"])
             from .semantics import LABELS, candidate
@@ -277,25 +417,28 @@ class Panel:
                 or kind not in ("message", "join", "card", "title", "appeal")
             ):
                 raise ValueError
+            if kind == "join":
+                return await self.join_preview(
+                    scope, cfg, int(actor), text, body.get("use_model") is True
+                )
             authorized = (
                 scope != "*"
                 and resolve(p.config, *scope.split(":"), "mute").enabled
                 and scope in p.config.get("semantic_groups", [])
                 and bool(p.config.get("fallback_provider"))
             )
-            rule = check(cfg, actor, text, int(body["count"]), body["clock"])
-            if (
-                (rule == "clear" or rule.startswith("rule:"))
-                and cfg["duplicate_limit"]
-                and int(body.get("streak", 0)) >= cfg["duplicate_limit"]
-            ):
-                rule = "repeated"
-            join = classify(cfg, text)
+            rule = check(
+                cfg,
+                actor,
+                text,
+                int(body["count"]),
+                body["clock"],
+                int(body.get("streak", 0)),
+            )
             if rule.startswith("rule:") and kind == "message":
                 action = rule.split(":")[-1]
                 return dict(
                     rule=ACTIONS[action],
-                    join=join,
                     model="跳过",
                     human=self.review_preview(scope, kind, cfg)
                     if action == "human"
@@ -308,7 +451,6 @@ class Panel:
                 if not cfg[kind + "_enabled"]:
                     return dict(
                         rule="未开启内容检查",
-                        join=join,
                         model="跳过",
                         human="沿用原有操作权限与审批",
                     )
@@ -319,7 +461,6 @@ class Panel:
                         if not hard_content({**cfg, "fixed_rules": []}, kind, text)
                         else [],
                         rule=ACTIONS[fixed],
-                        join=join,
                         model="硬规则已判定",
                         human=self.review_preview(scope, kind, cfg)
                         if fixed == "human"
@@ -333,19 +474,17 @@ class Panel:
                 ):
                     return dict(
                         rule="clear",
-                        join=join,
                         model="本次未调用",
                         human="未匹配时按本群策略处理",
                     )
                 if authorized and body.get("use_model") is True:
                     decision, layer = await p.semantic.content(
-                        scope, int(actor), kind, text, cfg
+                        scope, int(actor), kind, text, cfg, preview=True
                     )
                 else:
                     decision, layer = resolve_fallback(cfg, kind, "disabled"), "default"
                 return dict(
                     rule="clear",
-                    join=join,
                     model=LABELS[decision] if layer == "llm" else "未使用或未匹配",
                     human={
                         "human": self.review_preview(scope, kind, cfg),
@@ -354,61 +493,32 @@ class Panel:
                         "ignore": "忽略",
                     }[decision],
                 )
-            is_join = kind == "join"
-            if (
-                is_join
-                and cfg["join_mode"] == "rules"
-                and str(actor) in cfg["join_block"]
-            ):
-                join = "reject"
-            if is_join and cfg["join_mode"] == "off":
-                join = "off"
-            if is_join and join == "manual" and cfg["join_mode"] == "rules":
-                match = first(cfg, kind, text)
-                if match:
-                    action = match[1]["action"]
-                    return dict(
-                        rule=ACTIONS[action],
-                        join=join,
-                        model="跳过",
-                        human=self.review_preview(scope, kind, cfg)
-                        if action == "human"
-                        else "仍检查入群限制",
-                        hits=explain(cfg, kind, text),
-                    )
-            needed = join == "manual" if is_join else False
-            eligible = (
-                (needed and cfg["join_mode"] == "rules")
-                if is_join
-                else (
-                    rule == "clear" and candidate(p.config, scope, text, cfg["llm_all"])
-                )
+            eligible = rule == "clear" and candidate(
+                p.config, scope, text, cfg["llm_all"]
             )
-            model = "硬规则已判定，跳过模型"
-            if not is_join and rule == "clear":
-                model = "未进入预筛范围，跳过模型"
-            if is_join and cfg["join_mode"] == "manual":
-                model = "仅人工审核"
-            scene = "join" if is_join else "message"
+            model = (
+                "未进入预筛范围，跳过模型"
+                if rule == "clear"
+                else "硬规则已判定，跳过模型"
+            )
+            needed = False
             answer = "disabled"
             if eligible:
-                rules = cfg["join_llm_rules" if is_join else "llm_rules"]
-                if not cfg[scene + "_model"]:
+                needed = True
+                if not cfg["message_model"]:
                     model = "本群关闭了此场景的 LLM 判断"
-                    needed = True
-                elif not rules:
+                elif not cfg["llm_rules"]:
                     model = LABELS["empty"]
-                    needed = True
                 elif not authorized:
                     model = "模型未授权或群管理已暂停"
-                    needed = True
                 elif body.get("use_model") is True:
                     answer = await p.semantic.ask(
                         scope,
                         int(actor),
-                        "join" if is_join else "message",
+                        "message",
                         text,
-                        rules,
+                        cfg["llm_rules"],
+                        preview=True,
                     )
                     model = LABELS[answer]
                     needed = answer not in ("allow", "deny")
@@ -416,26 +526,17 @@ class Panel:
                     model = "符合模型判断条件，本次未调用"
                     needed = None
             human = "无需推送"
-            if not is_join and rule in ("flood", "night", "repeated"):
+            if rule in ("flood", "night", "repeated"):
                 human = {
                     "enforce": "按处罚设置处理",
                     "observe": "仅记录",
                     "human": self.review_preview(scope, kind, cfg),
                 }[cfg["behavior_action"]]
-            if needed is None:
-                human = "未匹配时 · " + self.review_preview(scope, kind, cfg)
-            if needed:
-                human = self.review_preview(scope, kind, cfg)
-            default = resolve_fallback(cfg, scene, answer)
-            if is_join and cfg["join_mode"] == "manual" and default != "human":
-                default = "ignore"
-            if needed is not False and default != "human":
-                human = (
-                    ("未匹配时" if needed is None else "")
-                    + "使用默认方式 · "
-                    + {"allow": "放行", "deny": "拒绝", "ignore": "忽略"}[default]
+            if needed is not False:
+                human = ("未匹配时 · " if needed is None else "") + self.review_preview(
+                    scope, kind, cfg, resolve_fallback(cfg, kind, answer)
                 )
-            return dict(rule=rule, join=join, model=model, human=human)
+            return dict(rule=rule, model=model, human=human)
         else:
             raise ValueError("未知请求")
         return self.state()

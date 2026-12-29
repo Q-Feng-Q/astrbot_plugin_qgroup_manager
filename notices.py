@@ -24,8 +24,15 @@ VARIABLES = {
     "welcome": COMMON,
     "farewell": ["昵称", "qq", "群号"],
     "newcomer_notice": [*COMMON, "禁言时长"],
-    "warning_notice": [*COMMON, "违规原因", "违规次数", "处罚提示"],
-    "penalty_notice": [*COMMON, "违规原因", "违规次数", "禁言时长", "处理结果"],
+    "warning_notice": [*COMMON, "违规原因", "违规次数", "违规积分", "处罚提示"],
+    "penalty_notice": [
+        *COMMON,
+        "违规原因",
+        "违规次数",
+        "违规积分",
+        "禁言时长",
+        "处理结果",
+    ],
 }
 DEFAULTS = {
     **{key: "" for key in PRESETS},
@@ -134,6 +141,7 @@ class Notices:
         member=None,
         reason="",
         count=0,
+        points=0,
         seconds=0,
         recalled=False,
     ):
@@ -197,10 +205,13 @@ class Notices:
             values = {
                 "违规原因": reason_text(reason, cfg),
                 "违规次数": str(count),
+                "违规积分": str(points) if cfg["points_enabled"] else "未开启",
                 "禁言时长": duration,
                 "处理结果": result,
                 "处罚提示": (
-                    f"一分钟内累计 {cfg['repeat']} 次将按群规处理。"
+                    f"近 {cfg['points_hours']} 小时累计 {points} 分。"
+                    if cfg["points_enabled"]
+                    else f"一分钟内累计 {cfg['repeat']} 次将按群规处理。"
                     if cfg["punish"] and cfg["repeat"] > 1
                     else ""
                 ),

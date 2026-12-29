@@ -16,6 +16,7 @@ from .community import Community
 from .manager import Manager
 from .mentions import parse, segments
 from .messaging import Private, moderate, quoted
+from .monitor import Monitor
 from .onebot import OneBot
 from .panel import Panel
 from .policy import group_scopes, resolve
@@ -32,7 +33,7 @@ def _bot_call(event):
     return partial(event.bot.api.call_action, self_id=int(event.get_self_id()))
 
 
-@register(NAME, "Q-Feng-Q", "Q群管理工具", "v0.11.0")
+@register(NAME, "Q-Feng-Q", "Q群管理工具", "v0.12.0")
 class QGroupManager(Star):
     def __init__(self, context: Context, config=None):
         super().__init__(context)
@@ -52,6 +53,7 @@ class QGroupManager(Star):
             Router(self)
         )
         self.panel = Panel(self)
+        self.monitor = Monitor(self)
         self.private = Private(self.manager, self.config)
 
     async def initialize(self):
@@ -63,7 +65,10 @@ class QGroupManager(Star):
             f"/{NAME}/action", self.action, ["POST"], "群管操作"
         )
 
-        self.worker = asyncio.create_task(self.activities.run())
+        self.worker = asyncio.create_task(self.background())
+
+    async def background(self):
+        await asyncio.gather(self.activities.run(), self.monitor.run())
 
     async def terminate(self):
         # AstrBot 4.30 的 Web 路由随 Context 保留。只回收当前实例注册的回调。
@@ -78,6 +83,7 @@ class QGroupManager(Star):
             await asyncio.gather(worker, return_exceptions=True)
         self.activities.calls.clear()
         self.panel.directory.calls.clear()
+        self.panel.directory.bot_calls.clear()
         self.store.notices.closed = True
 
     async def state(self):
