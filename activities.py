@@ -77,7 +77,7 @@ class Activities:
                     + "\n"
                     + self.daily(bot, gid)
                 )
-                await OneBot(call, gid).request(
+                await OneBot(call, gid, self.store, bot).request(
                     "send_group_msg", message=text, auto_escape=True
                 )
             except Exception as exc:
@@ -106,7 +106,7 @@ class Activities:
         if not state.enabled or actor_rule(self.config, bot, gid, actor):
             return "管理功能未开放"
         cfg = self.store.config(scope)
-        api = OneBot(call, gid)
+        api = OneBot(call, gid, self.store, bot)
         cmd = args[0]
         now = int(time.time())
         if cmd in ("群规", "查看群规"):
@@ -126,7 +126,7 @@ class Activities:
                     scope, actor, "appeal", " ".join(args[1:]), cfg
                 )
                 if (
-                    self.store.config(scope) != cfg
+                    not self.store.unchanged(scope, cfg)
                     or resolve(self.config, bot, gid, "mute") != state
                 ):
                     return
@@ -170,6 +170,7 @@ class Activities:
                     "appeal",
                     f"申诉人 QQ {actor} · {' '.join(args[1:])}",
                     "mute",
+                    public_body=f"成员 QQ {actor} 提交了申诉，请管理员核实。",
                 )
                 return
             return f"申诉已登记 {key}，等待管理员复核"

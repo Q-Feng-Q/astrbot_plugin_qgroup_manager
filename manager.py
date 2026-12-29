@@ -145,7 +145,9 @@ class Manager:
             else None
         )
 
-        api = OneBot(call, gid)
+        api = OneBot(
+            call, gid, getattr(getattr(self, "router", None), "store", None), bot
+        )
 
         def permitted_scope(field):
             entries = config.get(field, [])
@@ -391,6 +393,7 @@ class Manager:
                         "risk",
                         f"申请人 QQ {actor} · " + f"{LABELS[op]}（{args[1]}）",
                         op,
+                        public_body=f"申请人 QQ {actor} · {LABELS[op]}（{args[1]}）",
                     )
                     return None
                 return finish(
@@ -550,7 +553,7 @@ class Manager:
                     scope_id, actor, scene, card, cfg
                 )
                 if (
-                    self.router.store.config(scope_id) != cfg
+                    not self.router.store.unchanged(scope_id, cfg)
                     or policy(op) != state
                     or denied_action()
                 ):
@@ -589,7 +592,7 @@ class Manager:
                     retry,
                     message_id,
                     card_guard=lambda: (
-                        self.router.store.config(scope_id) == cfg
+                        self.router.store.unchanged(scope_id, cfg)
                         and policy(op) == state
                     ),
                 )
@@ -637,7 +640,7 @@ class Manager:
                 verdict, layer = await self.router.p.semantic.content(
                     scope_id, actor, "title", card, cfg
                 )
-                if self.router.store.config(scope_id) != cfg or verdict in (
+                if not self.router.store.unchanged(scope_id, cfg) or verdict in (
                     "deny",
                     "ignore",
                 ):
@@ -697,6 +700,7 @@ class Manager:
                         "risk",
                         f"申请人 QQ {actor} · " + description,
                         op,
+                        public_body=f"申请人 QQ {actor} · {ops.RISK[op]} {target or ''} · 请另一位管理员核对原指令再操作。",
                     )
                     return None
                 return finish(
@@ -733,7 +737,7 @@ class Manager:
             )
             if (
                 policy(op) != state
-                or (cfg and self.router.store.config(f"{bot}:{gid}") != cfg)
+                or (cfg and not self.router.store.unchanged(f"{bot}:{gid}", cfg))
                 or denied_action()
                 or actor_rule(config, bot, gid, actor)
             ):

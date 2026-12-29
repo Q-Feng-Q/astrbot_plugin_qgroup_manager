@@ -13,6 +13,7 @@ from astrbot.api.web import json_response, request
 from .activities import WORDS as ACTIVITY_WORDS
 from .activities import Activities
 from .community import Community
+from .delivery import TOOL_KEY, debugging, tag_result
 from .manager import Manager
 from .mentions import parse, segments
 from .messaging import Private, moderate, quoted
@@ -33,7 +34,7 @@ def _bot_call(event):
     return partial(event.bot.api.call_action, self_id=int(event.get_self_id()))
 
 
-@register(NAME, "Q-Feng-Q", "Q群管理工具", "v0.12.0")
+@register(NAME, "Q-Feng-Q", "Q群管理工具", "v0.13.0")
 class QGroupManager(Star):
     def __init__(self, context: Context, config=None):
         super().__init__(context)
@@ -170,7 +171,7 @@ class QGroupManager(Star):
                 if not state.enabled or state.simulate:
                     return
                 await self.store.changed_membership(
-                    OneBot(call, gid),
+                    OneBot(call, gid, self.store, bot),
                     self.manager,
                     self.config,
                     bot,
@@ -180,6 +181,23 @@ class QGroupManager(Star):
                 )
         except Exception as exc:
             logger.warning(f"群管事件处理失败 {type(exc).__name__}")
+
+    def tagged(self, event, result, source=0):
+        if debugging(self.store, event.get_self_id(), source, event.get_group_id()):
+            return tag_result(result)
+        return result
+
+    def reply(self, event, text, source=0):
+        return self.tagged(event, event.plain_result(text), source)
+
+    @filter.on_decorating_result()
+    async def mark_tool_result(self, event: AstrMessageEvent):
+        # 仅标记实际调用本插件群查询工具的回复，不改其他插件的事件。
+        origin = event.get_extra(TOOL_KEY)
+        if origin and event.get_platform_name() == "aiocqhttp":
+            result = event.get_result()
+            if result and result.is_llm_result():
+                self.tagged(event, result, origin)
 
     @filter.event_message_type(filter.EventMessageType.ALL, priority=2)
     async def private_command(self, event: AstrMessageEvent):
@@ -202,7 +220,9 @@ class QGroupManager(Star):
             )
             or text.split()
         )
+        bot, actor = int(event.get_self_id()), int(event.get_sender_id())
         if receipt(args):
+            source = self.router.source(bot, 0, actor, args)
             reply = await self.router.handle(
                 _bot_call(event),
                 int(event.get_self_id()),
@@ -214,7 +234,7 @@ class QGroupManager(Star):
             if reply:
                 event.should_call_llm(False)
                 event.stop_event()
-                yield event.plain_result(reply)
+                yield self.reply(event, reply, source)
             return
         if (
             not event.is_admin()
@@ -245,6 +265,17 @@ class QGroupManager(Star):
             return
         event.should_call_llm(False)
         event.stop_event()
+        pending = self.private.pending.get((bot, actor))
+        words = text.split(maxsplit=2)
+        source = 0
+        if words[0] in ("确认指挥", "取消指挥") and pending:
+            source = pending[2]
+        elif (
+            words[0] in ("发群消息", "群内提醒")
+            and len(words) > 1
+            and words[1].isdigit()
+        ):
+            source = words[1]
         try:
             result = await self.private.handle(
                 _bot_call(event),
@@ -256,7 +287,10 @@ class QGroupManager(Star):
         except Exception:
             result = "无法处理，请核实目标及协议支持"
         if result:
-            yield event.plain_result(result)
+            current = self.private.pending.get((bot, actor))
+            if current and current is not pending:
+                source = current[2]
+            yield self.reply(event, result, source)
 
     @filter.llm_tool()
     async def qgroup_read(self, event: AstrMessageEvent, query: str):
@@ -279,6 +313,8 @@ class QGroupManager(Star):
             or actor_rule(self.config, bot, gid, actor)
         ):
             return "未授权"
+        if debugging(self.store, bot, gid):
+            event.set_extra(TOOL_KEY, gid)
         if query in ("我的统计", "发言榜") and self.store.config(scope)["stats"]:
             return self.store.report(scope, actor, "日", query == "我的统计")
         if query in ("群信息", "状态"):
@@ -323,6 +359,7 @@ class QGroupManager(Star):
                 args = parse(parts, bot, self.config, manual=True)
         args = self.router.quoted(bot, gid, actor, parts) or args
         if args and receipt(args):
+            source = self.router.source(bot, gid, actor, args)
             reply = await self.router.handle(
                 _bot_call(event),
                 bot,
@@ -334,7 +371,7 @@ class QGroupManager(Star):
             if reply:
                 event.should_call_llm(False)
                 event.stop_event()
-                yield event.plain_result(reply)
+                yield self.reply(event, reply, source)
             return
         if scope not in self.config.get("enabled_groups", []):
             return
@@ -348,7 +385,7 @@ class QGroupManager(Star):
             try:
                 reply = await moderate(
                     self.manager,
-                    OneBot(_bot_call(event), gid),
+                    OneBot(_bot_call(event), gid, self.store, bot),
                     self.config,
                     bot,
                     actor,
@@ -358,7 +395,7 @@ class QGroupManager(Star):
                 )
             except Exception:
                 reply = "无法读取原消息，请核实机器人权限和协议支持"
-            yield event.plain_result(reply)
+            yield self.reply(event, reply)
             return
         if args is None:
             if scope in self.config.get("enabled_groups", []):
@@ -373,7 +410,7 @@ class QGroupManager(Star):
                         event.message_str or "",
                     )
                     if note:
-                        yield event.plain_result(note)
+                        yield self.reply(event, note)
                 except Exception as exc:
                     logger.warning(f"群管规则处理失败 {type(exc).__name__}")
             return
@@ -393,7 +430,7 @@ class QGroupManager(Star):
             except Exception:
                 reply = "请检查指令参数、群权限和协议支持"
             if reply:
-                yield event.plain_result(reply)
+                yield self.reply(event, reply)
             return
         if args[0] in ("发言榜", "我的统计", "群聊统计", "群统计"):
             if not resolve(self.config, bot, gid, "stats").enabled or actor_rule(
@@ -410,15 +447,15 @@ class QGroupManager(Star):
                 except Exception:
                     rank = 0
                 if rank < 2:
-                    yield event.plain_result("仅本群群主或管理员可查看群聊统计")
+                    yield self.reply(event, "仅本群群主或管理员可查看群聊统计")
                     return
                 if not self.store.config(scope)["stats"]:
-                    yield event.plain_result("本群未开启统计")
+                    yield self.reply(event, "本群未开启统计")
                     return
                 periods = {"7天": 7, "近7天": 7, "30天": 30, "近30天": 30}
                 days = periods.get("".join(args[1:]) or "7天")
                 if not days:
-                    yield event.plain_result("请使用 群聊统计 或 群聊统计 30天")
+                    yield self.reply(event, "请使用 群聊统计 或 群聊统计 30天")
                     return
                 data = await asyncio.to_thread(snapshot, self.store, scope, days)
                 try:
@@ -427,7 +464,7 @@ class QGroupManager(Star):
                     )
                 except Exception:
                     result = event.plain_result(summary(data))
-                yield result
+                yield self.tagged(event, result)
                 return
             if self.store.config(scope)["stats"]:
                 reply = self.store.report(
@@ -459,11 +496,11 @@ class QGroupManager(Star):
                         )
                     except Exception:
                         result = event.plain_result(reply)
-                    yield result
+                    yield self.tagged(event, result)
                     return
             else:
                 reply = "本群未开启统计"
-            yield event.plain_result(reply)
+            yield self.reply(event, reply)
             return
         reply = await self.manager.handle(
             _bot_call(event),
@@ -477,4 +514,4 @@ class QGroupManager(Star):
             lambda provider, word: self.semantic.ask(scope, actor, "verb", word),
         )
         if reply:
-            yield event.plain_result(reply)
+            yield self.reply(event, reply)

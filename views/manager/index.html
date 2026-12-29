@@ -15,13 +15,14 @@
 </header>
 <aside>
   <div class="caption">工作空间</div><nav id="tabs"></nav>
+  <select id="mobileGroups" aria-label="选择已开启管理的群聊"></select>
   <div class="caption groupcap">已开启管理<button id="sync" aria-label="发现群聊" title="发现群聊"></button></div>
   <div class="search"><input id="search" placeholder="搜索群名或群号" aria-label="搜索群名或群号"></div>
   <div id="groups"></div>
-  <div class="sidefoot">AstrBot <span>v0.12.0</span></div>
+  <div class="sidefoot">AstrBot <span>v0.13.0</span></div>
 </aside>
 <main>
-  <div class="heading"><div><h1 id="title">群管概览</h1><p id="sub">正在连接 AstrBot…</p></div><select id="scope" aria-label="切换管理范围"></select></div>
+  <div class="heading"><div><h1 id="title">群管概览</h1><p id="sub">正在连接 AstrBot…</p></div><div id="groupTools"></div><select id="scope" aria-label="切换管理范围"></select></div>
   <div id="status" role="status" hidden></div>
   <section id="directory" class="box" hidden>
     <div class="boxhead">
@@ -38,16 +39,14 @@
     <div id="pagination" hidden></div>
   </section>
   <section id="home"></section>
+  <section id="library" hidden></section>
   <section id="settings" hidden>
-    <div id="categories"></div>
-    <div class="box"><div class="boxhead"><h2 id="sectionName"></h2><span id="revision"></span></div><div id="fields"></div></div>
-    <details class="box"><summary>配置备份与版本恢复</summary>
-      <div class="actions"><button id="export">导出配置</button><button id="importBtn">导入预览</button><input type="file" id="import" accept=".json" hidden><select id="versions" aria-label="历史版本"></select><button id="reset">规则恢复继承</button></div>
-    </details>
-    <footer hidden><button id="dirty" class="link" aria-label="查看未保存修改"></button><button id="discard">撤销修改</button><button id="save" class="primary">保存配置</button></footer>
+    <div id="categories" role="group" aria-label="本群设置分类"></div>
+    <div id="fields"></div>
+    <footer hidden><button id="dirty" class="link" aria-label="查看未保存修改"></button><button id="discard">撤销修改</button><button id="save" class="primary">保存本群</button></footer>
   </section>
   <section id="test" class="box" hidden>
-    <div class="boxhead"><h2>模拟校验</h2><button id="back" class="link">返回规则中心</button></div>
+    <div class="boxhead"><h2>检查规则</h2><button id="back" class="link">返回本群</button></div>
     <div class="tester">
       <label class="full">校验场景<select id="scenario"><option value="message">群消息</option><option value="join">入群回答</option><option value="card">群名片</option><option value="title">头衔</option><option value="appeal">申诉</option></select></label>
       <label>发言人 QQ<input id="actor" value="123456"></label><label>窗口内消息数<input type="number" value="1" min="1" id="count"></label><label>北京时间<input type="time" value="12:00" id="clock"></label>

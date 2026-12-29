@@ -5,6 +5,7 @@ import logging
 import time
 from datetime import datetime, timedelta, timezone
 
+from .delivery import same_rules
 from .policy import group_scopes
 
 log = logging.getLogger(__name__)
@@ -132,11 +133,11 @@ class Monitor:
             if kind == "message":
                 if (
                     item[4] is not None
-                    and item[5] == cfg
+                    and same_rules(cfg, item[5])
                     and (item[7] or scope in self.p.config.get("semantic_groups", []))
                 ):
                     return "mute"
-            elif item[7] == cfg:
+            elif same_rules(cfg, item[7]):
                 return item[6] if kind == "command" else item[5]
         return None
 
@@ -166,7 +167,7 @@ class Monitor:
             return (
                 time.time() < expires
                 and self.authorized(bot, gid, op)
-                and self.store.config(scope) == cfg
+                and self.store.unchanged(scope, cfg)
                 and self.pending(bot, gid, key, kind, cfg) == op
             )
 

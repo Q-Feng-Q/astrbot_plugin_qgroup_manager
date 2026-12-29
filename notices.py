@@ -159,7 +159,7 @@ class Notices:
                 and state.enabled
                 and not state.simulate
                 and scope in config.get("auto_groups", [])
-                and self.store.config(scope) == cfg
+                and self.store.unchanged(scope, cfg)
             )
 
         try:

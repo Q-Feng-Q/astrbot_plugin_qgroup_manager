@@ -265,7 +265,12 @@ class Private:
                 return "编号错误或已过期"
             _, _, gid, uid, op, params = item
             self.pending.pop((bot, actor))
-            api = OneBot(call, gid)
+            api = OneBot(
+                call,
+                gid,
+                getattr(getattr(self.manager, "router", None), "store", None),
+                bot,
+            )
             if gid:
                 state = resolve(self.config, bot, gid, op)
                 if (

@@ -9,6 +9,8 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+from .delivery import has_review
+
 BEHAVIOR = {"night": "宵禁", "flood": "刷屏", "repeated": "重复消息"}
 DEFAULTS = {
     "points_enabled": False,
@@ -123,9 +125,7 @@ def reserve(db, scope, uid, cfg, state, reason, result, approved=False):
             if score >= cfg["points_review"] and not approved:
                 if any(u == uid and r == "review" for u, r, _ in previous):
                     result = "limited"
-                elif cfg["message_human"] and (
-                    cfg["review_group"] or cfg["review_users"]
-                ):
+                elif cfg["message_human"] and has_review(cfg):
                     result = "review"
                 else:
                     result = "held"

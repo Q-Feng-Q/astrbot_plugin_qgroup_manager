@@ -5,6 +5,7 @@ import re
 import secrets
 import time
 
+from .delivery import destinations
 from .monitor import ReminderLog
 from .onebot import OneBot
 from .operations import safe
@@ -32,6 +33,38 @@ def receipt(args):
         and args[0] in DECISIONS
         and re.fullmatch("[0-9a-f]{10,12}", args[1])
     )
+
+
+def review_text(kind, gid, dest, key, body, public_body=None):
+    """同群默认只显示安全摘要，私聊或指定审核群可查看复核详情。"""
+    if kind in ("reminder", "role_watch"):
+        title = "审核即将到期" if kind == "reminder" else "机器人权限异常"
+        return f"【{title}】来源群 {gid}\n{safe(body, 420)}"
+    if kind == "alert":
+        return "【处罚暂停】" + safe(body, 420)
+    local = dest == -gid
+    detail = (public_body or "请群主或管理员核对原请求。") if local else body
+    title = {
+        "join": "入群审核",
+        "join_result": "入群审核结果",
+        "appeal": "申诉复核",
+        "risk": "操作审批",
+        "message": "群消息复核",
+        "command": "指令复核",
+        "card": "名片审核",
+    }[kind]
+    source = "" if local else f"来源群 {gid}\n"
+    message = f"【{title}】{source}{safe(detail, 520)}"
+    if kind == "join_result":
+        return message
+    prefix = "@机器人 " if dest < 0 else ""
+    if kind == "appeal":
+        command, hint = "处理申诉", "24 小时内复核，不自动解除处罚"
+        quote = "「处理申诉」"
+    else:
+        command, hint = "批准", "15 分钟内有效，可将批准换成拒绝或忽略"
+        quote = "「批准」「拒绝」或「忽略」"
+    return f"{message}\n{prefix}{command} {key}\n{hint}\n可直接引用本条回复{quote}"
 
 
 class Router:
@@ -67,11 +100,22 @@ class Router:
 
     def targets(self, bot, gid):
         cfg = self.store.current(f"{bot}:{gid}")[1]
-        result = {int(x) for x in cfg.get("review_users", []) if int(x) != bot}
-        group = cfg.get("review_group")
-        if group and int(group) != gid:
-            result.add(-int(group))
-        return result
+        return destinations(cfg, bot, gid)
+
+    def source(self, bot, chat, actor, args):
+        """响应跨群或私聊回执时，沿用发起审核的群的调试设置。"""
+        if args[0] in ("违规记录", "纠正误判"):
+            return (
+                int(args[1])
+                if len(args) == 3 and re.fullmatch("[1-9][0-9]{4,11}", args[1])
+                else 0
+            )
+        with self.store.db() as db:
+            row = db.execute(
+                "SELECT gid FROM routes WHERE bot=? AND ticket=? AND dest=?",
+                (bot, args[1], -chat if chat else actor),
+            ).fetchone()
+        return row[0] if row else 0
 
     def permitted(self, bot, gid, op):
         state = resolve(self.p.config, bot, gid, op)
@@ -127,6 +171,7 @@ class Router:
             "command",
             f"申请人 QQ {actor} · 未识别动词「{word}」 · 候选指令 {command} · 批准只返回标准写法，不执行操作",
             op,
+            public_body=f"申请人 QQ {actor} · 请核对原指令，批准只返回标准写法。",
         )
 
     def decide_command(self, bot, gid, actor, key, decision):
@@ -137,7 +182,7 @@ class Router:
         if (
             actor in (requester, target)
             or not self.permitted(bot, gid, op)
-            or self.store.config(f"{bot}:{gid}") != cfg
+            or not self.store.unchanged(f"{bot}:{gid}", cfg)
             or actor_rule(self.p.config, bot, gid, requester)
         ):
             return "不能自批或配置已变化"
@@ -176,6 +221,7 @@ class Router:
             "card",
             f"申请人 QQ {actor} · 目标 QQ {target} · 新名片 {value}",
             op,
+            public_body=f"申请人 QQ {actor} · 目标 QQ {target} · 请核对原名片修改请求。",
         )
 
     async def decide_card(self, call, bot, gid, key, actor, decision, valid):
@@ -188,7 +234,7 @@ class Router:
             return (
                 valid()
                 and self.permitted(bot, gid, op)
-                and self.store.config(f"{bot}:{gid}") == cfg
+                and self.store.unchanged(f"{bot}:{gid}", cfg)
             )
 
         if actor in (target, requester) or not guard():
@@ -290,11 +336,12 @@ class Router:
             "message",
             body,
             "mute",
+            public_body=f"发言人 QQ {uid} · 请核对原消息。{effect}，拒绝表示正常。",
             guard=lambda: (
                 key in self.flags
                 and self.flags[key][4] is not None
                 and time.time() < now + 900
-                and self.store.config(scope) == cfg
+                and self.store.unchanged(scope, cfg)
                 and scope in self.p.config.get("auto_groups", [])
                 and (behavior or scope in self.p.config.get("semantic_groups", []))
             ),
@@ -314,7 +361,7 @@ class Router:
                 and actor != uid
                 and scope in self.p.config.get("auto_groups", [])
                 and (behavior or scope in self.p.config.get("semantic_groups", []))
-                and self.store.config(scope) == cfg
+                and self.store.unchanged(scope, cfg)
                 and resolve(self.p.config, bot, gid, "mute") == state
                 and self.permitted(bot, gid, "mute")
             )
@@ -393,8 +440,9 @@ class Router:
         snapshot=None,
         only_dest=None,
         guard=None,
+        public_body=None,
     ):
-        api = OneBot(call, gid)
+        api = OneBot(call, gid, self.store, bot)
         ttl = 86400 if kind == "appeal" else 900
         expires = int(time.time()) + ttl
         if kind == "join" and key in self.p.review.pending:
@@ -449,40 +497,12 @@ class Router:
                     return
                 if guard and not guard():
                     return
-                if kind in ("reminder", "role_watch"):
-                    title = "审核即将到期" if kind == "reminder" else "机器人权限异常"
-                    message = f"【{title}】来源群 {gid}\n{safe(body, 420)}"
-                elif kind == "alert":
-                    message = "【处罚暂停】" + body
-                elif kind == "join_result":
-                    if (
-                        not self.p.review.enabled(bot, gid)
-                        or self.store.config(f"{bot}:{gid}") != snapshot
-                    ):
-                        return
-                    message = f"【入群审核结果】来源群 {gid}\n{safe(body, 520)}"
-                else:
-                    title = {
-                        "join": "入群审核",
-                        "appeal": "申诉复核",
-                        "risk": "操作审批",
-                        "message": "群消息复核",
-                        "command": "指令复核",
-                        "card": "名片审核",
-                    }[kind]
-                    prefix = "@机器人 " if dest < 0 else ""
-                    cmd = ("处理申诉 " if kind == "appeal" else "批准 ") + (key or "")
-                    hint = (
-                        "24 小时内复核，不自动解除处罚"
-                        if kind == "appeal"
-                        else "15 分钟内有效，可将批准换成拒绝或忽略"
-                    )
-                    message = f"【{title}】来源群 {gid}\n{safe(body, 520)}\n{prefix}{cmd}\n{hint}"
-                    message += "\n可直接引用本条回复" + (
-                        "「处理申诉」"
-                        if kind == "appeal"
-                        else "「批准」「拒绝」或「忽略」"
-                    )
+                if kind == "join_result" and (
+                    not self.p.review.enabled(bot, gid)
+                    or not self.store.unchanged(f"{bot}:{gid}", snapshot)
+                ):
+                    return
+                message = review_text(kind, gid, dest, key, body, public_body)
                 if dest < 0:
                     result = await api.call_private(
                         "send_group_msg",

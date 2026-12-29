@@ -35,53 +35,63 @@ def build(path, version):
 
 
 async def check_group_management(ctx, request, legacy):
-    """真实 aiocqhttp 路由 + 两条本地替代 WebSocket，绝不连接 QQ。"""
-    from aiocqhttp import CQHttp, Event
-    from aiocqhttp.api_impl import ResultStore
-    from astrbot.core.platform.sources.aiocqhttp.aiocqhttp_platform_adapter import (
-        AiocqhttpAdapter,
-    )
-
-    sent = []
-
-    class Socket:
-        def __init__(self, bot):
-            self.bot = bot
-
-        async def send(self, message):
-            payload = json.loads(message)
-            action, params = payload["action"], payload["params"]
-            assert params["self_id"] == self.bot
-            if action == "get_login_info":
-                data = {"user_id": self.bot, "nickname": f"机器人{self.bot}"}
-            elif action == "get_group_list":
-                data = [{"group_id": 12345, "group_name": "联调群"}]
-            elif action == "send_group_msg":
-                sent.append(params)
-                data = {"message_id": 123}
-            else:
-                assert action == "get_group_member_info"
-                assert params["user_id"] == self.bot and params["group_id"] == 12345
-                data = dict(params, role="owner" if self.bot == 10001 else "member")
-            asyncio.get_running_loop().call_soon(
-                ResultStore.add,
-                dict(status="ok", retcode=0, data=data, echo=payload["echo"]),
-            )
-
-    adapter = object.__new__(AiocqhttpAdapter)
-    adapter.metadata = SimpleNamespace(name="aiocqhttp", id="local")
-    adapter.bot = CQHttp(import_name="aiocqhttp")
-    adapter.bot._wsr_api_clients.update(
-        {str(bot): Socket(bot) for bot in (10001, 10002)}
-    )
-    ctx.platform_manager.platform_insts = [adapter]
+    """可选协议测试，默认只走本地 AstrBot 插件接口。"""
     a, b = "10001:12345", "10002:12345"
-    view = (await request(dict(action="sync", scope="*")))["data"]
-    assert view["directory"]["entries"] == {a: "联调群", b: "联调群"}
-    assert list(view["groups"]) == ["*"]
-    roles = await request(dict(action="roles", scope="*", scopes=[a, b]))
-    assert roles["data"] == {a: "owner", b: "member"}
-    result = await request(dict(action="manage", scope=a, enabled=True, role="owner"))
+    with_adapter = bool(os.getenv("QGM_TEST_DISCOVERY"))
+    if with_adapter:
+        from aiocqhttp import CQHttp, Event
+        from aiocqhttp.api_impl import ResultStore
+        from astrbot.core.platform.sources.aiocqhttp.aiocqhttp_platform_adapter import (
+            AiocqhttpAdapter,
+        )
+
+        sent = []
+
+        class Socket:
+            def __init__(self, bot):
+                self.bot = bot
+
+            async def send(self, message):
+                payload = json.loads(message)
+                action, params = payload["action"], payload["params"]
+                assert params["self_id"] == self.bot
+                if action == "get_login_info":
+                    data = {"user_id": self.bot, "nickname": f"机器人{self.bot}"}
+                elif action == "get_group_list":
+                    data = [{"group_id": 12345, "group_name": "联调群"}]
+                elif action == "send_group_msg":
+                    sent.append(params)
+                    data = {"message_id": 123}
+                else:
+                    assert action == "get_group_member_info"
+                    assert params["user_id"] == self.bot and params["group_id"] == 12345
+                    data = dict(params, role="owner" if self.bot == 10001 else "member")
+                asyncio.get_running_loop().call_soon(
+                    ResultStore.add,
+                    dict(status="ok", retcode=0, data=data, echo=payload["echo"]),
+                )
+
+        adapter = object.__new__(AiocqhttpAdapter)
+        adapter.metadata = SimpleNamespace(name="aiocqhttp", id="local")
+        adapter.bot = CQHttp(import_name="aiocqhttp")
+        adapter.bot._wsr_api_clients.update(
+            {str(bot): Socket(bot) for bot in (10001, 10002)}
+        )
+        ctx.platform_manager.platform_insts = [adapter]
+        view = (await request(dict(action="sync", scope="*")))["data"]
+        assert view["directory"]["entries"] == {a: "联调群", b: "联调群"}
+        assert list(view["groups"]) == ["*"]
+        roles = await request(dict(action="roles", scope="*", scopes=[a, b]))
+        assert roles["data"] == {a: "owner", b: "member"}
+        result = await request(
+            dict(action="manage", scope=a, enabled=True, role="owner")
+        )
+    else:
+        # 只在临时目录内配置一个无连接的群，验证实际的插件接口和持久化。
+        plugin = ctx.get_registered_star(NAME).star_cls
+        plugin.config["enabled_groups"] = [a]
+        plugin.config.save_config()
+        result = await request()
     assert result["data"]["stop"] and result["data"]["simulate"]
     assert result["data"]["groups"][a]["effective"]["stats"]
     current = result["data"]["groups"][a]
@@ -105,7 +115,10 @@ async def check_group_management(ctx, request, legacy):
             values={"welcome": "不能全局发送"},
         )
     )
-    assert global_save["status"] == "error"
+    # 面板业务校验通过 data.error 显示原因，接口调用本身正常返回。
+    assert global_save["data"]["error"] == "请先选择具体群，再设置群内通知"
+    assert plugin.store.current("*")[0] == result["data"]["groups"]["*"]["rev"]
+    assert plugin.store.config("*")["welcome"] == ""
     preset = result["data"]["rule_templates"]["general"]
     quoted = await request(
         dict(
@@ -137,6 +150,25 @@ async def check_group_management(ctx, request, legacy):
     if not legacy:
         assert plugin.store.config(a)["notice_cooldown"] == 25
         assert plugin.store.config(a)["words"] == ["保留已有规则"]
+    if not with_adapter:
+        current = per_group["data"]["groups"][a]
+        assert "history" not in current
+        assert current["effective"]["review_users"] == []
+        assert current["effective"]["debug_mode"] is False
+        assert plugin.router.targets(10001, 12345) == {-12345}
+        update = await request(
+            dict(
+                action="save",
+                scope=a,
+                rev=current["rev"],
+                values=current["values"]
+                | {"debug_mode": True, "review_mode": "current"},
+            )
+        )
+        assert update["status"] == "ok"
+        assert not plugin.store.config(b)["debug_mode"]
+        print("分群配置、模板引用、默认审核目标和调试开关检查通过")
+        return
     notice = Event(
         dict(
             post_type="notice",
@@ -298,6 +330,9 @@ async def verify(root):
             assert "友善交流" in reloaded["group_rules"]
             assert len(reloaded["fixed_rules"]) == 6
             assert not reloaded["punish"] and not reloaded["recall"]
+            if not os.getenv("QGM_TEST_DISCOVERY"):
+                assert reloaded["debug_mode"] and reloaded["review_mode"] == "current"
+                assert reloaded["review_users"] == []
             disabled = await request(
                 dict(action="manage", scope="10001:12345", enabled=False)
             )

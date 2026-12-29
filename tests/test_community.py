@@ -616,7 +616,10 @@ class Suite(unittest.IsolatedAsyncioTestCase):
             clock="12:00",
             use_model=True,
         )
+        self.assertIn("本群", (await self.panel.action(args))["human"])
+        args["values"]["review_mode"] = "none"
         self.assertIn("未配置接收人", (await self.panel.action(args))["human"])
+        args["values"].pop("review_mode")
         args["values"]["review_group"] = "88888"
         self.config["dry_run"] = True
         self.assertIn("模拟模式", (await self.panel.action(args))["human"])
@@ -1013,7 +1016,7 @@ class Suite(unittest.IsolatedAsyncioTestCase):
     async def test_route_settings(self):
         for scope, values in [
             ("*", {"review_group": "77777"}),
-            (self.scope, {"review_group": "12345"}),
+            (self.scope, {"review_mode": "custom", "review_group": ""}),
             (self.scope, {"review_users": ["10002", "10002"]}),
         ]:
             self.assertRaises(ValueError, self.store.save, scope, 0, values)

@@ -9,6 +9,7 @@ from contextlib import closing, contextmanager
 from datetime import datetime, timedelta, timezone
 
 from . import discipline, insights
+from .delivery import has_review, same_rules
 from .discipline import BEHAVIOR
 from .fixed import first, validate_rules
 from .notices import DEFAULTS as NOTICE_DEFAULTS
@@ -37,7 +38,7 @@ def resolve_fallback(cfg, scene, verdict):
 
 
 def fallback(cfg, scene):
-    if cfg[scene + "_human"] and (cfg["review_group"] or cfg["review_users"]):
+    if cfg[scene + "_human"] and has_review(cfg):
         return "human"
     return cfg[scene + "_default"]
 
@@ -67,6 +68,8 @@ DEFAULT = dict(
     llm_rules=[],
     join_llm_rules=[],
     llm_all=False,
+    debug_mode=False,
+    review_mode="auto",
     review_group="",
     review_users=[],
     review_reminder=0,
@@ -147,6 +150,10 @@ def validate(data, *, partial=False):
     ):
         raise ValueError("默认方式需为放行、拒绝或忽略")
     targets = row["review_users"]
+    if row["review_mode"] not in ("auto", "current", "custom", "none"):
+        raise ValueError("审核通知方式无效")
+    if not partial and row["review_mode"] == "custom" and not row["review_group"]:
+        raise ValueError("请选择审核群或填写群号")
     if (
         len(targets) > 20
         or len(set(targets)) != len(targets)
@@ -316,7 +323,7 @@ class Community:
             if (
                 can_mute
                 and state == resolve(config, bot, api.group, "mute")
-                and cfg == self.config(scope)
+                and self.unchanged(scope, cfg)
                 and scope in config.get("auto_groups", [])
             ):
                 result = await manager.invoke_status(
@@ -396,17 +403,19 @@ class Community:
             shared | (json.loads(rows.get(scope, "{}")) if scope != "*" else {})
         )
 
+    def unchanged(self, scope, previous):
+        return same_rules(self.config(scope), previous)
+
     def save(self, scope, rev, data):
         validate(data, partial=scope != "*")
         if scope == "*" and data.keys() & NOTICE_DEFAULTS.keys():
             raise ValueError("请先选择具体群，再设置群内通知")
         if scope == "*" and any(k.startswith("review_") and v for k, v in data.items()):
             raise ValueError("请为每个群单独配置审核通知")
-        if scope != "*" and (
-            data.get("review_group") == scope.split(":")[-1]
-            or scope.split(":")[0] in data.get("review_users", [])
-        ):
-            raise ValueError("不能将原群或机器人自身设为审核目标")
+        if scope == "*" and data.get("debug_mode"):
+            raise ValueError("请为每个群单独设置调试模式")
+        if scope != "*" and scope.split(":")[0] in data.get("review_users", []):
+            raise ValueError("不能将机器人自身设为审核 QQ")
         if scope != "*" and not re.fullmatch(r"[1-9]\d*:[1-9]\d*", scope):
             raise ValueError("群范围无效")
         with self.db() as db:
@@ -566,7 +575,7 @@ class Community:
                     not state.simulate
                     and hasattr(self, "router")
                     and scope in config.get("auto_groups", [])
-                    and self.config(scope) == cfg
+                    and self.unchanged(scope, cfg)
                 ):
                     await self.router.flag(
                         call,
@@ -617,7 +626,7 @@ class Community:
                 def guard():
                     return (
                         candidate(config, scope, text, cfg["llm_all"])
-                        and self.config(scope) == cfg
+                        and self.unchanged(scope, cfg)
                         and resolve(config, bot, gid, "mute") == state
                     )
 
@@ -646,7 +655,7 @@ class Community:
                     and scope in config.get("auto_groups", [])
                     and candidate(config, scope, text, cfg["llm_all"])
                     and resolve(config, bot, gid, "mute") == state
-                    and self.config(scope) == cfg
+                    and self.unchanged(scope, cfg)
                 ):
                     await self.router.flag(
                         call, bot, gid, uid, mid, text, LABELS[verdict], cfg, state
@@ -684,7 +693,7 @@ class Community:
         require_semantic=False,
     ):
         scope = f"{bot}:{gid}"
-        api = OneBot(call, gid)
+        api = OneBot(call, gid, self, bot)
         result = "observed"
         member = None
         recalled = False
@@ -715,7 +724,7 @@ class Community:
             return (
                 guard()
                 and resolve(config, bot, gid, "mute") == state
-                and self.config(scope) == cfg
+                and self.unchanged(scope, cfg)
                 and (scope in config.get("auto_groups", [])) == auto
             )
 
@@ -744,7 +753,7 @@ class Community:
         if (
             result == "tripped"
             and hasattr(self, "router")
-            and self.config(scope) == cfg
+            and self.unchanged(scope, cfg)
         ):
             await self.router.alert(call, bot, gid, cfg["fuse_minutes"])
         if result == "pending":
@@ -838,19 +847,20 @@ class Community:
                 db, scope, uid, cfg, state, reason, result, approved
             )
 
-    def snapshot(self, scopes):
+    def snapshot(self, scopes, *, include_history=True):
         output = {}
         with self.db() as db:
             for scope in ["*", *scopes]:
-                rev, values = self.current(scope)
+                rev, values = self.current(scope, db)
                 item = dict(rev=rev, values=values, effective=self.config(scope))
-                item["history"] = [
-                    (r, json.loads(s))
-                    for r, s in db.execute(
-                        "SELECT rev,data FROM settings WHERE scope=? ORDER BY rev DESC LIMIT 8",
-                        (scope,),
-                    )
-                ]
+                if include_history:
+                    item["history"] = [
+                        (r, json.loads(s))
+                        for r, s in db.execute(
+                            "SELECT rev,data FROM settings WHERE scope=? ORDER BY rev DESC LIMIT 8",
+                            (scope,),
+                        )
+                    ]
                 if scope != "*":
                     active = db.execute(
                         "SELECT until FROM breakers WHERE scope=? AND until>?",

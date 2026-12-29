@@ -243,7 +243,13 @@ class Storage(unittest.TestCase):
 
     def test_hold_and_expiry(self):
         cfg = validate(
-            dict(points_enabled=True, points_hours=1, points_mute=2, points_review=3)
+            dict(
+                points_enabled=True,
+                points_hours=1,
+                points_mute=2,
+                points_review=3,
+                review_mode="none",
+            )
         )
         self.assertEqual(self.reserve(cfg, "night", "warning").score, 1)
         self.assertEqual(self.reserve(cfg, status="warning").result, "held")

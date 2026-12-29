@@ -2,18 +2,22 @@
 
 import asyncio
 
+from .delivery import tagged_params
+
 RANK = {"owner": 3, "admin": 2, "member": 1}
 
 
 class OneBot:
-    def __init__(self, call, group):
+    def __init__(self, call, group, store=None, bot=None):
         self.call = call
         self.group = group
+        self.store, self.bot = store, bot
 
     async def request(self, action, **params):
         return await self.call_private(action, group_id=self.group, **params)
 
     async def call_private(self, action, **params):
+        params = tagged_params(self.store, self.bot, self.group, action, params)
         result = await asyncio.wait_for(self.call(action, **params), timeout=10)
         if isinstance(result, dict) and (
             result.get("retcode", 0) != 0 or result.get("status", "ok") != "ok"
@@ -36,7 +40,9 @@ class OneBot:
             return False
         if query:
             return True
-        return await self.rank(target) < min(4 if superuser else sender, await self.rank(bot))
+        return await self.rank(target) < min(
+            4 if superuser else sender, await self.rank(bot)
+        )
 
     async def change(self, op, target, seconds, card):
         if op in ("mute", "release"):

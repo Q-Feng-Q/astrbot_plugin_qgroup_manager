@@ -5,6 +5,7 @@ import sqlite3
 from contextlib import closing
 
 from .community import DEFAULT, check, fallback, resolve_fallback, validate
+from .delivery import has_review, review_mode
 from .discovery import Directory
 from .fixed import ACTIONS, TEMPLATES, explain, first
 from .notices import DEFAULTS as NOTICE_DEFAULTS
@@ -28,11 +29,7 @@ class Panel:
             issue = (
                 "人工复核已关闭"
                 if not cfg[scene + "_human"]
-                else (
-                    "未配置接收人"
-                    if not cfg["review_group"] and not cfg["review_users"]
-                    else "按本群策略"
-                )
+                else ("未配置接收人" if not has_review(cfg) else "按本群策略")
             )
             return (
                 issue
@@ -50,7 +47,11 @@ class Panel:
             return "当前为模拟模式，不推送"
         if scene in ("message", "join") and scope not in config.get("auto_groups", []):
             return "本群未加入 auto_groups，不推送"
-        return "转 QQ 人工复核，实际投递时校验权限"
+        mode = review_mode(cfg)
+        location = {"current": "本群", "custom": "指定审核群", "none": "指定 QQ"}[mode]
+        if mode != "none" and cfg.get("review_users"):
+            location += "及指定 QQ"
+        return f"转 QQ 人工复核 · {location}，实际投递时校验权限"
 
     async def join_preview(self, scope, cfg, uid, text, use_model):
         from .semantics import LABELS
@@ -228,7 +229,7 @@ class Panel:
         p = self.plugin
         p.review.expire()
         scopes, invalid = group_scopes(p.config)
-        groups = p.store.snapshot(scopes)
+        groups = p.store.snapshot(scopes, include_history=False)
         # 急停期间也能发现配置冲突。只读计算，不向外暴露供应商或配置原文。
         check_config = {**p.config, "emergency_stop": False}
         daily = p.config.get("model_daily", 30)

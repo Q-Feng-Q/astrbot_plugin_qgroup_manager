@@ -36,9 +36,10 @@ const run=fn=>async()=>{try{await fn()}catch(e){note(e.message||'操作失败')}
 function button(text,fn,cls=''){const b=node('button',text,cls);b.type='button';b.onclick=run(fn);return b}
 paths.directory=paths.users
 paths.notices='M18 8a6 6 0 1 0-12 0c0 6-3 7-3 9h18c0-2-3-3-3-9M10 21h4'
-const pages={home:'工作台',directory:'群聊管理',dashboard:'群聊统计',settings:'群设置',notices:'群内通知',test:'规则试跑',audit:'操作审计'}
+paths.library=paths.folder
+const pages={home:'工作台',directory:'群聊管理',dashboard:'群聊统计',library:'通用模板库',audit:'操作审计'}
 const noticeKinds={
- welcome:['入群欢迎','成员实际加入后发送，审核详情仅供审核人员查看。','add'],
+ welcome:['入群欢迎','成员实际入群后发送，可以引用本群群规。','add'],
  farewell:['退群提示','离群后无法提及该成员，查不到昵称时使用 QQ 号。','users'],
  newcomer_notice:['新人禁言','新人禁言成功后发送。已开启欢迎语时合为一条。','clock'],
  warning_notice:['违规警告','未达到处罚次数时提醒，也可单独开启警告。仅记录模式不提醒。','chat'],
@@ -48,14 +49,11 @@ for(const [key,[name]] of Object.entries(noticeKinds)){
  labels[key]=name+'文案';labels[key+'_enabled']=name+'开关'
 }
 Object.assign(labels,{notice_cooldown:'警告合并间隔',join_result_notice:'入群审核结果回执',group_rules:'公开群规'})
-let noticeKind='welcome'
+Object.assign(labels,{debug_mode:'调试模式',review_mode:'群通知位置'})
 const scenes={message:'群消息',join:'入群申请',card:'群名片',title:'头衔',appeal:'申诉',command:'未知管理动词'}
-const sceneKeys={}
 for(const [key,title] of Object.entries(scenes)){
- sceneKeys[key]=[]
  for(const [suffix,caption] of Object.entries({model:'LLM 匹配',human:'QQ 人工复核',default:'默认方式'})){
   const id=key+'_'+suffix
-  sceneKeys[key].push(id)
   labels[id]=title+' · '+caption
  }
  if(['card','title','appeal'].includes(key)){
@@ -71,19 +69,9 @@ Object.assign(labels,{
  points_mute:'禁言门槛（分）',points_review:'人工复核门槛（分）',
  review_reminder:'到期前提醒（分钟）',review_role_watch:'机器人权限异常提醒'
 })
-const sections=[
- ['规则模板','group_rules'],
- ['消息风控','builtin words exempt llm_all llm_rules','message'],
- ['固定规则',''],
- ['内容审核','','join'],
- ['行为检测','flood window duplicate_limit night behavior_action fuse_limit fuse_minutes punish recall escalate repeat seconds votes'],
- ['违规积分','points_enabled points_hours points_content points_behavior points_mute points_review'],
- ['操作授权','','command'],
- ['审核通知','review_group review_users review_reminder review_role_watch'],
- ['默认处理策略','failure_policy quota_policy sensitive_policy delivery_policy timeout_policy'],
- ['发言统计','stats period milestone report_at']
-]
-let contentScene='join'
+const sections=['入群规则','内容审核','审核通知','群管理']
+const modeOptions={current:'本群',custom:'指定群',none:'不发群聊'}
+choices.review_mode={...modeOptions,auto:'自动判断'}
 const hints={fuse_limit:'同群一分钟内最多 1 至 3 次消息处罚。超出后暂停消息撤回和禁言，并通知审核会话。',fuse_minutes:'1 至 60 分钟，到期自动恢复。',card_default:'放行只允许本次名片修改，仍须通过权限校验。',title_default:'放行只通过内容检查，不代替高风险审批。',appeal_default:'放行表示受理后转交管理员，不自动解禁。',command_default:'放行仅提示标准命令，不直接执行。',message_default:'拒绝会按处罚设置处理。',join_default:'放行会尝试同意申请，请谨慎设置。',llm_all:'关闭时仅检查含预筛词的群消息。开启后检查所有未命中硬规则的文本，可能增加模型费用与审核通知。',llm_rules:'每行一条，最多 12 条。允许则放行，拒绝按消息防护设置处理。',join_llm_rules:'仅规则优先模式生效。允许仍需满足等级门槛，拒绝将直接拒绝申请。',review_group:'请输入一个独立的管理群号，机器人需要加入该群。',review_users:'每行一个 QQ 号，最多 20 人。仅向原群群主和管理员私发。',builtin:'识别常见的引流与刷单广告',words:'每行一个，命中任意一项触发',exempt:'每行一个 QQ 号，跳过消息检查',flood:'窗口内达到此数量判定刷屏，0 关闭',window:'刷屏计数的时间范围，单位秒',night:'北京时间，支持跨日。留空关闭',punish:'需同时开放本群自动操作权限',join_mode:'优先匹配拒绝词，再核对通过回答',report_at:'北京时间，留空不推送',recall:'需单独开放消息管理权限'}
 const names={paused:'处罚暂停中',tripped:'已触发熔断',repeated:'重复发言',confirmed:'已确认',content:'内容规则',default:'默认方式',selected:'已选择',unmatched:'规则未匹配',allow:'放行',deny:'拒绝',dismissed:'判定正常',notify:'审核通知',review_group:'审核群',review_user:'审核私聊',unconfigured:'未配置接收人',fixed:'硬规则',llm:'模型判断',human:'人工审批',mute:'禁言',release:'解禁',join:'入群审核',member:'查询成员',card:'修改名片',lock:'全群禁言',unlock:'解除全群禁言',kick:'踢出成员',blacklist:'拉黑',promote:'设管理员',demote:'取消管理员',notice:'发公告',everyone:'提醒全体',title:'设置头衔',query:'信息查询',review:'人工复核',authorized:'权限通过',hierarchy:'权限不足',verb:'指令识别',message:'消息分析',join_review:'入群审核',simulation:'模拟运行',waiting:'待审批',success:'已完成',simulated:'模拟通过',pending:'执行中',unconfirmed:'待核实',failed:'失败',ignored:'已忽略',expired:'已过期',skipped:'已跳过',blocked:'已拦截',rejected:'已拒绝',suggested:'已建议',observed:'仅记录',word:'命中违禁词',flood:'触发刷屏限制',clear:'未命中',night:'宵禁时段',builtin:'命中广告词',manual:'转人工审核',pass:'通过',reject:'拒绝',exempt:'免检',ignore:'忽略',limited:'已限流',counting:'累计中',protected:'受保护',semantic:'语义判断',no_match:'未匹配',invalid:'参数无效',disabled:'未启用',emergency:'急停',ambiguous:'成员重名',rename:'修改群名',upload:'上传群文件',cleanup:'清理成员',recall:'批量撤回',like:'点赞',poke:'戳一戳',unknown:'待核实'}
 Object.assign(names,{management:'群聊管理',enable:'开启管理',disable:'关闭管理'})
@@ -108,41 +96,69 @@ function group(k){
  const e=node('div','','pair'), [bot,gid]=k.split(':')
  e.append(node('div',Array.from(groupName(k))[0],'avatar '+['','purple','green','amber'][keys().indexOf(k)%4]),pair(groupName(k),gid));return e
 }
-let ruleQuery='',ruleScope='all',ruleStatus='all',trialId=0
+let trialId=0
+const drafts=new Map()
+const groupView=()=>page==='settings'||page==='test'
+const config=()=>({...defaults(),...draft})
+const setting=key=>draft[key]??defaults()[key]
+function reviewMode(v){
+ if(v.review_mode&&v.review_mode!=='auto')return v.review_mode
+ return v.review_group?'custom':v.review_users?.length?'none':'current'
+}
+function routeLabel(v){
+ const mode=reviewMode(v),n=v.review_users?.length||0
+ return [mode==='current'?'本群':mode==='custom'?'指定群':'',n?n+' 个 QQ':''].filter(Boolean).join(' + ')||'不推送'
+}
 function openSection(k,title){
+ if(busy)return
+ if(title==='规则模板'){libraryScene='';return change(k,'library')}
+ section=({'入群规则':0,'内容审核':1,'审核通知':2,'群管理':3,'固定规则':1,'消息风控':1,'发言统计':3})[title]??0
  change(k,'settings')
- if(k===scope&&page==='settings'){section=sections.findIndex(s=>s[0]===title);render()}
 }
 function change(k,where=page){
- if(['dashboard','notices'].includes(where)&&k==='*')k=keys()[0]||'*'
- if(busy)return
+ if(!state||busy)return
+ $('status').hidden=true
+ if(['dashboard','settings','test','library'].includes(where)&&k==='*')k=keys()[0]||'*'
+ if(k==='*'&&['settings','test'].includes(where))where='directory'
+ if(!state.groups[k])return
  if(k!==scope){
-  if(dirty&&!confirm('放弃当前范围的未保存修改？')){$('scope').value=scope;return}
-  scope=k;draft={...state.groups[k].values};dirty=false
-  if(where!=='settings'||page!=='settings')section=0
-  ruleQuery='';ruleScope=ruleStatus='all';$('useModel').checked=false
+  scope=k;draft={...(drafts.get(k)?.values||state.groups[k].values)};dirty=drafts.has(k)
+  $('useModel').checked=false
+  $('text').value=''
  }
  page=where;render();window.scrollTo(0,0)
 }
 function nav(){
  $('tabs').replaceChildren()
  for(const [id,title] of Object.entries(pages)){
-  const b=button(title,()=>change(scope,id),page===id?'active':'');b.prepend(icon(id))
+  const b=button(title,()=>id==='library'?openLibrary():change(scope,id),page===id?'active':'');b.prepend(icon(id))
   b.setAttribute('aria-label',title)
   if(page===id)b.setAttribute('aria-current','page')
-  if(id===(page==='notices'?'notices':'settings')&&dirty)b.append(node('span','未保存','badge'))
   $('tabs').append(b)
  }
  list()
 }
 function list(){
- $('groups').replaceChildren()
+ const groups=$('groups'), mobile=$('mobileGroups')
+ groups.replaceChildren()
+ mobile.replaceChildren(new Option('已开启管理 · 选择群聊',''))
+ mobile.hidden=!keys().length||(!groupView()&&page!=='directory')
  for(const k of keys()){
-  if(!(groupName(k)+k).includes($('search').value.trim()))continue
-  const b=button('',()=>change(k,page==='notices'?'notices':'settings'),k===scope?'active':'');b.append(group(k));$('groups').append(b)
+  const unread=drafts.has(k), active=groupView()&&scope===k
+  const name=groupName(k)+' · '+k.split(':')[1]+(unread?' · 未保存':'')
+  mobile.add(new Option(name,k))
+  if(!(groupName(k)+k).toLowerCase().includes($('search').value.trim().toLowerCase()))continue
+  const b=button('',()=>change(k,'settings'),active?'active':'')
+  b.append(group(k));b.title=name+' · 机器人 '+k.split(':')[0]
+  b.setAttribute('aria-label',b.title)
+  if(active)b.setAttribute('aria-current','page')
+  if(unread)b.append(node('span','','unsaved-dot'))
+  groups.append(b)
  }
- if(!$('groups').children.length)$('groups').append(node('p',keys().length?'没有匹配的群':'尚未添加管理群','empty'))
+ mobile.value=groupView()?scope:''
+ if(!groups.children.length)groups.append(node('p',keys().length?'没有匹配的群':'尚未开启管理','empty'))
 }
+$('mobileGroups').onchange=()=>{if($('mobileGroups').value)change($('mobileGroups').value,'settings')}
 function box(title,link,fn){
  const root=node('div','','box'),head=node('div','','boxhead')
  head.append(node('h2',title))
@@ -186,7 +202,7 @@ async function scan(force){
   const next=await api.apiPost('action',{action:'sync',scope:'*',force})
   directory=next.directory||{entries:{},bots:{}}
   roles={};loadingRoles=new Set()
-  if(state===previous&&!dirty&&!busy){
+  if(state===previous&&!drafts.size&&!busy){
    state=next
    if(!state.groups[scope])scope='*'
    draft={...state.groups[scope].values}
@@ -201,7 +217,10 @@ async function scan(force){
   if(page==='home'||page==='directory')render()
   else{
    list()
-   if(page==='settings'&&$('routeChoices'))reviewChoices()
+   if(page==='settings'&&scope!=='*'){
+    $('title').textContent=groupName(scope)
+    if($('routeChoices'))reviewChoices()
+   }
   }
  }
 }
@@ -284,7 +303,7 @@ function drawDirectory(){
   const status=node('div','','directory-state')
   status.append(node('span',text,'pill '+tone))
   const actions=node('div','','actions')
-  if(on)actions.append(button('设置',()=>change(k,'settings'),'link'),button('通知',()=>change(k,'notices'),'link'))
+  if(on)actions.append(button('配置',()=>change(k,'settings'),'link'))
   if(on||!other){
    const toggle=button(on?'关闭管理':'开启管理',()=>showManagement(k,!on),on?'close-group':'primary')
    toggle.disabled=busy||(!on&&(!known||scanning||!online||!!state.checks?.invalid?.length))
@@ -307,7 +326,7 @@ function drawDirectory(){
 }
 $('groupQuery').oninput=$('account').onchange=$('managed').onchange=()=>{offset=0;drawDirectory()}
 function showManagement(k,enable){
- if(busy||dirty)return note('请先保存或撤销群设置中的修改')
+ if(busy||drafts.size)return note('请先保存或撤销群聊中标有圆点的修改')
  const [bot,gid]=k.split(':'),role=roles[k]
  const body=node('div','','management-body'),actions=node('div','','dialog-actions')
  const title=enable?'开启管理':'关闭管理'
@@ -361,7 +380,7 @@ function onboarding(root){
   step.append(node('b',title),node('p',tip),node('code',example));steps.append(step)
  }
  const actions=node('div','','setup-actions')
- actions.append(node('span','可先编辑默认模板并试跑，无需连接 QQ。'),button('查看规则模板',()=>openSection('*','规则模板')),button('试跑规则',()=>change('*','test'),'primary'))
+ actions.append(node('span','查看可直接引用的常用规则。'),button('通用模板库',()=>change('*','library')))
  start.append(steps,actions);root.append(start)
 }
 function issues(k){
@@ -373,7 +392,7 @@ function issues(k){
  if(c.policy==='conflict')notes.push('同一群配置了多个主账号，请在群聊管理中只保留一个。')
  if(c.policy==='invalid')notes.push('管理配置无效，请检查 enabled_groups、max_seconds 和 overrides。')
  if(!c.auto&&(v.join_mode!=='off'||v.punish||Object.keys(noticeKinds).some(k=>noticeActive(v,k))||v.report_at))notes.push('已配置自动功能，但本群未加入 auto_groups。')
- if(!hasRoute(k)&&(v.join_result_notice||v.join_mode==='manual'||v.behavior_action==='human'||v.fixed_rules?.some(r=>r.enabled&&r.action==='human')))notes.push('请指定独立审核群或审核 QQ 接收审核消息。')
+ if(!hasRoute(k)&&(v.join_result_notice||v.join_mode==='manual'||v.behavior_action==='human'||v.fixed_rules?.some(r=>r.enabled&&r.action==='human')))notes.push('请启用本群、指定群或私聊审核通知。')
  return notes
 }
 function showChecks(initial){
@@ -387,7 +406,7 @@ function showChecks(initial){
    const row=node('div','','check-row')
    row.append(pair(title,detail),node('span',mode,'pill '+tone))
   if(go){
-   const edit=button('设置',()=>{dialog.close();if(go==='内容审核')contentScene='join';openSection(k,go)},'link')
+   const edit=button('设置',()=>{dialog.close();openSection(k,go)},'link')
    edit.setAttribute('aria-label','设置'+title);row.append(edit)
   }
    list.append(row)
@@ -409,8 +428,8 @@ function showChecks(initial){
   add('群消息 LLM',model?'未启用':paused?'已暂停':'已配置',model||'每天最多 '+global.budget+' 次。模拟模式下也可能消耗额度。',model?'gray':paused?'amber':'green','消息风控')
   const pending=paused||!c.auto||c.join_simulated
   add('入群审核',v.join_mode==='off'?'关闭':pending?'不执行':v.join_mode==='rules'?'规则优先':'人工审核',
-    v.join_mode==='off'?'申请保留在 QQ 处理。':!c.auto?'本群缺少自动操作授权。':pending?'当前不会自动通过、拒绝或投递入群申请。':'入群申请仍受本群等级和次数限制。',v.join_mode==='off'?'gray':pending?'amber':'green','内容审核')
-  add('QQ 审核通知',hasRoute(k)?'已配置':'未配置',hasRoute(k)?(v.review_group?'1 个审核群，':'')+v.review_users.length+' 个私聊接收人。实际投递受场景授权和模拟开关限制。':'每个群单独设置接收人，审核只在 QQ 进行。',hasRoute(k)?'green':'gray','审核通知')
+    v.join_mode==='off'?'申请保留在 QQ 处理。':!c.auto?'本群缺少自动操作授权。':pending?'当前不会自动通过、拒绝或投递入群申请。':'入群申请仍受本群等级和次数限制。',v.join_mode==='off'?'gray':pending?'amber':'green','入群规则')
+  add('QQ 审核通知',hasRoute(k)?'已配置':'未配置',hasRoute(k)?routeLabel(v)+'。实际投递受场景授权和模拟开关限制。':'每个群单独设置接收人，审核只在 QQ 进行。',hasRoute(k)?'green':'gray','审核通知')
   add('发言统计',!v.stats?'关闭':paused?'已暂停':'开启','只统计启用期间收到的消息，不补录历史。',!v.stats?'gray':paused?'amber':'green','发言统计')
  }
  select.onchange=draw
@@ -432,12 +451,12 @@ function home(){
  const today=new Date(Date.now()+28800000).toISOString().slice(0,10)
  const models=rows('models').filter(r=>r[1]===today).reduce((sum,r)=>sum+r[3],0)
  for(const [title,n,img,tone,dest] of [
- ['管理群组',selected().length,'users','','settings'],['已配审核通知',selected().filter(k=>hasRoute(k)).length,'chat','amber','route'],
+ ['管理群组',selected().length,'users','','directory'],['已配审核通知',selected().filter(k=>hasRoute(k)).length,'chat','amber','route'],
  ['今日规则命中',selected().reduce((sum,k)=>sum+(state.groups[k].today_rules??0),0),'shield','green','audit'],
  ['今日模型调用',models,'spark','purple','audit']]){
   const b=button('',()=>dest==='route'?openRoute(scope):change(scope,dest),'stat'),label=node('div');label.append(node('span',title),node('strong',n));b.append(glyph(img,tone),label);stats.append(b)
  }
- const split=node('div','','split'),groups=box('管理群组','默认模板',()=>openSection('*','消息风控')),quick=box('常用操作')
+ const split=node('div','','split'),groups=box('管理群组','通用模板库',()=>openLibrary()),quick=box('常用操作')
  const target=scope==='*'?keys()[0]:scope
  const needs=selected().filter(k=>issues(k).length)
  const inspect=button('配置检查',()=>showChecks(needs[0]||target),'check-btn')
@@ -449,7 +468,7 @@ function home(){
  for(const k of selected()){
   const g=state.groups[k],v=g.effective
   const entry=node('div','','roster-row')
-  const info=button('',()=>openSection(k,'消息风控'),'group-info')
+  const info=button('',()=>openSection(k,'入群规则'),'group-info')
   const identity=group(k)
   identity.querySelector('small').textContent+='  ·  机器人 '+k.split(':')[0]+(roles[k]?' · '+roleNames[roles[k]]:'')
   info.append(identity)
@@ -459,15 +478,15 @@ function home(){
   }else if(v.join_mode!=='off'&&g.checks&&(!g.checks.auto||g.checks.join_simulated||state.stop)&&!(g.paused_until>Date.now()/1000)){
    status.textContent='入群未执行';status.className='pill amber'
   }
-  const route=button(hasRoute(k)?'审核通知':'去配置',()=>openRoute(k),'route-link')
+  const route=button(routeLabel(v),()=>openRoute(k),'route-link')
   route.prepend(icon('chat'));route.title='审核通知 · '+groupName(k)
-  const edit=button('设置',()=>openSection(k,'消息风控'),'link')
+  const edit=button('设置',()=>openSection(k,'入群规则'),'link')
   edit.append(icon('right'));entry.append(info,status,route,edit);roster.append(entry)
  }
  groups.append(roster)
  for(const [img,name,desc,go,tone] of [
-  ['shield','规则模板','引用通用交流群规则',()=>openSection(target,'规则模板'),'green'],
-  ['rules','固定规则',scope==='*'?'编辑默认模板与匹配顺序':'选择正则模板，调整优先级',()=>openSection(scope,'固定规则'),''],
+  ['shield','通用模板库','引用常用规则或创建模板',()=>openSection(target,'规则模板'),'green'],
+  ['rules','内容审核','管理固定规则、刷屏和处罚',()=>openSection(target,'内容审核'),''],
   ['test','规则试跑','用样例检查匹配结果',()=>change(scope,'test'),'purple'],
   ['chat','审核通知',target?'设置审核群和私聊接收人':'需先添加管理群',()=>openRoute(scope),'green']
  ]){
@@ -479,15 +498,10 @@ function home(){
  loadRoles(selected().slice(0,perPage))
 }
 function hasRoute(k){
- const v=state.groups[k].values
- return !!(v.review_group||v.review_users?.length)
+ const v=state.groups[k].effective
+ return reviewMode(v)!=='none'||!!v.review_users.length
 }
-function openRoute(k){
- if(k==='*'&&keys().length===1)k=keys()[0]
- if(!k)return note('请先添加管理群')
- change(k,'settings')
- if(k===scope&&page==='settings'){section=sections.findIndex(s=>s[0]==='审核通知');fields()}
-}
+function openRoute(k){openSection(k,'审核通知')}
 let reportDays=7
 function ruleReport(root){
  const panel=box('规则与模型用量'),head=panel.querySelector('.boxhead')
@@ -603,25 +617,27 @@ function showDialog(title,body,actions){
  close.append(icon('close'));close.setAttribute('aria-label','关闭')
  head.append(h,close)
  dialog.replaceChildren(head,body,actions)
- dialog.showModal()
+ if(!dialog.open)dialog.showModal()
 }
-function ruleDialog(rows,index,update){
+function ruleDialog(rows,index,update,lockedScene,preset){
  const original=rows[index]
  const body=node('div','','rule-body'),actions=node('div','','dialog-actions')
- const scene=picker('规则场景',fixedScenes,original?.scene|| (ruleScope==='all'?'message':ruleScope))
- const mode=picker('匹配方式',fixedModes,original?.mode||'template')
+ const scene=picker('规则场景',fixedScenes,original?.scene||lockedScene||'message')
+ const mode=picker('匹配方式',fixedModes,original?.mode||(preset?'template':'contains'))
  const action=picker('命中动作',fixedActions,original?.action||'human')
  const value=node('input')
  value.maxLength=100;value.placeholder='填写需要匹配的文本';value.setAttribute('aria-label','匹配文本')
  if(original&&original.mode!=='template')value.value=original.value
  const label=(text,input)=>{const item=node('label',text);item.append(input);return item}
  const top=node('div','','rule-options')
- top.append(label('使用场景',scene),label('匹配方式',mode),label('命中后',action))
+ if(!lockedScene)top.append(label('使用场景',scene))
+ else top.classList.add('locked')
+ top.append(label('匹配方式',mode),label('命中后',action))
  const library=node('div','','library'),tiles=node('div','','tiles'),example=node('div','','sample-box')
  const details=node('details'),pattern=node('code')
  details.append(node('summary','查看正则表达式'),pattern)
  library.append(node('h3','选择模板'),tiles,example,details)
- let chosen=original?.mode==='template'?original.value:Object.keys(state.templates)[0]
+ let chosen=preset||(original?.mode==='template'?original.value:Object.keys(state.templates)[0])
  function select(id){
   chosen=id
   for(const b of tiles.children)b.setAttribute('aria-pressed',String(b.dataset.id===id))
@@ -643,153 +659,119 @@ function ruleDialog(rows,index,update){
  }
  mode.onchange=action.onchange=scene.onchange=updateForm;updateForm()
  body.append(top,library,value,hint,error)
- actions.append(node('small',original?'应用后请保存配置':'新规则默认关闭'),button('取消',()=>dialog.close()),button(original?'应用修改':'添加规则',()=>{
-  const r={scene:scene.value,mode:mode.value,action:action.value,value:mode.value==='template'?chosen:value.value.trim(),enabled:original?.enabled??false}
+ const active=toggleInput('启用此规则',original?.enabled??true)
+ const toggle=node('label','启用此规则','toggle-row')
+ toggle.append(active)
+ actions.append(toggle,button('取消',()=>dialog.close()),button(original?'应用修改':'添加规则',()=>{
+  const r={scene:scene.value,mode:mode.value,action:action.value,value:mode.value==='template'?chosen:value.value.trim(),enabled:active.checked}
   if(!r.value){error.textContent='请填写匹配文本';value.focus();return}
   const next=original?rows.map((v,j)=>j===index?r:v):[...rows,r]
   const problem=fixedError(next)
   if(problem){error.textContent=problem;return}
-  dialog.close();ruleQuery='';ruleScope=ruleStatus='all';update(next)
-  const row=document.querySelectorAll('.fixed-row')[original?index:next.length-1]
-  row?.scrollIntoView({block:'center'})
-  row?.classList.add('fresh')
+  dialog.close();update(next,original?index:next.length-1)
  },'primary'))
- showDialog(original?'编辑第 '+(index+1)+' 条规则':'添加固定规则',body,actions)
+ showDialog((lockedScene?fixedScenes[lockedScene]+' · ':'')+(original?'编辑固定规则':'添加固定规则'),body,actions)
 }
-function fixedEditor(){
- const root=node('div','','fixed-editor'),rows=fixedRows(),templates=state.templates
- $('fields').append(root)
- const intro=node('div','','fixed-head')
- const add=button('新增规则',()=>ruleDialog(rows,-1,update),'primary')
- add.prepend(icon('plus'))
- const preview=button('试跑当前列表',()=>{
-  if(fixedError(rows))return note(fixedError(rows))
-  const r=rows.find((r,i)=>r.enabled&&!entries[i].row.hidden)
-  if(!r)return note('先启用一条可见规则，或用单条试跑检查关闭的规则')
-  $('scenario').value=r.scene
-  $('text').value=r.mode==='template'?templates[r.value][2]:r.value
-  $('useModel').checked=false
-  change(scope,'test');$('run').click()
- })
- preview.prepend(icon('test'))
- const search=node('input');search.type='search';search.placeholder='搜索规则名称或关键词';search.value=ruleQuery
- search.setAttribute('aria-label','搜索固定规则')
- const kind=picker('筛选场景',{all:'全部场景',...fixedScenes},ruleScope)
- const status=picker('筛选状态',{all:'全部状态',on:'已启用',off:'未启用'},ruleStatus)
- const tools=node('div','','rule-tools')
- const count=node('span'),entries=[]
- const empty=node('div','','empty')
- intro.append(count,node('span',scope==='*'?'默认模板':'fixed_rules' in draft?'仅本群':'继承模板','pill gray'))
- if(scope!=='*'&&'fixed_rules' in draft)intro.append(button('恢复继承',()=>{delete draft.fixed_rules;fields()},'link'))
- const buttons=node('div','','rule-buttons');buttons.append(preview,add);intro.append(buttons)
- tools.append(search,kind,status)
- root.append(intro,tools)
- const names=Object.fromEntries(Object.entries(templates).map(([k,t])=>[k,t[0]]))
- const error=node('p','','fixed-error')
- error.setAttribute('role','alert')
- error.textContent=fixedError(rows)
- root.append(error)
- function update(next){draft.fixed_rules=next;fields()}
- function move(i,j){
-  if(i===j||j<0||j>=rows.length)return
-  const next=rows.slice();next.splice(j,0,...next.splice(i,1));update(next)
- }
- let dragging=-1
- for(const [i,r] of rows.entries()){
-  const row=node('div','','fixed-row')
-  row.draggable=true
-  row.ondragstart=e=>{dragging=i;e.dataTransfer.setData('text/plain',String(i))}
-  row.ondragover=e=>e.preventDefault()
-  row.ondrop=e=>{e.preventDefault();if(dragging>=0)move(dragging,i)}
-  row.ondragend=()=>{dragging=-1}
-  const toggle=node('input')
-  toggle.type='checkbox';toggle.checked=r.enabled;toggle.setAttribute('role','switch');toggle.setAttribute('aria-label','启用第 '+(i+1)+' 条')
-  toggle.onchange=()=>{
-   update(rows.map((v,j)=>j===i?{...v,enabled:toggle.checked}:v))
-   const replacement=document.querySelectorAll('.fixed-row')[i]
-   if(!replacement.hidden)replacement.querySelector('input').focus({preventScroll:true})
+function ruleName(r){return r.mode==='template'?state.templates[r.value]?.[0]||r.value:r.value}
+function fixedEditor(scene){
+ const root=node('div','','fixed-list')
+ root.id='fixed-'+scene
+ function draw(){
+  const rules=fixedRows()
+  const indexes=rules.map((r,i)=>r.scene===scene?i:-1).filter(i=>i>=0)
+  const head=node('div','','option-head'),tools=node('div','','actions')
+  const add=button('添加规则',()=>ruleDialog(rules,-1,update,scene),'link')
+  add.prepend(icon('plus'));add.disabled=rules.length>=48
+  if(!['message','join'].includes(scene)&&indexes.length)tools.append(button('模板库',()=>openLibrary(scene),'link'))
+  tools.append(add)
+  const title=node('b','固定规则')
+  title.append(node('span',indexes.length,'counter'));head.append(title,tools)
+  root.replaceChildren(head)
+  if(!indexes.length){
+   const n=['join','message'].includes(scene)?state.rule_templates.general[scene].length:0
+   const start=button('',async()=>{
+    if(!n)return openLibrary(scene)
+    const out=await mergeTemplate('general',[scene])
+    if(!out)return
+    draw()
+    note('已补充 '+out.added+' 条固定规则。'+(scene==='join'&&setting('join_mode')!=='rules'?'选择「规则优先」后才会匹配。':'保存本群后生效。'))
+   },'empty-rules')
+   start.append(icon('folder'),node('span',n?'一键引入 '+n+' 条常用规则':'从通用模板库选择'),icon('right'))
+   root.append(start)
   }
-  const label=node('div','','fixed-label')
-  label.append(node('b',r.mode==='template'?names[r.value]:r.value),node('small',fixedScenes[r.scene]+' · '+fixedModes[r.mode]))
-  const action=picker('第 '+(i+1)+' 条动作',fixedActions,r.action)
-  action.onchange=()=>update(rows.map((v,j)=>j===i?{...v,action:action.value}:v))
-  const controls=node('div','','fixed-controls')
-  const up=button('↑',()=>move(i,i-1)),down=button('↓',()=>move(i,i+1))
-  up.disabled=i===0;down.disabled=i===rows.length-1
-  up.setAttribute('aria-label','上移第 '+(i+1)+' 条');down.setAttribute('aria-label','下移第 '+(i+1)+' 条')
-  const trial=node('div','','fixed-trial')
-  trial.hidden=true
-  const sample=node('input'),out=node('span')
-  sample.value=r.mode==='template'?templates[r.value][2]:r.value
-  sample.setAttribute('aria-label','第 '+(i+1)+' 条试跑内容')
-  sample.oninput=()=>{out.textContent=''}
-  out.setAttribute('aria-live','polite')
-  const testOne=button('检查匹配',async()=>{
-   const text=sample.value
-   testOne.disabled=true
-   try{
-    const data=await api.apiPost('action',{action:'fixed_preview',scope,rule:r,text})
-    if(sample.value===text)out.textContent=data.matched?'已匹配 · '+fixedActions[r.action]:'未匹配'
-   }finally{testOne.disabled=false}
-  },'primary')
-  trial.append(node('small','仅测试本条条件，不启用、不调用模型、不执行动作'),sample,testOne,out)
-  controls.append(up,down,button('编辑',()=>ruleDialog(rows,i,update)),button('单条试跑',()=>{trial.hidden=!trial.hidden;if(!trial.hidden)sample.focus()}),button('删除',()=>{if(confirm('从列表移除第 '+(i+1)+' 条规则？保存配置后生效。'))update(rows.filter((_,j)=>j!==i))},'danger'))
-  action.className='choice '+r.action
-  const indexLabel=node('span',String(i+1).padStart(2,'0'),'position')
-  const marker=glyph(r.mode==='template'?'shield':'rules',r.mode==='template'?'':'purple')
-  label.prepend(marker)
-  row.append(indexLabel,toggle,label,action,controls)
-  entries.push({row,trial,r,up,down,i})
-  root.append(row,trial)
- }
- root.append(empty)
- function filter(){
-  ruleQuery=search.value;ruleScope=kind.value;ruleStatus=status.value
-  const filtered=!!ruleQuery.trim()||ruleScope!=='all'||ruleStatus!=='all'
-  let n=0
-  for(const {row,trial,r,up,down,i} of entries){
-   row.hidden=(ruleScope!=='all'&&ruleScope!==r.scene)||(ruleStatus!=='all'&&r.enabled!==(ruleStatus==='on'))||!row.querySelector('b').textContent.toLowerCase().includes(ruleQuery.trim().toLowerCase())
-   if(row.hidden)trial.hidden=true
-   else n++
-   row.draggable=!filtered
-   up.disabled=filtered||i===0;down.disabled=filtered||i===rows.length-1
+  const commit=(next,i)=>{
+   const error=fixedError(next)
+   if(error){note(error);draw();return}
+   put('fixed_rules',next);draw();root.dispatchEvent(new Event('rules-updated',{bubbles:true}))
+   if(i!==undefined){
+    const row=$('rule-'+i)
+    row?.scrollIntoView({block:'nearest'})
+    row?.classList.add('fresh')
+   }
   }
-  count.textContent=(filtered?'匹配 '+n+' / '+rows.length+' 条':'共 '+rows.length+' 条')+'　已启用 '+rows.filter(r=>r.enabled).length+' 条'
-  empty.hidden=!!n
-  empty.replaceChildren(node('strong',rows.length?'没有符合条件的规则':'还没有固定规则'),node('p',rows.length?'试试其他关键词或清除筛选。':'可引用通用交流群规则，或从 '+Object.keys(templates).length+' 个正则模板中添加单条规则。'))
-  if(!rows.length)empty.append(button('查看规则模板',()=>openSection(scope,'规则模板'),'link'))
-  if(filtered)empty.append(button('清除筛选',()=>{search.value='';kind.value=status.value='all';filter()},'link'))
+  function update(next,i){
+   const row=next[i]
+   commit(next,i)
+   if(scene==='join'&&setting('join_mode')!=='rules')note('已加入草稿。选择「规则优先」后才会检查入群回答')
+   else if(row&&scene!=='message'&&scene!=='join'&&!setting(scene+'_enabled'))note('已加入草稿。请按需开启'+scenes[scene]+'审核')
+  }
+  for(const [pos,i] of indexes.entries()){
+   const r=rules[i], name=ruleName(r),row=node('div','','mini-rule'+(r.enabled?'':' off'))
+   row.id='rule-'+i
+   const toggle=toggleInput('启用'+name,r.enabled,enabled=>commit(rules.map((v,j)=>i===j?{...v,enabled}:v)))
+   const edit=button('',()=>ruleDialog(rules,i,update,scene),'rule-name')
+   edit.setAttribute('aria-label','编辑'+name)
+   edit.append(node('b',name),node('small',fixedModes[r.mode]))
+   edit.title=r.mode==='template'?state.templates[r.value][2]:name
+   const move=(offset,title)=>{
+    const to=indexes[pos+offset]
+    const b=button('',()=>{const next=[...rules];next[i]=rules[to];next[to]=r;commit(next,to)},'mini-action')
+    b.append(icon('right'));b.classList.add(offset>0?'down':'up')
+    b.disabled=to===undefined;b.title=title;b.setAttribute('aria-label',title+name)
+    return b
+   }
+   const remove=button('',()=>{if(confirm('移除「'+name+'」？'))commit(rules.filter((_,j)=>i!==j))},'mini-action')
+   remove.append(icon('close'));remove.title='移除';remove.setAttribute('aria-label','移除'+name)
+   const action=button(fixedActions[r.action],()=>edit.click(),'rule-action '+r.action)
+   action.title='修改命中方式'
+   row.append(toggle,edit,action,move(-1,'上移'),move(1,'下移'),remove)
+   root.append(row)
+  }
+  if(indexes.length)root.append(node('small','从上到下，以第一条匹配的规则为准。点击名称可编辑。','rule-foot'))
  }
- search.oninput=kind.onchange=status.onchange=filter;filter()
- root.append(node('p','按顺序匹配，首条命中即结束。拖动或使用箭头排序，筛选时暂停排序。','order-tip'))
+ draw()
+ return root
+}
+function put(key,value){
+ const original=state.groups[scope].values
+ if(!Object.hasOwn(original,key)&&JSON.stringify(defaults()[key])===JSON.stringify(value))delete draft[key]
+ else draft[key]=value
+ changes()
 }
 function changes(){
  const original=state.groups[scope].values
  const changed=Object.keys(labels).filter(k=>JSON.stringify(draft[k])!==JSON.stringify(original[k]))
+ const wasDirty=drafts.has(scope)
  dirty=!!changed.length
+ if(dirty)drafts.set(scope,{values:draft,rev:drafts.get(scope)?.rev??state.groups[scope].rev})
+ else drafts.delete(scope)
+ if(wasDirty!==dirty)list()
  $('dirty').parentElement.hidden=!dirty
- for(const row of $('fields').querySelectorAll('.field')){
-  row.classList.toggle('modified',changed.includes(row.querySelector('[name]')?.name))
- }
- const link=$('tabs').querySelector(page==='notices'?'[aria-label="群内通知"]':'[aria-label="群设置"]')
- if(link){
-  link.querySelector('.badge')?.remove()
-  if(dirty)link.append(node('span','未保存','badge'))
- }
+ for(const el of $('fields').querySelectorAll('[name]'))el.closest('.option-row')?.classList.toggle('modified',changed.includes(el.name))
  $('dirty').onclick=()=>{
   const body=node('div','','diff-list'),actions=node('div','','dialog-actions')
   const display=(v,k)=>v===undefined?'未单独设置':typeof v==='boolean'?(v?'开启':'关闭'):Array.isArray(v)?v.map(r=>typeof r==='string'?r:fixedScenes[r.scene]+' · '+(r.mode==='template'?state.templates[r.value]?.[0]:r.value)+' · '+fixedActions[r.action]+(r.enabled?'':'（关闭）')).join('、')||'空列表':v===''?'未设置':choices[k]?.[v]??({off:'关闭',rules:'规则优先',manual:'人工审核'})[v]??tr(v)
   for(const k of changed){
    const row=node('div')
-   const reset=noticeField(k)?'（恢复初始设置）':'（恢复继承）'
+   const reset='（恢复初始设置）'
    row.append(node('b',labels[k]),node('small','修改前　'+display(original[k]??defaults()[k],k)),node('p','修改后　'+display(draft[k]??defaults()[k],k)+(draft[k]===undefined?reset:'')))
    body.append(row)
   }
   actions.append(button('继续编辑',()=>dialog.close(),'primary'))
-  showDialog('待保存修改 · '+(scope==='*'?'默认模板':groupName(scope)),body,actions)
+  showDialog('待保存修改 · '+(groupName(scope)),body,actions)
  }
  $('save').disabled=$('discard').disabled=!dirty||busy
- $('save').textContent=busy?'保存中…':page==='notices'?'保存本群设置':'保存配置'
+ $('save').textContent=busy?'保存中…':'保存本群'
  $('dirty').textContent=dirty?'查看 '+changed.length+' 项修改':'配置已保存'
  $('dirty').title=changed.map(k=>labels[k]).join('、')
  trialId++;$('result').textContent=''
@@ -807,7 +789,6 @@ function reviewChoices(){
   select.value=''
  }
 }
-const noticeField=k=>state.notice_fields?.includes(k)||false
 function noticeActive(cfg,k){return cfg[k+'_enabled']!==false&&!!cfg[k]?.trim()}
 let templateKey='general'
 function templateLibrary(tpl,chosen){
@@ -815,18 +796,18 @@ function templateLibrary(tpl,chosen){
   Object.entries(state.rule_templates).map(([key,t])=>[key,(key==='general'?'内置 · ':'自定义 · ')+t.name])
  ),templateKey)
  select.id='library-select'
- select.onchange=()=>{templateKey=select.value;fields()}
+ select.onchange=()=>{templateKey=select.value;drawLibrary()}
  bar.append(select)
  if(scope!=='*')bar.append(button('存为模板',saveTemplate))
  if(templateKey!=='general')bar.append(button('删除模板',async()=>{
   if(busy||!confirm('删除模板「'+tpl.name+'」？已引用的群不会改变。'))return
-  busy=true;$('settings').inert=true
+  busy=true;$('library').inert=true
   try{
    const out=await api.apiPost('action',{action:'remove_template',scope,template:templateKey})
    if(out.error)return note(out.error)
-   state.rule_templates=out.rule_templates;templateKey='general';fields()
+   state.rule_templates=out.rule_templates;templateKey='general';drawLibrary()
    note('模板已删除，群设置未改变')
-  }finally{busy=false;$('settings').inert=false;changes()}
+  }finally{busy=false;$('library').inert=false;changes()}
  },'link'))
  if(keys().length)bar.append(button('批量引用',()=>batchTemplate(tpl,chosen())))
  return bar
@@ -846,7 +827,7 @@ function saveTemplate(){
   try{
    const out=await api.apiPost('action',{action:'create_template',scope,name:name.value.trim(),rev:state.groups[scope].rev,shared_rev:state.groups['*'].rev})
    if(out.error){error.textContent=out.error;return}
-   state.rule_templates=out.rule_templates;templateKey=out.template;dialog.close();fields();note('已存为自定义模板')
+   state.rule_templates=out.rule_templates;templateKey=out.template;dialog.close();drawLibrary();note('已存为自定义模板')
   }catch(e){error.textContent=e.message||'无法保存模板'}finally{busy=false;dialog.inert=false;changes()}
  },'primary')
  actions.append(button('取消',()=>dialog.close()),submit)
@@ -854,12 +835,12 @@ function saveTemplate(){
 }
 function batchTemplate(tpl,parts){
  if(busy)return
- if(dirty)return note('请先保存或放弃本群草稿，再批量引用')
+ if(drafts.size)return note('请先保存或撤销各群草稿，再批量引用')
  const body=node('div','','rule-body batch-body'),actions=node('div','','dialog-actions')
  const list=node('div','','batch-targets'),preview=node('div','','batch-preview'),intro=node('div')
  const error=node('small','','inline-error'),summary=node('small'),search=node('input')
  search.placeholder='搜索群名、群号或机器人 QQ';search.type='search';search.setAttribute('aria-label',search.placeholder)
- const partNames={public:'公开群规',words:'违禁词',message:'群消息',join:'入群',identity:'名片与头衔',appeal:'申诉',behavior:'行为检测',llm_rules:'消息 LLM',join_llm_rules:'入群 LLM'}
+ const partNames=partTitles
  const partBoxes=new Map(),area=node('div','','batch-parts')
  for(const [key,title] of Object.entries(partNames)){
   if(Array.isArray(tpl[key])?!tpl[key].length:!tpl[key]||!Object.keys(tpl[key]).length)continue
@@ -895,7 +876,7 @@ function batchTemplate(tpl,parts){
    if(out.error){error.textContent=out.error;return}
    if(confirmed){
     state=out.state;draft={...state.groups[scope].values};dirty=false;dialog.close();render()
-    note('已更新 '+out.changed+' 个群，原设置可在各群历史版本查看');return
+    note('已更新 '+out.changed+' 个群，保留了各群已有的设置');return
    }
    request=data;intro.hidden=true;preview.replaceChildren()
    preview.append(node('b','将保存到 '+out.changed+' 个群，其他群保持原设置'),node('p','只补充所选规则，沿用各群权限、审核去向和处罚设置。保存后立即生效。'))
@@ -920,502 +901,464 @@ function batchTemplate(tpl,parts){
  body.append(intro,preview,error);actions.append(summary,back,step)
  update();showDialog('批量引用 · '+tpl.name,body,actions)
 }
-function ruleTemplateEditor(){
- if(!state.rule_templates?.[templateKey])templateKey='general'
- const parent=$('fields'), tpl=state.rule_templates?.[templateKey],custom=templateKey!=='general'
- if(!tpl){
-  parent.append(node('p','当前插件版本尚未提供整套规则模板，请更新后刷新。','empty'))
-  return
- }
- const local=scope!=='*', groupData=state.groups[scope], effective={...defaults(),...draft}
- const root=node('div','','rule-pack'),head=node('div','','pack-head')
- const title=node('div','','pack-title'),name=node('div')
- const heading=node('h3',tpl.name)
- heading.append(node('span',custom?'自定义模板':'内置模板','pill'))
- name.append(heading,node('p',local?'将规则加入「'+groupName(scope)+'」的草稿，已有设置优先。':'仅引用检查规则，保存后影响继承这些字段的群。'))
- title.append(glyph('shield'),name)
- const actions=node('div','','actions'),apply=button(local?'引用到本群':'引用到默认模板',()=>quoteParts(),'primary')
- apply.prepend(icon('plus'))
- const selectedCount=node('small')
- actions.append(selectedCount,apply);head.append(title,actions)
- const result=node('div','','pack-result');result.hidden=true;result.setAttribute('role','status')
- const layout=node('div','','pack-layout'),left=node('div','','pack-preview'),right=node('div','','pack-parts')
- const publicTitle=node('div','','pack-line'),mark=node('span','','pill gray')
- publicTitle.append(node('h3','公开群规'),mark)
- const text=node('textarea')
- text.id='field-group_rules';text.name='group_rules';text.setAttribute('aria-label','公开群规')
- text.readOnly=!local;text.value=local?(draft.group_rules??tpl.public):tpl.public
- text.placeholder='输入本群的公开群规，最多 300 字'
- const tools=node('div','','pack-tools'),counter=node('small')
- const useText=button('仅引用文案',()=>quoteParts(['public']),'link')
- const toNotice=button('插入欢迎语',()=>{
-  if(!text.value.trim())return note('请先填写公开群规')
-  if(Array.from(text.value).length>300)return note('公开群规最多 300 字')
-  const content=draft.welcome||state.notice_templates.welcome
-  const updated=content.includes('{群规}')?content:content.trimEnd()+'\n{群规}'
-  if(Array.from(updated).length>300)return note('请先缩短欢迎语，再插入群规')
-  draft.group_rules=text.value
-  draft.welcome_enabled=noticeActive(effective,'welcome')
-  draft.welcome=updated
-  noticeKind='welcome'
-  change(scope,'notices')
-  note(draft.welcome_enabled?'已插入本群群规，保存后生效':'已插入群规。欢迎通知仍关闭，可按需开启。')
- },'link')
- const resetText=button('还原示例',()=>{
-  text.value=tpl.public;text.dispatchEvent(new Event('input'))
- },'link')
- if(local){
-  if(tpl.public)tools.append(useText,resetText)
-  tools.append(toNotice,counter)
- }
- else tools.append(node('small','公开群规由每个群单独保存，请先在上方选群。'))
- const guide=node('p',local?'群员可在 QQ 发送「@机器人 群规」查看保存的文案。修改这里的文字不会改变机器人的判断条件。':'上方文案仅供预览，不会写入默认模板。','pack-guide')
- left.append(publicTitle,text,tools,guide)
- const preview=node('div','','pack-examples')
- preview.append(node('b','用当前草稿试跑'),node('small','只检查匹配结果，不调用模型、不发消息。'))
- const examples=node('div','','actions')
- for(const [label,sample] of [['刷单招募',state.templates.task_offer[2]],['防骗提醒','当心刷单返利骗局，不要给陌生人转账。'],['连续刷屏','明天一起出发吗？']]){
-  examples.append(button(label,()=>{
-   $('scenario').value='message';$('text').value=sample
-   $('count').value=label==='连续刷屏'?8:1;$('streak').value=1
-   $('useModel').checked=false
-   change(scope,'test');$('run').click()
-  }))
- }
- preview.append(examples);if(!custom)left.append(preview)
- const toggles=new Map()
- const rightTitle=node('div','','pack-line')
- rightTitle.append(node('h3','选择引用内容'),node('small','展开可查看具体规则'))
- right.append(rightTitle)
- function part(key,caption,tip,rows=[],selected=true){
-  if(!tpl[key]||!Object.keys(tpl[key]).length)return
-  const block=node('div','','pack-part')
-  const box=node('input');box.type='checkbox';box.checked=selected
-  box.setAttribute('aria-label','引用'+caption);box.onchange=updateCount
-  toggles.set(key,box)
-  const label=node('label');label.append(box,node('b',caption))
-  block.append(label,node('small',tip))
-  if(rows?.length){
-   const details=node('details'),summary=node('summary',rows.length+' 条')
-   summary.setAttribute('aria-label','查看'+caption+'详情')
-   details.append(summary)
-   const list=node('ol')
-   for(const row of rows){
-    const li=node('li')
-    if(typeof row==='string')li.textContent=row
-    else{
-     const title=row.mode==='template'?state.templates[row.value][0]:row.value
-     li.append(node('span',fixedScenes[row.scene]+' · '+title+(row.enabled?'':' · 停用')),node('b',fixedActions[row.action],'choice '+row.action))
-    }
-    list.append(li)
-   }
-   details.append(list);block.append(details)
-  }
-  right.append(block)
- }
- if(local)part('public','公开群规','单独保存在本群，不会覆盖已有群规。')
- part('message','群消息防护',custom?'按模板顺序追加，保留停用项。':'明确招揽刷单、博彩按违规处理，拉群与可疑交易转人工。',tpl.message)
- part('words','违禁词','补充本群没有的消息关键词。',tpl.words)
- const behavior=tpl.behavior||{}
- const behaviorText=[behavior.flood?behavior.window+' 秒内 '+behavior.flood+' 条':'',behavior.duplicate_limit?'连续重复 '+behavior.duplicate_limit+' 次':'',behavior.night?'宵禁 '+behavior.night:'',choices.behavior_action[behavior.behavior_action]].filter(Boolean).join(' · ')
- part('behavior','刷屏与重复消息',behaviorText+'。已有行为设置时跳过。')
- part('join','入群申请',custom?'沿用原有入群模式，请确认是否包含自动放行条件。':'可疑申请交给管理员，沿用原有入群审核模式。',tpl.join,!custom)
- part('identity','名片与头衔','需先开启对应内容审核。',tpl.identity)
- part('appeal','申诉检查','沿用本群受理策略，不自动解禁。',tpl.appeal)
- part('llm_rules','群消息 LLM 规则','沿用本群授权和预筛范围。',tpl.llm_rules)
- part('join_llm_rules',custom?'入群 LLM 规则':'入群 LLM 拒绝规则',custom?'可选。请检查是否包含自动通过或拒绝条件。':'可选。规则优先且模型已授权时，命中会自动拒绝入群。',tpl.join_llm_rules,false)
- const applyBottom=button('引用所选内容',()=>quoteParts(),'primary pack-bottom')
- right.append(applyBottom)
- const help=node('div','','pack-policy')
- help.append(node('b','引用前须知'),node('p','仅补充缺少的规则，保留已有顺序、停用项、名单和授权。不会开启自动处罚或新增审核接收人。'))
- if(local){
-  const notes=[]
-  if(effective.punish)notes.push('本群已开启自动处罚，新增违规会沿用当前处罚设置。')
-  if(!effective.review_group&&!effective.review_users?.length)notes.push('本群未指定审核群或审核 QQ，人工任务暂时无法投递。')
-  if(effective.join_mode!=='rules')notes.push('入群检查需要切换到规则优先。')
-  if(!groupData.checks?.semantic||!state.checks?.provider)notes.push('本群尚未具备模型调用条件。')
-  else if(effective.llm_all&&effective.message_model)notes.push('本群已启用全量模型检查，请留意用量。')
-  else if(!state.checks.triggers)notes.push('请在插件配置中设置群消息预筛词。')
-  if(notes.length)help.append(node('p',notes.join(' ')))
- }
- left.append(help)
- layout.append(left,right);root.append(templateLibrary(tpl,checked),head,result,layout);parent.append(root)
- function checked(){return [...toggles].filter(([,box])=>box.checked&&!box.disabled).map(([k])=>k)}
- function updateCount(){
-  const n=checked().length
-  selectedCount.textContent='已选 '+n+' 项';apply.disabled=applyBottom.disabled=!n
- }
- function updateText(){
-  const current=local&&!!draft.group_rules?.trim()
-  mark.textContent=current?'本群文案':'模板示例'
-  mark.className=current?'pill green':'pill gray'
-  if(local){
-   const length=Array.from(text.value).length
-   counter.textContent=length+' / 300'
-   counter.className=length>300?'over-limit':''
-   useText.hidden=current
-   resetText.hidden=!current||text.value===tpl.public
-   const box=toggles.get('public')
-   if(box){box.disabled=current;box.checked=!current}
-  }
-  updateCount()
- }
- text.oninput=()=>{if(local){draft.group_rules=text.value;updateText();changes()}}
- updateText()
- async function quoteParts(parts=checked()){
-  if(!parts.length||busy)return
-  if(!local&&!confirm('将所选规则加入默认模板草稿？保存后，继承这些字段的群会同步更新。'))return
-  if(!validateDraft())return
-  busy=true;$('settings').inert=true;$('scope').disabled=true
-  try{
-   const out=await api.apiPost('action',{action:'quote_template',scope,template:templateKey,parts,values:draft,rev:groupData.rev,shared_rev:state.groups['*'].rev})
-   if(out.error)return note(out.error)
-   const summary=[]
-   const config={...defaults(),...draft}
-   if(out.patch.fixed_rules)summary.push((out.patch.fixed_rules.length-config.fixed_rules.length)+' 条固定规则')
-   const modelCount=['llm_rules','join_llm_rules'].reduce((n,k)=>n+(out.patch[k]?.length??config[k].length)-config[k].length,0)
-   if(modelCount)summary.push(modelCount+' 条模型规则')
-   if(out.patch.group_rules)summary.push('公开群规')
-   if('flood' in out.patch)summary.push('行为检测')
-   if(out.patch.words)summary.push((out.patch.words.length-config.words.length)+' 条违禁词')
-   draft={...draft,...out.patch}
-   if(out.patch.group_rules)text.value=out.patch.group_rules
-   updateText()
-   result.replaceChildren()
-   result.append(node('b',out.added?'草稿已添加'+summary.join('、')+'，保存后生效。':'已保留现有配置，没有需要补充的项。'))
-   if(out.skipped.length){
-    const details=node('details')
-    details.append(node('summary','查看保留的设置（'+out.skipped.length+'）'))
-    for(const reason of out.skipped)details.append(node('p',reason))
-    result.append(details)
-   }
-   result.hidden=false
-   result.scrollIntoView({block:'nearest'})
-  }finally{
-   busy=false;$('settings').inert=false;$('scope').disabled=false;changes()
-  }
- }
+// 所有分组使用同一份本群草稿，折叠和切换分类不会改变设置。
+function toggleInput(name,on,changed){
+ const input=node('input')
+ input.type='checkbox';input.checked=on;input.setAttribute('role','switch');input.setAttribute('aria-label',name)
+ if(changed)input.onchange=()=>changed(input.checked)
+ return input
 }
-function noticeEditor(){
- const root=$('fields'),key=noticeKind,flag=key+'_enabled',data=state.groups[scope]
- root.replaceChildren()
- if(scope==='*'){
-  $('sectionName').textContent='请选择管理群'
-  $('revision').textContent=''
-  const empty=node('div','','empty')
-  empty.append(node('p','开启群聊管理后，可为该群设置专属通知。'),button('前往群聊管理',()=>change('*','directory'),'primary'))
-  root.append(empty)
-  return
+function card(title,img,...items){
+ const part=node('article','','config-card')
+ const head=node('div','','config-head')
+ head.append(glyph(img),node('h2',title))
+ part.append(head,...items)
+ return part
+}
+function fold(title,description,...items){
+ const details=node('details','','fold')
+ const head=node('summary'),body=node('div','','fold-body')
+ head.append(pair(title,description),icon('right'));body.append(...items)
+ details.append(head,body)
+ return details
+}
+function hint(text){return node('p',text,'hint-text')}
+function segment(key,options,value,after){
+ const area=node('div','','segments')
+ area.setAttribute('role','group');area.setAttribute('aria-label',labels[key])
+ for(const [id,name] of Object.entries(options)){
+  const b=button(name,()=>{
+   if(id===value)return
+   value=id;put(key,id);sync();after?.(id)
+  })
+  b.dataset.value=id;area.append(b)
  }
- if(!state.notice_fields){
-  $('sectionName').textContent='当前插件版本尚未提供群内通知设置'
-  $('revision').textContent=''
-  root.append(node('p','请更新插件并刷新页面。','empty'))
-  return
+ function sync(){for(const b of area.children)b.setAttribute('aria-pressed',String(value===b.dataset.value))}
+ sync()
+ return area
+}
+function field(key,caption,tip,after){
+ const v=setting(key),name=caption||labels[key],help=tip??hints[key]
+ const row=node('div','','option-row'),label=node('label',name)
+ const list=Array.isArray(v),large=list||key==='group_rules'
+ const options=choices[key]||(key.endsWith('_default')?{allow:'放行',deny:'拒绝',ignore:'忽略'}:
+  key==='period'?Object.fromEntries(['日','昨日','周','月','年','总'].map(p=>[p,p+'榜'])):null)
+ const update=value=>{put(key,value);after?.(value)}
+ const el=typeof v==='boolean'?toggleInput(name,v,update):options?picker(name,options,v):node(large?'textarea':'input')
+ el.id='field-'+key;el.name=key;el.setAttribute('aria-label',name);label.htmlFor=el.id
+ if(help)label.append(node('small',help))
+ if(large)row.classList.add('block-input')
+ if(typeof v!=='boolean'){
+  if(typeof v==='number'){el.type='number';el.min=0;el.step=1}
+  if(key==='report_at')el.type='time'
+  if(large)el.rows=key==='group_rules'?6:Math.min(6,Math.max(key.endsWith('llm_rules')?3:2,v.length))
+  if(key==='review_group')el.inputMode='numeric'
+  el.placeholder=({review_group:'输入群号',review_users:'填写群主或管理员 QQ，每行一个',night:'23:00-06:00',
+   group_rules:'填写本群群规，欢迎语可通过 {群规} 引用',join_allow:'每行一个完整答案',join_deny:'每行一个拒绝词',join_block:'每行一个 QQ 号',
+   words:'每行一个关键词',exempt:'每行一个 QQ 号'})[key]||(key.endsWith('llm_rules')?'允许：正常讨论和求助\n拒绝：发布刷单广告':list?'每行一条':'')
+  el.value=list?v.join('\n'):v
+  el.oninput=()=>update(typeof v==='number'?Number(el.value):list?el.value.split('\n').map(x=>x.trim()).filter(Boolean):key==='review_group'?el.value.trim():el.value)
  }
- const config=()=>({...defaults(),...draft})
- const [name,help]=noticeKinds[key],preset=state.notice_templates[key]
- const effective=config()
- const simulated=['welcome','farewell'].includes(key)?data.checks?.join_simulated:data.checks?.message_simulated
- const paused=state.stop?'全局急停中':state.simulate?'正在模拟':!data.checks?.auto?'本群未授权自动操作':
-  data.checks?.policy!=='enabled'?'管理配置异常':simulated?'本群正在模拟':''
- $('sectionName').textContent=groupName(scope)+' · 通知模板'
- $('revision').textContent=paused?paused+' · 仅预览':'版本 '+data.rev
- const layout=node('div','','notice-layout'),menu=node('div','','notice-menu'),editor=node('div','','notice-editor')
- const badges={}
- for(const [k,[title,,img]] of Object.entries(noticeKinds)){
-  const b=button('',()=>{noticeKind=k;fields()},k===key?'current':'')
-  b.setAttribute('aria-pressed',String(k===key));b.setAttribute('aria-label',title)
-  badges[k]=node('span');b.append(icon(img),node('b',title),badges[k]);menu.append(b)
+ row.append(label,el)
+ return row
+}
+function flag(key,title,description,items){
+ const wrap=node('div','','conditional'),body=node('div','','conditional-body')
+ body.hidden=!setting(key);body.append(...items)
+ const control=field(key,title,description,on=>body.hidden=!on)
+ wrap.append(control,body)
+ return wrap
+}
+function fallbackFields(scene){
+ const area=node('div','','fallbacks'),key=scene==='message'?'llm_rules':scene+'_llm_rules'
+ const global=state.checks,c=state.groups[scope].checks
+ const why=!c.semantic?'本群未获得模型授权':!global.provider?'尚未选择模型':!global.budget?'模型额度已关闭':''
+ const title=scene==='command'?'模型辅助识别':'LLM 判断'
+ if(scene==='command')area.append(field('command_model',title,'只建议标准禁言或解禁写法，不代替权限检查。'))
+ else{
+  const items=[field(key,'模型规则','每行以「允许：」或「拒绝：」开头，最多 12 条。')]
+  if(scene==='message')area.append(field('llm_all','检查全部文本','关闭时只有命中预筛词的候选消息继续判断。开启可能增加模型调用和人工复核。'))
+  const reason=why?why+'，暂不调用。':scene==='message'?'优先使用固定规则，剩余候选消息才交给模型。':'固定规则未判定时使用，未填写模型规则则跳过。'
+  area.append(flag(scene+'_model',title,reason,items))
  }
- const switchFor=(id,caption,on)=>{
-  const el=node('input');el.type='checkbox';el.name=id;el.checked=on;el.setAttribute('role','switch')
-  el.setAttribute('aria-label',caption);return el
- }
- const header=node('div','','notice-top')
- const enabled=switchFor(flag,'开启'+name,noticeActive(effective,key))
- header.append(pair(name,help),enabled)
- const message=node('textarea')
- message.name=key;message.id='field-'+key;message.rows=4
- message.setAttribute('aria-label',labels[key])
- message.value=effective[key]||preset
- const variables=node('div','','notice-vars')
- variables.append(node('small','插入变量'))
- for(const token of state.notice_variables[key]){
-  variables.append(button('{'+token+'}',()=>{
-   if(token==='群规'){
-    if(message.value.includes('{群规}'))return note('这条通知已经引用了群规')
-    if(!draft.group_rules?.trim()&&state.rule_templates?.general){
-     draft.group_rules=state.rule_templates.general.public
-     note('已把通用群规加入本群草稿，可在规则模板中修改')
-    }
+ area.append(field(scene+'_human','转人工复核','仍无法判断时，按「审核通知」中的去向推送。'),
+  field(scene+'_default','默认处理',hints[scene+'_default']||'未转人工且没有判定时生效。'))
+ return area
+}
+function noticeEditor(key){
+ const [name,help]=noticeKinds[key],flag=key+'_enabled',preset=state.notice_templates[key]
+ const main=node('div','','notice-block'),body=node('div','','notice-content'),intro=node('div','','option-row')
+ const toggle=toggleInput(name,noticeActive(config(),key),on=>{
+  if(on&&!message.value.trim()){message.value=preset;draft[key]=preset}
+  put(flag,on);body.hidden=!on;preview()
+ })
+ toggle.id='field-'+flag;toggle.name=flag
+ const label=node('label',name);label.htmlFor=toggle.id;label.append(node('small',help))
+ intro.append(label,toggle)
+ const message=node('textarea'),tools=node('div','','notice-buttons'),counter=node('small')
+ message.rows=3;message.id='field-'+key;message.name=key;message.setAttribute('aria-label',name+'文案')
+ message.value=setting(key);message.placeholder=preset
+ for(const variable of state.notice_variables[key]){
+  tools.append(button('＋'+variable,()=>{
+   if(variable==='群规'&&!setting('group_rules').trim()){
+    draft.group_rules=state.rule_templates.general.public
+    note('已把通用群规加入草稿，可在「群管理」修改')
    }
-   message.setRangeText('{'+token+'}',message.selectionStart,message.selectionEnd,'end')
+   const token='{'+variable+'}'
+   if(['群规','提及'].includes(variable)&&message.value.includes(token))return note('已插入'+variable)
+   const line=variable==='群规'&&message.selectionStart&&!message.value.slice(0,message.selectionStart).endsWith('\n')
+   message.setRangeText((line?'\n':'')+token,message.selectionStart,message.selectionEnd,'end')
    message.focus();message.dispatchEvent(new Event('input'))
   }))
  }
- const counter=node('small'),origin=node('span'),tools=node('div','','notice-tools')
- const restore=button('重置并关闭',()=>{delete draft[flag];delete draft[key];fields()},'link')
- tools.append(origin,restore,button('使用示例',()=>{message.value=preset;message.dispatchEvent(new Event('input'))},'link'),counter)
- if(state.notice_variables[key].includes('群规'))tools.insertBefore(button('编辑群规',()=>openSection(scope,'规则模板'),'link'),counter)
- const chat=node('div','','notice-sample'),bubble=node('div','','notice-bubble')
- const previewTitle=node('div','','notice-preview-head')
- previewTitle.append(node('b','群聊预览'),node('small','示例数据，不会发送到 QQ'))
- const avatar=node('img');avatar.src='./logo.png';avatar.alt=''
- const conversation=node('div','','notice-conversation')
- conversation.append(avatar,bubble);chat.append(previewTitle,conversation)
- editor.append(header,message,variables,tools,chat)
- layout.append(menu,editor);root.append(layout)
- const hint=node('div','','notice-tips')
- const notes=[]
- if(paused)notes.push(paused+'，当前不会向原群发送通知。')
- if(key==='newcomer_notice'&&!effective.newcomer)notes.push('请先在「内容审核 → 入群申请」设置新人禁言秒数。')
- if(key==='warning_notice'&&effective.punish&&effective.repeat===1)notes.push('当前首次违规就达到处罚门槛。如需先警告，在「行为检测」中提高触发次数。')
- if(key==='penalty_notice'&&!effective.punish)notes.push('本群未开启自动处罚，单独开启通知不会执行禁言或撤回。')
- if(key==='penalty_notice')notes.push('建议用「处理结果」代替写死的动作。仅部分成功时，可能使用简短说明，避免误报。')
- if(key==='warning_notice'||key==='penalty_notice'){
-  const edit=button('行为检测',()=>openSection(scope,'行为检测'),'link')
-  hint.append(edit)
+ const bar=node('div','','option-head'),content=node('p','','notice-example')
+ const sample=button('使用通用文案',()=>{message.value=preset;message.dispatchEvent(new Event('input'))},'link')
+ bar.append(sample,counter)
+ const values={提及:'@群成员',昵称:'群成员',qq:'成员 QQ',群号:scope.split(':')[1],禁言时长:'1 分钟',违规原因:'重复发言',违规次数:'2',违规积分:'2',处罚提示:'请遵守群规。',处理结果:'已撤回消息'}
+ function preview(){
+  const n=Array.from(message.value).length
+  counter.textContent=n+' / 300';counter.classList.toggle('over-limit',n>300)
+  const value=message.value.replace(/\{([^{}\n]+)\}/g,(raw,k)=>state.notice_variables[key].includes(k)?(k==='群规'?setting('group_rules'):values[k])??raw:raw)
+  content.textContent=(setting('debug_mode')?'【Q群管理工具】 ':'')+value
+  sample.disabled=message.value===preset
  }
- if(key==='newcomer_notice')hint.append(button('入群申请',()=>{contentScene='join';openSection(scope,'内容审核')},'link'))
- if(notes.length){hint.prepend(node('p',notes.join(' ')));editor.append(hint)}
- const cooldown=node('div','','notice-option')
- const interval=node('input');interval.type='number';interval.name='notice_cooldown';interval.id='field-notice_cooldown'
- interval.setAttribute('aria-label',labels.notice_cooldown);interval.min=5;interval.max=300;interval.value=effective.notice_cooldown
- const seconds=node('div','','actions')
- seconds.append(interval,node('span','秒'))
- cooldown.append(pair('合并连续警告','同群同一成员在 5 至 300 秒内只提醒一次，累计次数照常计算。处罚成功会另行通知。'),seconds)
- const report=node('div','','notice-option')
- const receipt=switchFor('join_result_notice','入群审核结果回执',effective.join_result_notice)
- report.append(pair('入群审核结果回执','仅发给独立审核群或审核 QQ，包含审核方式和命中依据。原群看不到。'),receipt)
- const override=(k,container)=>{
-  const reset=button(k==='notice_cooldown'?'恢复 30 秒':'重置为关闭',()=>{delete draft[k];fields()},'link')
-  reset.hidden=!(k in draft);container.firstChild.append(reset)
-  container.addEventListener('input',()=>{reset.hidden=false})
+ message.oninput=()=>{put(key,message.value);preview()}
+ body.hidden=!toggle.checked
+ body.append(message,tools,bar,content);main.append(intro,body)
+ main.refreshPreview=preview
+ preview()
+ return main
+}
+function secondaryScene(scene,title,tip){
+ const body=flag(scene+'_enabled','启用'+title,tip,[
+  field(scene+'_allow','直接放行','每行一条，完整匹配。'),
+  field(scene+'_deny','拒绝词','每行一条，包含即拒绝。')
+ ])
+ const count=fixedRows().filter(r=>r.scene===scene).length
+ const summary=(setting(scene+'_enabled')?'已开启':'已关闭')+' · '+count+' 条固定规则'
+ const result=fold(title,summary,body,fixedEditor(scene),fallbackFields(scene))
+ const status=result.querySelector('summary small')
+ result.addEventListener('rules-updated',()=>status.textContent=(setting(scene+'_enabled')?'已开启':'已关闭')+' · '+fixedRows().filter(r=>r.scene===scene).length+' 条固定规则')
+ body.addEventListener('change',()=>result.dispatchEvent(new Event('rules-updated')))
+ return result
+}
+function sectionFor(key){
+ if(/^(join_|leave_review|newcomer|welcome|farewell)/.test(key))return 0
+ if(/^review_|_policy$/.test(key))return 2
+ if(/^(group_rules|stats|period|milestone|report_at|votes|command_|debug_mode)/.test(key))return 3
+ return 1
+}
+function joinView(left,right){
+ const modes={off:'关闭',manual:'人工审核',rules:'规则优先'}
+ const explain={off:'申请留在 QQ 处理。可以先配置规则，欢迎语与退群提示独立生效。',
+  manual:'申请直接交给群主或管理员，拒绝名单和申请次数仍会限制批准。',
+  rules:'先查名单和回答，再匹配固定规则。未判定时按下方设置继续处理。'}
+ const descript=hint(explain[setting('join_mode')])
+ const policy=segment('join_mode',modes,setting('join_mode'),mode=>{
+  descript.textContent=explain[mode]
+  if(mode==='manual'&&!setting('join_human'))$('field-join_human').click()
+  if(mode==='manual'&&routeLabel(config())==='不推送')note('当前没有审核接收人，请先到「审核通知」设置去向')
+ })
+ const list=node('div','','two-inputs')
+ list.append(field('join_deny','拒绝词','包含即拒绝，优先判断。'),field('join_allow','通过回答','完整匹配才通过。'))
+ left.append(card('入群审核','add',policy,descript,
+  fold('账号与申请限制','黑名单、次数上限、等级和退群再入',
+   field('join_block','拒绝入群 QQ','每行一个 QQ 号。'),
+   field('join_attempts','24 小时申请次数上限','0 表示不限次数。'),
+   field('join_level','自动通过最低等级','等级不足或无法核实时不自动通过。'),
+   field('leave_review','退群后再入需复核')),
+  list,fixedEditor('join')),
+  card('规则未判定时','spark',fallbackFields('join')))
+ right.append(card('入群与退群通知','notices',noticeEditor('welcome'),
+  field('newcomer','新人禁言时长','单位为秒，填 0 关闭。'),
+  noticeEditor('newcomer_notice'),noticeEditor('farewell'),
+  field('join_result_notice','审核结果回执','按审核通知的去向推送处理结果。')))
+}
+function contentView(left,right){
+ const exempt=fold('免检名单','',field('exempt','免检 QQ','每行一个 QQ 号。'))
+ const score=fold('提醒间隔与积分','')
+ function refreshSummary(){
+  exempt.querySelector('summary small').textContent=setting('exempt').length+' 个 QQ 跳过消息检查'
+  score.querySelector('summary small').textContent=setting('notice_cooldown')+' 秒内合并提醒 · '+(setting('points_enabled')?'已开启积分':'积分关闭')
  }
- override('notice_cooldown',cooldown);override('join_result_notice',report)
- interval.oninput=()=>{draft.notice_cooldown=Number(interval.value);changes()}
- const delivery=node('small')
- const refreshReceipt=()=>{
-  const rule=config()
-  delivery.hidden=!receipt.checked
-  delivery.textContent=!hasRoute(scope)?'本群尚未设置接收人，回执无法投递。':
-   rule.join_mode==='off'?'本群入群审核已关闭。':data.checks?.join_simulated||state.stop||!data.checks?.auto?'当前仅预览，不发送回执。':''
- }
- receipt.oninput=()=>{draft.join_result_notice=receipt.checked;refreshReceipt();changes()}
- const destinations=button(hasRoute(scope)?'查看接收人':'设置接收人',()=>openSection(scope,'审核通知'),'link')
- report.firstChild.append(destinations,delivery)
- refreshReceipt()
- root.append(cooldown,report)
+ exempt.addEventListener('input',refreshSummary)
+ score.addEventListener('change',refreshSummary)
+ refreshSummary()
+ const basic=card('群消息规则','shield',field('builtin','识别常见广告','检查引流、刷单等常见广告词。'),
+  field('words','违禁词','每行一个，包含任意一个即命中。'),
+  exempt,
+  fixedEditor('message'))
+ const filters=card('刷屏与重复消息','clock',
+  field('flood','刷屏条数','在统计窗口内达到此条数，填 0 关闭。'),
+  field('window','统计窗口','单位为秒。'),
+  field('duplicate_limit','连续重复条数','同一成员重复发言，填 0 关闭。'),
+  field('night','宵禁时段','北京时间，留空关闭。'),field('behavior_action','命中后'))
+ const points=flag('points_enabled','启用违规积分','到达门槛后按积分决定禁言或复核。',[
+  field('points_hours'),field('points_content'),field('points_behavior'),field('points_mute'),field('points_review','人工复核门槛（分）','需高于禁言门槛。')
+ ])
+ score.querySelector('.fold-body').append(field('notice_cooldown','警告合并间隔（秒）'),points)
+ const punish=card('处罚与群内提醒','notices',flag('punish','自动处罚','需要机器人具有管理员权限及本群自动操作授权。',[
+  field('repeat','一分钟内触发次数','达到次数后处罚。'),field('seconds','禁言秒数'),field('recall','尝试撤回原消息'),
+  field('escalate'),fold('处罚频率限制','避免短时间内连续处罚',field('fuse_limit'),field('fuse_minutes'))
+ ]),noticeEditor('warning_notice'),noticeEditor('penalty_notice'),
+  score)
+ left.append(basic,card('规则未判定时','spark',fallbackFields('message')))
+ right.append(filters,punish,card('其他内容','rules',
+  secondaryScene('card','群名片审核','只检查通过本插件发起的名片修改。'),
+  secondaryScene('title','头衔审核','通过后仍需另一位管理员批准。'),
+  secondaryScene('appeal','申诉受理','受理后交给管理员复核，不自动解禁。')))
+}
+function routingView(left,right){
+ let mode=reviewMode(config())
+ const details=node('div','','destination'),intro=hint(''),summary=node('div','','destination-summary')
+ const choose=node('select');choose.id='routeChoices';choose.setAttribute('aria-label','选择审核群')
+ const manual=field('review_group','审核群号','机器人需要已加入该群。',update)
+ details.append(choose,manual)
+ const target=segment('review_mode',modeOptions,mode,id=>{mode=id;update()})
+ const people=field('review_users','私聊通知','留空不私聊。最多 20 个 QQ，仅向本群群主和管理员发送。',()=>{
+  if(setting('review_mode')==='auto')put('review_mode',mode)
+  update()
+ })
  function update(){
-  const cfg=config()
-  for(const [k,badge] of Object.entries(badges)){
-   const on=noticeActive(cfg,k)
-   badge.textContent=on?'已开':'关闭';badge.className=on?'tag green':'tag gray'
-  }
-  const overridden=flag in draft||key in draft
-  origin.textContent=overridden?'本群文案':'示例文案 · 未开启'
-  restore.hidden=!overridden
-  const length=Array.from(message.value).length
-  counter.textContent=length+' / 300';counter.className=length>300?'over-limit':''
-  const seconds=n=>[Math.floor(n/3600),Math.floor(n%3600/60),n%60].map((x,i)=>x?x+' '+['小时','分钟','秒'][i]:'').join('')
-  const duration=seconds(key==='newcomer_notice'?cfg.newcomer||60:cfg.seconds)
-  const vars={昵称:'小明',qq:'12345678',群号:scope.split(':')[1],违规原因:'短时间内连续刷屏',
-   违规次数:key==='warning_notice'?1:cfg.repeat,违规积分:cfg.points_enabled?(key==='warning_notice'?cfg.points_content:cfg.points_mute):'未开启',禁言时长:duration,
-   处理结果:(cfg.recall?'已撤回消息并':'已')+'禁言 '+duration,
-   处罚提示:cfg.points_enabled?'近 '+cfg.points_hours+' 小时累计 '+cfg.points_content+' 分。':cfg.punish&&cfg.repeat>1?'一分钟内累计 '+cfg.repeat+' 次将按群规处理。':''}
-  bubble.replaceChildren()
-  let mentioned=false,rulesShown=false
-  const sample=(s,k)=>{
-   for(const part of s.trim().split(/(\{[^{}\r\n]+\})/g)){
-    const v=part.slice(1,-1)
-    if(!part.startsWith('{')||!state.notice_variables[k].includes(v))bubble.append(part)
-    else if(v==='群规'){
-     if(!rulesShown)bubble.append(cfg.group_rules?.trim()||'请查看本群公告。')
-     rulesShown=true
-    }else if(v==='提及'&&!mentioned){bubble.append(node('span','@小明'));mentioned=true}
-    else bubble.append(String(v==='提及'?vars.昵称:vars[v]))
-   }
-  }
-  if(key==='newcomer_notice'&&noticeActive(cfg,'welcome')){sample(cfg.welcome,'welcome');bubble.append('\n')}
-  sample(message.value,key)
-  if(!bubble.textContent)bubble.textContent='填写文案后可在此预览'
- }
- enabled.oninput=()=>{
-  draft[flag]=enabled.checked
-  if(enabled.checked&&!message.value.trim())message.value=preset
-  if(enabled.checked&&message.value!==config()[key])draft[key]=message.value
-  update();changes()
- }
- message.oninput=()=>{
-  draft[key]=message.value
-  draft[flag]=enabled.checked
-  update();changes()
+  details.hidden=mode!=='custom'
+  const v={...config(),review_mode:mode}
+  const local=mode==='current'||(mode==='custom'&&v.review_group===scope.split(':')[1])
+  intro.textContent=local?'群里只发审核摘要，不公开入群回答、申诉原文或聊天摘录。':mode==='custom'?'审核详情在指定群里可见，请选可信的管理群。':'仅向下方指定的 QQ 私聊。留空则不发审核通知。'
+  summary.replaceChildren(icon('notices'),node('b','接收位置'),node('span',routeLabel(v)))
  }
  update()
+ left.append(card('审核通知发到哪里','notices',target,intro,details,people,summary))
+ right.append(card('审核提醒','clock',
+  field('review_reminder','到期前提醒','提前 1 至 14 分钟，填 0 关闭。'),
+  field('review_role_watch','机器人权限异常提醒','失去群管理权限或恢复时通知。'),
+  fold('异常处理','模型异常、投递失败与审核超时',
+   field('failure_policy'),field('quota_policy'),field('sensitive_policy'),field('delivery_policy'),field('timeout_policy'))),
+  card('在 QQ 中处理','chat',
+   hint('只有来源群的群主和管理员可以审核。高风险操作不能由发起人批准。'),
+   node('code','@机器人 批准 编号','command-line'),hint('也可引用通知直接回复「批准」「拒绝」或「忽略」。私聊省略 @机器人。')))
+ reviewChoices()
 }
-function pointsGuide(){
- const cfg={...defaults(),...draft},local=scope!=='*'
- const guide=$('pointsGuide')||node('div','','route-guide')
- guide.id='pointsGuide'
- const stages=node('div','','point-steps')
- stages.append(pair('先提醒','低于 '+cfg.points_mute+' 分'),pair(cfg.punish?'按设置禁言':'仅记录','从 '+cfg.points_mute+' 分起'),pair('先复核','达到 '+cfg.points_review+' 分'))
- guide.replaceChildren(node('h3',cfg.points_enabled?'近 '+cfg.points_hours+' 小时累计':'当前按一分钟内的触发次数处理'),stages)
- if(!cfg.points_enabled)guide.append(node('p','下方阶段会在开启积分后生效。已有观察记录不会补记积分。'))
- if(!cfg.punish)guide.append(node('p','自动处罚已关闭，开启积分也不会自动禁言。'))
- if(!noticeActive(cfg,'warning_notice'))guide.append(node('p','未设置群内违规提醒，低于门槛时只会记录。'))
- if(local&&(!cfg.message_human||(!cfg.review_group&&!cfg.review_users?.length)))guide.append(node('p','尚未开启群消息人工复核或未指定接收人，达到复核门槛将暂缓本次处理。'))
- if(local){
-  const gid=scope.split(':')[1]
-  guide.append(node('p','在审核群 @机器人 违规记录 '+gid+' 成员QQ，确认误判后发「纠正误判 '+gid+' 违规编号」。审核私聊可直接发指令。只修正记录，不会自动解除禁言。'))
-  guide.append(button('审核通知',()=>openSection(scope,'审核通知')),button('处罚与限流',()=>openSection(scope,'行为检测')))
- }
- if(!guide.isConnected)$('fields').prepend(guide)
+function groupManagement(left,right){
+ const rules=field('group_rules','公开群规','欢迎语可插入「群规」变量，最多 300 字。')
+ const use=button('使用通用群规',()=>{
+  const text=$('field-group_rules')
+  if(text.value.trim()&&!confirm('用通用群规替换当前草稿中的群规？'))return
+  text.value=state.rule_templates.general.public;text.dispatchEvent(new Event('input'));text.focus()
+ },'link')
+ left.append(card('群规','rules',rules,use),
+  card('发言统计','dashboard',flag('stats','开启统计','只统计开启期间的消息，不补录历史。',[
+   field('period','榜单周期'),field('report_at','榜单推送时间'),field('milestone','每日里程碑间隔','填 0 关闭。')
+  ])))
+ right.append(card('管理指令','settings',
+  field('votes','投票门槛','填 0 关闭。'),
+  fold('无法识别的管理指令','仅辅助识别，所有操作都要校验权限。',fallbackFields('command'))),
+  card('机器人权限','users',hint('当前机器人 QQ '+scope.split(':')[0]+' · '+(roleNames[roles[scope]]||'身份待核实')),
+   button('查看权限与配置',()=>showChecks(scope),'link'),button('前往群聊管理',()=>change(scope,'directory'),'link')))
+}
+function lockGroupTools(on){
+ $('groupTools').inert=on
+ $('scope').disabled=$('mobileGroups').disabled=on
 }
 function fields(){
+ const tabs=$('categories'),container=$('fields')
+ tabs.replaceChildren()
+ const icons=['add','shield','notices','settings']
+ sections.forEach((name,i)=>{
+  const tab=button(name,()=>{if(section!==i){$('status').hidden=true;section=i;fields();window.scrollTo(0,0)}},section===i?'active':'')
+  tab.setAttribute('aria-pressed',String(section===i))
+  tab.prepend(icon(icons[i]));tabs.append(tab)
+ })
+ const left=node('div','','config-stack'),right=node('div','','config-stack')
+ container.replaceChildren(left,right)
  const data=state.groups[scope]
- $('categories').hidden=page==='notices'
- $('settings').querySelector('details.box').hidden=page==='notices'
- $('settings').classList.toggle('notice-page',page==='notices')
- if(page==='notices'){noticeEditor();changes();return}
- $('versions').replaceChildren(new Option('历史版本预览',''))
- for(const [rev] of data.history)$('versions').add(new Option('版本 '+rev,rev))
- $('reset').hidden=scope==='*'
- $('revision').textContent='版本 '+data.rev
- $('sectionName').textContent=sections[section][0]
- $('categories').replaceChildren(...sections.map(([title],i)=>button(title,()=>{section=i;render()},i===section?'active':'')))
- if(scope!=='*')$('categories').append(button('通知设置',()=>change(scope,'notices'),'link'))
- $('fields').replaceChildren()
- if(sections[section][0]==='规则模板'){ruleTemplateEditor();changes();return}
- if(sections[section][0]==='审核通知'){
-  const guide=node('div','','route-guide')
-  if(scope==='*'){
-   guide.append(node('h3','审核通知需要逐群设置'),node('p','请从上方下拉框或左侧列表选择具体群。审核群和接收人不从模板继承。'))
-   for(const k of keys())guide.append(button(groupName(k),()=>openRoute(k)))
-   $('fields').append(guide);changes();return
-  }
-  guide.append(node('h3','审核在 QQ 完成 · 来源群 '+scope.split(':')[1]),node('p','群消息复核、入群申请、成员申诉和高风险操作可同时通知审核群与多个 QQ。群内先 @机器人，私聊直接回复。只有原群群主或管理员可以处理。'))
-  const choices=picker('选择独立审核群',{},'')
-  choices.id='routeChoices';guide.append(choices)
-  $('fields').append(guide)
-  reviewChoices()
- }
- const [category,base,scene]=sections[section]
- if(category==='违规积分')pointsGuide()
- if(category==='固定规则')fixedEditor()
- const until=data.paused_until
- if(until>Date.now()/1000)$('fields').prepend(node('div','消息处罚已暂停，预计 '+new Date(until*1000).toLocaleString('zh-CN')+' 恢复','route-guide'))
- const active=category==='内容审核'?contentScene:scene
- let fieldsList=base.split(' ').filter(Boolean)
- if(category==='内容审核'){
-  const tabs=node('div','','actions')
-  for(const k of ['join','card','title','appeal','friend'])tabs.append(button(scenes[k]||'好友申请',()=>{contentScene=k;fields()},active===k?'primary':''))
-  $('fields').append(tabs)
-  fieldsList=active==='join'?'join_mode join_allow join_deny join_block join_attempts join_level leave_review newcomer join_llm_rules'.split(' '):active==='friend'?[]:['enabled','allow','deny','llm_rules'].map(x=>active+'_'+x)
- }
- const helpText={
- message:'先检查免检、违禁词与行为规则。普通消息仅对预筛词命中的文本做语义判断。检查全部文本可能显著增加用量和通知。',
- join:'规则优先模式先查名单与回答，未命中再匹配模型。自动放行仍检查等级，退群再入可强制复核。',
- card:'仅检查由本插件发起的名片修改，QQ 内直接修改不在此范围。复核通过后重新核实权限。',
- title:'内容审核通过仍需另一位管理员批准。关闭内容检查时仍保留操作审批。',
- appeal:'仅判断是否受理，受理后交由管理员复核，不会自动解除处罚。',
- friend:'好友申请属于机器人账号。请在 AstrBot 插件配置的 friend_* 项设置。审核由机器人管理员通过 QQ 私聊操作。',
- command:'按权限检查标准命令。未知动词需明确 @目标，LLM 仅建议禁言或解禁写法。踢人、拉黑、设管理员、批量清理等始终需要审批。'
- }
- const guideText=helpText[active]||({'行为检测':'刷屏、重复消息和宵禁按数值判断，不调用模型。重复发言按同一成员相邻两次的间隔计算，重启后重新计数。','默认处理策略':'各场景的默认方式在对应页设置。跳过关闭的层。模型异常默认优先转人工，无法转交时忽略。通知失败和超时不会自动执行。'})[category]
- if(guideText){
-  const guide=node('div','','route-guide')
-  guide.append(node('p',guideText))
-  if(sceneKeys[active]){
-   const more=node('details');more.append(node('summary','规则顺序与配置说明'),node('p','硬规则 → LLM 匹配 → QQ 人工复核。匹配即结束，关闭人工或无接收人时使用默认方式。'));guide.append(more)
-   if(active!=='command')more.append(node('p','模型规则每行一条，以「允许：」或「拒绝：」开头。需配置 fallback_provider、semantic_groups。'))
-   fieldsList.push(...sceneKeys[active])
-  }
-  $('fields').append(guide)
- }
- for(const key of fieldsList){
-  const title=labels[key],v=draft[key]??defaults()[key]
-   if(v===undefined)continue
-  const row=node('div','','field'),label=node('label',hints[key]?title.replace(/（.*?）/g,''):title),id='field-'+key
-  label.htmlFor=id
-  if(hints[key])label.append(node('small',hints[key]))
-  const el=node((['join_mode','period'].includes(key)||choices[key]||key.endsWith('_default'))?'select':(Array.isArray(v)||key==='llm_rules')?'textarea':'input')
-  el.id=id;el.name=key;el.setAttribute('aria-label',title)
-  if(choices[key])for(const [id,name] of Object.entries(choices[key]))el.add(new Option(name,id))
-  if(key.endsWith('_default'))for(const [id,name] of Object.entries({allow:'放行',deny:'拒绝',ignore:'忽略'}))el.add(new Option(name,id))
-  if(key==='join_mode')for(const [id,name] of Object.entries({off:'关闭',manual:'人工审批',rules:'固定规则优先'}))el.add(new Option(name,id))
-  if(key==='period')for(const period of ['日','昨日','周','月','年','总'])el.add(new Option(period+'榜',period))
-  if(typeof v==='boolean'){el.type='checkbox';el.checked=v;el.setAttribute('role','switch')}
-  else{
-   if(typeof v==='number'){el.type='number';el.min=0}
-   if(key==='llm_rules')el.placeholder='允许：讨论游戏内的交易机制\n拒绝：诱导私下转账购买账号'
-   if(key==='join_llm_rules')el.placeholder='允许：说明自己是来交流方舟攻略的玩家\n拒绝：表明是来发布商业推广的'
-   if(key==='report_at')el.type='time'
-   if(key==='review_group')el.placeholder='例如 888900，留空不发群消息'
-  if(key==='review_users')el.placeholder='100001\n100002'
-  if(key==='night')el.placeholder='23:00-06:00'
-   el.value=Array.isArray(v)?v.join('\n'):v
-  }
-  row.append(label,el)
-  function origin(){
-   if(row.children.length>2)row.children[2].remove()
-   if(key.startsWith('review_')){row.append(node('span','仅本群'));return}
-   row.append(scope==='*'?node('span','默认值'):key in draft?button('恢复继承',()=>{delete draft[key];fields()},'link'):node('span','继承模板'))
-  }
-  el.oninput=()=>{
-   draft[key]=typeof v==='boolean'?el.checked:typeof v==='number'?Number(el.value):Array.isArray(v)?el.value.split('\n').map(x=>x.trim()).filter(Boolean):el.value
-   origin();changes()
-   if(category==='违规积分')pointsGuide()
-  }
-  origin();$('fields').append(row)
- }
- if(sections[section][0]==='审核通知'){
-  const help=node('div','','route-guide')
-  help.append(node('h3','QQ 回复示例'),node('p','协议返回消息编号时，可引用通知直接回复「批准」「拒绝」「忽略」。审核群：@机器人 批准 编号　　私聊：拒绝 编号　　申诉：处理申诉 编号'),node('p','批准、拒绝、忽略在 15 分钟内有效，申诉复核限 24 小时。高风险操作不能自批。请仅使用内部管理群，群内所有成员都能看到通知。'),node('p','未设置接收人时使用场景默认方式。投递失败不会把审核内容发回原群。模拟模式不推送。入群审核还需配置自动操作授权。'))
-  $('fields').append(help)
- }
+ const alerts=[]
+ if(data.checks?.policy==='invalid'||data.checks?.policy==='conflict')alerts.push('管理范围异常，请先核对机器人和所在群。')
+ else if(section!==3&&!state.stop&&!state.simulate&&!data.checks?.auto)alerts.push('本群尚未获得自动操作授权，自动审核和群内通知暂不执行。')
+ if(section===1&&data.paused_until>Date.now()/1000)alerts.push('消息处罚暂停至 '+new Date(data.paused_until*1000).toLocaleString('zh-CN'))
+ if(alerts.length)container.prepend(node('div',alerts.join(' '),'check-warning'))
+ ;[joinView,contentView,routingView,groupManagement][section](left,right)
+ $('trial').hidden=section>1
+ $('templateQuick').hidden=section>1
  changes()
 }
-function render(){
- if(page==='notices'&&scope==='*'&&keys().length&&!dirty){
-  scope=keys()[0];draft={...state.groups[scope].values}
+
+let libraryScene=''
+const partTitles={public:'公开群规',message:'群消息固定规则',join:'入群固定规则',identity:'群名片与头衔',appeal:'申诉',words:'违禁词',behavior:'刷屏与重复消息',llm_rules:'群消息 LLM 规则',join_llm_rules:'入群 LLM 规则'}
+const partsFor={join:['join','join_llm_rules'],message:['message','words','behavior','llm_rules'],appeal:['appeal'],card:['identity'],title:['identity']}
+function openLibrary(scene=''){
+ libraryScene=scene
+ change(scope,'library')
+}
+function templateLines(k,value){
+ if(k==='public')return value.split('\n')
+ if(k==='behavior')return Object.entries(value).map(([key,val])=>(labels[key]||key)+'　'+(choices[key]?.[val]??val))
+ return value.map(r=>typeof r==='string'?r:fixedScenes[r.scene]+' · '+ruleName(r)+'　'+fixedActions[r.action]+(r.enabled?'':'（停用）'))
+}
+function revealRules(scene){
+ section=scene==='join'?0:1
+ change(scope,'settings')
+ const block=$('fixed-'+scene)
+ if(!block)return
+ const fold=block.closest('details')
+ if(fold)fold.open=true
+ block.scrollIntoView({block:'nearest'})
+}
+async function mergeTemplate(template,parts){
+ if(scope==='*'||busy||!parts.length||!validateDraft())return
+ const root=$(page)
+ busy=true;root.inert=true;lockGroupTools(true)
+ try{
+  const out=await api.apiPost('action',{action:'quote_template',scope,template,parts,values:draft,
+   rev:drafts.get(scope)?.rev??state.groups[scope].rev,shared_rev:state.groups['*'].rev})
+  if(out.error){note(out.error);return}
+  if(out.added)draft={...draft,...out.patch}
+  return out
+ }finally{busy=false;root.inert=false;lockGroupTools(false);changes()}
+}
+function drawLibrary(){
+ const root=$('library'),local=scope!=='*'
+ root.replaceChildren()
+ if(!state.rule_templates?.[templateKey])templateKey='general'
+ const tpl=state.rule_templates[templateKey], checks=new Map()
+ const chosen=()=>[...checks].filter(([,box])=>box.checked).map(([k])=>k)
+ const area=node('div','','template-grid'),packs=card('成套规则','folder'),regex=card('常用正则模板','rules')
+ const bar=templateLibrary(tpl,chosen),selectAll=node('input'),summary=node('small')
+ const caption=node('label','全选','parts-all')
+ selectAll.type='checkbox';caption.prepend(selectAll)
+ const heading=node('div','','option-head')
+ heading.append(caption,summary)
+ const apply=button('引入本群',quote,'primary')
+ apply.prepend(icon('plus'));apply.id='apply-template'
+ const foot=node('div','','template-foot')
+ foot.append(node('span',local?'加入「'+groupName(scope)+'」的草稿':'开启管理后可引入规则'),apply)
+ const partList=node('div','','template-parts')
+ const selected=partsFor[libraryScene]
+ for(const [key,title] of Object.entries(partTitles)){
+  const data=tpl[key]
+  if(!data||!Object.keys(data).length)continue
+  const lines=templateLines(key,data)
+  const wrap=node('div','','part-row'),box=node('input'),more=node('details'),head=node('summary')
+  const optional=key==='join_llm_rules'||(templateKey!=='general'&&key==='join')
+  box.type='checkbox';box.setAttribute('aria-label',title)
+  box.checked=!optional&&(!selected||selected.includes(key));box.onchange=sync
+  checks.set(key,box)
+  const list=node('div','','part-lines')
+  for(const line of lines)list.append(node('p',line))
+  const label=node('b',title)
+  if(optional)label.append(node('small',templateKey==='general'?'可选，命中后自动拒绝申请':'可选，可能自动通过或拒绝申请'))
+  head.append(label,node('small',key==='behavior'?'检测阈值':lines.length+' 条'),icon('right'))
+  more.append(head,list);wrap.append(box,more);partList.append(wrap)
  }
+ function sync(){
+  const n=chosen().length
+  selectAll.checked=n>0&&n===checks.size
+  selectAll.indeterminate=n>0&&n<checks.size
+  summary.textContent='已选 '+n+' / '+checks.size+' 项'
+  apply.disabled=!n||!local
+ }
+ selectAll.onchange=()=>{for(const box of checks.values())box.checked=selectAll.checked;sync()}
+ sync()
+ const result=node('div','','template-result');result.hidden=true
+ packs.append(bar,hint('可展开查看具体内容。保留已有规则、审核去向与权限，不自动开启处罚。'),heading,partList,result,foot)
+ async function quote(){
+  const parts=chosen()
+  const out=await mergeTemplate(templateKey,parts)
+  if(!out)return
+  if(!out.added){
+   result.hidden=false;result.replaceChildren(fold('已保留现有配置','没有需要补充的项',...out.skipped.map(hint)))
+   return
+  }
+  const focus=libraryScene&&partsFor[libraryScene].some(k=>parts.includes(k))?libraryScene:
+   parts.includes('message')?'message':parts.includes('join')?'join':parts.includes('identity')?'card':parts.includes('appeal')?'appeal':parts.includes('join_llm_rules')?'join':'message'
+  if(parts.length===1&&parts[0]==='public')openSection(scope,'群管理')
+  else revealRules(focus)
+  note('已补充 '+out.added+' 项'+(out.skipped.length?'，保留 '+out.skipped.length+' 项已有设置':'')+'。保存本群后生效')
+ }
+ const search=node('input'),catalog=node('div','','preset-list')
+ search.type='search';search.placeholder='搜索模板名称或示例';search.setAttribute('aria-label',search.placeholder)
+ const entries=Object.entries(state.templates)
+ function draw(){
+  catalog.replaceChildren()
+  const phrase=search.value.trim().toLowerCase()
+  for(const [id,[name,pattern,example]] of entries){
+   if(!(name+example).toLowerCase().includes(phrase))continue
+   const row=node('div','','preset-row')
+   const item=pair(name,example);item.title=pattern
+   const add=button('引入',()=>ruleDialog(fixedRows(),-1,(rows,i)=>{
+    put('fixed_rules',rows);revealRules(rows[i].scene);note('已加入'+fixedScenes[rows[i].scene]+'固定规则，保存后生效')
+   },libraryScene,id),'link')
+   add.disabled=!local;add.prepend(icon('plus'));add.setAttribute('aria-label','引入'+name)
+   row.append(item,add);catalog.append(row)
+  }
+  if(!catalog.children.length)catalog.append(hint('未找到匹配模板'))
+ }
+ search.oninput=draw;draw()
+ regex.append(search,catalog)
+ if(libraryScene&&local){
+  const back=button('返回'+fixedScenes[libraryScene]+'设置',()=>revealRules(libraryScene),'link')
+  const context=node('div','','library-context')
+  context.append(back,node('span','已为当前场景预选，可修改引用范围。'),button('查看全部场景',()=>openLibrary(),'link'))
+  root.append(context)
+ }
+ area.append(packs,regex);root.append(area)
+}
+
+function render(){
+ if(groupView()&&scope==='*')page='directory'
  $('mode').textContent=state.stop?'全局急停':state.simulate?'全局模拟':'全局允许执行'
  $('mode').className=state.stop?'red':state.simulate?'amber':'green'
- $('crumb').textContent=pages[page]
+ const title=pages[page]||(page==='test'?'规则试跑':'群聊配置')
+ $('crumb').textContent=title
  if(page==='test'){testForm();$('useModel').checked=false}
- $('title').textContent=page==='home'?'群管概览':page==='settings'?'规则中心':pages[page]
+ const [bot,gid]=scope.split(':')
+ $('title').textContent=page==='home'?'群管概览':page==='settings'?groupName(scope):title
  $('sub').textContent=({
-  dashboard:'群主或管理员可在本群发送「@机器人 群聊统计」或「@机器人 群聊统计 30天」查看同款图片。',
+  dashboard:'群管理员可发送「@机器人 群聊统计」或「@机器人 群聊统计 30天」查看图片。',
   directory:'每群选择一个机器人。关闭管理后保留规则和统计。',
-  notices:scope==='*'?'每个群单独设置通知，默认关闭。':'当前群 '+scope.split(':')[1]+' · 机器人 '+scope.split(':')[0]+'。所有修改仅对本群生效。',
   home:'查看群组状态、审核通知与近期操作',
-  settings:scope==='*'?'编辑默认模板。保存后，跟随模板的群组将同步更新。':sections[section][0]==='规则模板'?'引用后可继续逐条调整，保存只影响当前群。':'仅保存本群修改的字段，未修改项跟随默认模板。',
-
-  test:'按当前表单预览硬规则、LLM 判断和 QQ 复核。默认不调用模型。入群使用已记录的申请次数和退群状态，等级需由 QQ 确认。',
+  settings:'群号 '+gid+'　·　机器人 '+bot+(roles[scope]?'　·　'+roleNames[roles[scope]]:''),
+  library:'选择整套规则，或单独添加常用正则模板。',
+  test:groupName(scope)+' · 使用当前草稿，默认不调用模型。',
   audit:'每群展示最近 50 条处理记录和 30 条自动规则记录。'
  })[page]
- $('scope').replaceChildren(new Option(['settings','test'].includes(page)?'默认模板':'全部群组','*'))
+ $('scope').replaceChildren(new Option('全部群组','*'))
  for(const k of keys()){
-  const [bot,gid]=k.split(':')
-  const label=state.groups[k].name?groupName(k)+' · '+gid:groupName(k)
-  $('scope').add(new Option(label+' · 机器人 '+bot,k))
+  const [id,groupId]=k.split(':')
+  const name=state.groups[k].name?groupName(k)+' · '+groupId:groupName(k)
+  $('scope').add(new Option(name+' · 机器人 '+id,k))
  }
- if(['dashboard','notices'].includes(page)&&keys().length)$('scope').remove(0)
+ if(['dashboard','library'].includes(page)&&keys().length)$('scope').remove(0)
  $('scope').value=scope
- for(const id of Object.keys(pages))if(id!=='notices')$(id).hidden=id!==page
- if(page==='notices')$('settings').hidden=false
- $('scope').hidden=page==='directory'||(['home','notices'].includes(page)&&!keys().length)
+ $('scope').hidden=groupView()||page==='directory'||!keys().length
+ const tools=$('groupTools')
+ tools.replaceChildren();tools.hidden=page!=='settings'
+ if(page==='settings'){
+  const debug=node('label','调试模式','debug-control')
+  debug.title='保存后，本插件在该群产生的回复和推送会带上【Q群管理工具】'
+  const toggle=toggleInput('调试模式',setting('debug_mode'),on=>{
+   put('debug_mode',on)
+   for(const row of document.querySelectorAll('#fields .notice-block'))row.refreshPreview()
+   if(on)note('保存后，本群的插件消息将带有【Q群管理工具】')
+  })
+  toggle.id='field-debug_mode';toggle.name='debug_mode';debug.prepend(toggle)
+  const template=button('引入模板',()=>openLibrary(section===0?'join':'message'),'primary')
+  template.id='templateQuick';template.prepend(icon('folder'))
+  const trial=button('试跑',()=>{$('scenario').value=section===0?'join':'message';change(scope,'test')})
+  trial.id='trial';trial.prepend(icon('test'))
+  tools.append(debug,trial,template)
+ }
+ for(const id of [...Object.keys(pages),'settings','test'])$(id).hidden=id!==page
  $('directory').hidden=page!=='directory'&&(page!=='home'||!!keys().length)
  nav()
  if(!$('directory').hidden)drawDirectory()
  if(page==='dashboard')drawDashboard()
  if(page==='home')home()
- if(page==='settings'||page==='notices')fields()
-
+ if(page==='settings')fields()
+ if(page==='library')drawLibrary()
  if(page==='audit')audit()
  trialId++;$('result').textContent=''
 }
+
 let days=7, chartRequest=0
 $('week').onclick=()=>{days=7;drawDashboard()}
 $('month').onclick=()=>{days=30;drawDashboard()}
@@ -1426,7 +1369,7 @@ async function drawDashboard(){
  $('month').classList.toggle('primary',days===30)
  if(scope==='*'){chart.textContent='暂无可查看的群组';return}
  if(!state.groups[scope].effective.stats){
-  chart.replaceChildren(node('p','本群未开启发言统计。开启后开始记录，无法补录历史消息。'),button('前往发言统计设置',()=>{section=sections.findIndex(s=>s[0]==='发言统计');change(scope,'settings')}))
+  chart.replaceChildren(node('p','本群未开启发言统计。开启后开始记录，无法补录历史消息。'),button('前往发言统计设置',()=>openSection(scope,'群管理')))
   return
  }
  chart.textContent='正在生成统计图…'
@@ -1440,43 +1383,38 @@ async function drawDashboard(){
   link.href=img.src;link.download='群聊统计-'+scope.split(':')[1]+'-'+days+'天.png';link.hidden=false
  }catch{if(id===chartRequest)chart.textContent='生成失败，请刷新后重试'}
 }
-async function refresh(preserve=false){
- if(busy)return
- if(!preserve&&dirty&&!confirm('刷新将放弃未保存的修改，继续？'))return
- const next=await api.apiGet('state')
- if(preserve&&dirty){
-  if(next.groups[scope]?.rev!==state.groups[scope].rev){note('配置已变化，请先处理未保存的修改');return}
- }else{
-  if(!next.groups[scope])scope=page==='dashboard'?Object.keys(next.groups).find(k=>k!=='*')||'*':'*'
-  draft={...next.groups[scope].values};dirty=false
- }
- state=next;render()
+async function refresh(){
+ if(busy)return false
+ if(drafts.size&&!confirm('刷新会放弃 '+drafts.size+' 个群的未保存修改，继续？'))return false
+ busy=true
+ document.querySelector('main').inert=true
+ try{
+  const next=await api.apiGet('state')
+  if(!next.groups[scope])scope=['dashboard','library'].includes(page)?Object.keys(next.groups).find(k=>k!=='*')||'*':'*'
+  draft={...next.groups[scope].values};drafts.clear();dirty=false
+  state=next
+ }finally{busy=false;document.querySelector('main').inert=false}
+ render()
+ return true
 }
 $('scope').onchange=()=>change($('scope').value)
 $('refresh').append(icon('refresh'));$('sync').append(icon('plus'));$('rescan').prepend(icon('refresh'))
 document.querySelector('.search').prepend(icon('search'))
-$('refresh').onclick=run(async()=>{await refresh();if(!dirty)await scan(true)});$('search').oninput=list
+$('refresh').onclick=run(async()=>{if(await refresh())await scan(true)});$('search').oninput=list
 $('sync').onclick=run(()=>{if(state)change(scope,'directory')})
 $('rescan').onclick=run(()=>scan(true))
-$('discard').onclick=()=>{if(!confirm('撤销当前范围内所有未保存的修改？'))return;draft={...state.groups[scope].values};fields()}
+$('discard').onclick=()=>{if(!confirm('撤销本群所有未保存的修改？'))return;draft={...state.groups[scope].values};render()}
 function validateDraft(){
  const bounds={flood:[0,100],duplicate_limit:[0,100],window:[1,600],seconds:[1,3600],repeat:[1,10],fuse_limit:[1,3],fuse_minutes:[1,60],newcomer:[0,3600],join_level:[0,200],join_attempts:[0,100],milestone:[0,100000],votes:[0,100]}
  function invalid(key,msg){
-  const isNotice=key==='notice_cooldown'||Object.hasOwn(noticeKinds,key)
-  const i=sections.findIndex(s=>s[1].split(' ').includes(key))
-  if(isNotice){
-   if(key!=='notice_cooldown')noticeKind=key
-   page='notices'
-  }else if(i!==-1)section=i
-  else{
-   section=sections.findIndex(s=>s[0]==='内容审核')
-   contentScene=['card','appeal','title'].includes(key.split('_')[0])?key.split('_')[0]:'join'
-  }
-  if(!isNotice)page='settings'
-  render()
+  section=sectionFor(key);page='settings';render()
   const input=$('field-'+key)
   if(input){
-   const holder=input.closest('.field,.notice-editor,.notice-option,.pack-preview')||input.parentElement
+   for(let parent=input.parentElement;parent&&parent!==$('fields');parent=parent.parentElement){
+    if(parent.tagName==='DETAILS')parent.open=true
+    parent.hidden=false
+   }
+   const holder=input.closest('.option-row,.notice-content')||input.parentElement
    input.setAttribute('aria-invalid','true')
    holder.append(node('p',msg,'field-error'))
    input.focus({preventScroll:true});input.scrollIntoView({block:'center'})
@@ -1487,6 +1425,9 @@ function validateDraft(){
  bounds.notice_cooldown=[5,300]
  Object.assign(bounds,{points_hours:[1,720],points_content:[1,100],points_behavior:[1,100],points_mute:[1,999],points_review:[2,1000],review_reminder:[0,14]})
  const cfg={...defaults(),...draft}
+ if(reviewMode(cfg)==='custom'&&!/^[1-9][0-9]{4,11}$/.test(cfg.review_group))return invalid('review_group','请选择审核群或输入正确的群号')
+ const users=cfg.review_users
+ if(users.includes(scope.split(':')[0])||users.length>20||new Set(users).size!==users.length||users.some(v=>!/^[1-9][0-9]{4,11}$/.test(v)))return invalid('review_users','最多 20 个不同的有效 QQ 号，不能包含机器人')
  if(cfg.points_review<=cfg.points_mute)return invalid('points_review','复核门槛须高于禁言门槛')
  for(const [key,value] of Object.entries(draft)){
   if(key==='group_rules'&&Array.from(value).length>300)return invalid(key,'公开群规最多 300 字')
@@ -1508,23 +1449,20 @@ $('save').onclick=run(async()=>{
  if(!dirty||busy)return
  if(!validateDraft())return
  if(fixedError(fixedRows()))return note(fixedError(fixedRows()))
- const [bot,gid]=scope.split(':')
- const dest=draft.review_group?.trim(),users=draft.review_users||[]
- if(dest===gid&&gid) return note('不能使用原群作为审核群')
- if(users.includes(bot)||users.length>20||new Set(users).size!==users.length||[...users,...(dest?[dest]:[])].some(v=>!/^[1-9][0-9]{4,11}$/.test(v)))return note('请检查审核群号和 QQ 号，最多 20 个不同接收人')
- if(draft.review_group!==undefined)draft.review_group=dest
- busy=true;changes();$('settings').inert=true
+ const values={...draft}
+ if(reviewMode(config())!=='custom')delete values.review_group
+ busy=true;changes();$('settings').inert=true;lockGroupTools(true)
  try{
-  const out=await api.apiPost('action',{action:'save',scope,rev:state.groups[scope].rev,values:draft})
+  const out=await api.apiPost('action',{action:'save',scope,rev:drafts.get(scope)?.rev??state.groups[scope].rev,values})
   if(out.error)return note(out.error)
-  state=out
-  draft={...state.groups[scope].values};dirty=false;render();note('保存成功')
- }finally{busy=false;$('settings').inert=false;changes()}
+  state=out;drafts.delete(scope)
+  draft={...state.groups[scope].values};dirty=false;render();note(groupName(scope)+' · 已保存')
+ }finally{busy=false;$('settings').inert=false;lockGroupTools(false);changes()}
 })
 $('back').onclick=()=>change(scope,'settings')
 function testForm(){
  for(const id of ['count','clock','streak'])$(id).closest('label').hidden=$('scenario').value!=='message'
- $('back').textContent=dirty?'返回规则中心 · 有未保存修改':'返回规则中心'
+ $('back').textContent=dirty?'返回本群 · 未保存':'返回本群'
  trialId++;$('result').replaceChildren()
 }
 $('test').addEventListener('input',testForm)
@@ -1545,44 +1483,19 @@ $('run').onclick=run(async()=>{
  }catch(e){if(request!==trialId)return;$('result').textContent='试跑失败，请检查输入和配置';throw e}
  finally{$('run').disabled=false}
 })
-function preview(obj){
- if(!obj||typeof obj!=='object'||Array.isArray(obj)||Object.keys(obj).some(k=>!Object.hasOwn(labels,k)))throw Error('配置格式无效')
- for(const [k,v] of Object.entries(obj)){
-  if(typeof v!==typeof defaults()[k]||Array.isArray(v)!==Array.isArray(defaults()[k]))throw Error('配置类型错误：'+labels[k])
- }
- if(scope==='*'&&Object.keys(obj).some(noticeField))throw Error('含群内通知的配置请切换到具体群后再导入')
- if(scope==='*'&&(obj.review_group||obj.review_users?.length||obj.review_reminder||obj.review_role_watch))throw Error('请单独设置每个群的审核通知')
- if(obj.fixed_rules&&fixedError(obj.fixed_rules))throw Error(fixedError(obj.fixed_rules))
- draft={...obj};fields();note('预览中，保存后生效')
-}
-$('reset').onclick=run(()=>preview(Object.fromEntries(Object.entries(draft).filter(([k])=>noticeField(k)||k.startsWith('review_')))))
-$('versions').onchange=run(()=>{const entry=state.groups[scope].history.find(x=>String(x[0])===$('versions').value);if(entry)preview(entry[1])})
-$('export').onclick=()=>{const a=node('a','');a.download='group-settings.json';a.href=URL.createObjectURL(new Blob([JSON.stringify(draft,null,2)]));a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000)}
-$('importBtn').onclick=()=>{$('import').value='';$('import').click()}
-$('import').onchange=run(async()=>{const f=$('import').files[0];if(!f||f.size>65536)throw Error('请选择 64KB 内的配置文件');const data=JSON.parse(await f.text())
- if(data.default&&Object.hasOwn(data.default,'join_switch')){
-  const old=data.default,out={punish:false,join_mode:old.join_switch?'manual':'off'}
-  for(const [from,to] of Object.entries({join_min_level:'join_level',join_max_time:'join_attempts',join_accept_words:'join_allow',join_reject_words:'join_deny',custom_ban_words:'words',block_ids:'join_block',join_welcome:'welcome',leave_notify:'farewell'})){
-   const v=old[from]
-   if(Array.isArray(v))out[to]=v.map(String)
-   else if(typeof v===typeof state.groups['*'].effective[to])out[to]=v
-  }
-  preview(out);note('旧配置预览 · 仅映射兼容字段，自动处罚关闭，入群须人工复核')
- }else preview(data)})
-
-window.addEventListener('beforeunload',event=>{if(dirty){event.preventDefault();event.returnValue=''}})
+window.addEventListener('beforeunload',event=>{if(drafts.size){event.preventDefault();event.returnValue=''}})
 
 run(async()=>{
  for(let i=0;i<60&&!api;i++){api=window.AstrBotPluginView||window.AstrBotPluginPage;if(!api)await new Promise(r=>setTimeout(r,100))}
  if(!api)throw Error('请在 AstrBot 插件页打开')
  if(api.ready)await api.ready()
  await refresh()
- if(location.hash==='#directory')change('*','directory')
- if(location.hash==='#notices')change(keys()[0]||'*','notices')
- if(location.hash==='#templates')openSection(keys()[0]||'*','规则模板')
+ const hash=location.hash.slice(1)
+ if(Object.hasOwn(pages,hash))change('*',hash)
+ if(hash==='notices')openSection('*','入群规则')
+ if(hash==='templates')openLibrary()
+ if(hash==='fixed')openSection('*','内容审核')
+ if(hash==='rules')openSection('*','入群规则')
+ if(hash==='test')change('*','test')
  run(()=>scan(false))()
- if(location.hash==='#dashboard')change(scope,'dashboard')
- if(location.hash==='#fixed'){change(keys()[0]||'*','settings');section=sections.findIndex(s=>s[0]==='固定规则');fields()}
- if(location.hash==='#rules')change(keys()[0]||'*','settings')
- if(location.hash==='#test')change(keys()[0]||'*','test')
 })()

@@ -1,0 +1,97 @@
+"""按机器人和群选择审核会话，统一标记插件实际发出的消息。"""
+
+PLUGIN_LABEL = "【Q群管理工具】"
+TOOL_KEY = "astrbot_plugin_qgroup_manager.read_origin"
+MESSAGE_FIELDS = {
+    "send_group_msg": "message",
+    "send_private_msg": "message",
+    "_send_group_notice": "content",
+}
+
+
+def same_rules(current, previous):
+    """调试仅改变发送时的标识，保留正在复核的任务和处罚检查。"""
+    return current == previous or (
+        isinstance(previous, dict)
+        and current | {"debug_mode": False} == previous | {"debug_mode": False}
+    )
+
+
+def review_mode(cfg):
+    """兼容旧版指定群和只私聊的配置。新群默认在本群审核。"""
+    mode = cfg.get("review_mode", "auto")
+    if mode != "auto":
+        return mode
+    if cfg.get("review_group"):
+        return "custom"
+    return "none" if cfg.get("review_users") else "current"
+
+
+def has_review(cfg):
+    return bool(review_mode(cfg) != "none" or cfg.get("review_users"))
+
+
+def destinations(cfg, bot, gid):
+    targets = {int(value) for value in cfg.get("review_users", []) if int(value) != bot}
+    mode = review_mode(cfg)
+    if mode == "current":
+        targets.add(-gid)
+    elif mode == "custom" and cfg.get("review_group"):
+        targets.add(-int(cfg["review_group"]))
+    return targets
+
+
+def debugging(store, bot, *groups):
+    if store is None or not bot:
+        return False
+    for gid in dict.fromkeys(groups):
+        if (
+            gid
+            and str(gid).isdigit()
+            and store.current(f"{bot}:{gid}")[1].get("debug_mode") is True
+        ):
+            return True
+    return False
+
+
+def tag_text(value):
+    return value if value.startswith(PLUGIN_LABEL) else f"{PLUGIN_LABEL} {value}"
+
+
+def tag_message(message):
+    if isinstance(message, str):
+        return tag_text(message)
+    if isinstance(message, list):
+        if message and message[0].get("type") == "text":
+            first = message[0]
+            data = first.get("data", {})
+            return [
+                dict(first, data=dict(data, text=tag_text(data.get("text", "")))),
+                *message[1:],
+            ]
+        return [{"type": "text", "data": {"text": PLUGIN_LABEL + " "}}, *message]
+    return message
+
+
+def tagged_params(store, bot, source, action, params):
+    field = MESSAGE_FIELDS.get(action)
+    if (
+        field
+        and field in params
+        and debugging(store, bot, source, params.get("group_id"))
+    ):
+        return {**params, field: tag_message(params[field])}
+    return params
+
+
+def tag_result(result):
+    """保留原始图片、文件和提及对象。文字合入第一段，避免独立发送两条消息。"""
+    from astrbot.api.message_components import Plain
+
+    if result is None or not result.chain:
+        return result
+    if isinstance(result.chain[0], Plain):
+        result.chain[0].text = tag_text(result.chain[0].text)
+    else:
+        result.chain.insert(0, Plain(PLUGIN_LABEL + " "))
+    return result

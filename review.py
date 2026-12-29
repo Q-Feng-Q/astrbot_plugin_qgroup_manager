@@ -46,7 +46,7 @@ def join_policy(cfg):
         k: v
         for k, v in cfg.items()
         if k.startswith("join_")
-        or k in ("review_group", "review_users")
+        or k in ("review_group", "review_users", "review_mode")
         or k.endswith("_policy")
         or k == "leave_review"
     } | {"fixed_rules": [row for row in cfg["fixed_rules"] if row["scene"] == "join"]}
@@ -271,7 +271,7 @@ class Review:
                 False,
                 decision,
                 guard=lambda: (
-                    self.store.config(scope) == cfg
+                    self.store.unchanged(scope, cfg)
                     and (
                         item.layer != "llm"
                         or scope in self.config.get("semantic_groups", [])
@@ -288,6 +288,8 @@ class Review:
                 "join",
                 f"申请人 QQ {uid} · {label} · 入群回答：{excerpt(text)[:160] or '未填写或已隐藏'}",
                 "join",
+                public_body=f"申请人 QQ {uid} · 请在 QQ 群通知核实申请详情。"
+                + ("命中限制，只能拒绝或忽略。" if item.blocked else ""),
                 guard=lambda: (
                     self.pending.get(key) is item
                     and self.current(item)
@@ -361,6 +363,7 @@ class Review:
                     "join",
                     skip_dest=reply_dest,
                     snapshot=snapshot,
+                    public_body=f"申请人 QQ {item.uid} · {result} · {method}",
                 )
             except Exception as exc:
                 log.warning("入群回执投递失败 %s", type(exc).__name__)
