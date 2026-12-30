@@ -9,7 +9,7 @@ from . import insights
 from .community import resolve_fallback
 from .fixed import first, match_word
 from .onebot import OneBot
-from .policy import model_authorized, resolve
+from .policy import group_allowed, model_authorized, resolve
 from .rules import actor_rule
 from .semantics import LABELS, excerpt
 
@@ -149,7 +149,7 @@ class Review:
         return (
             state.enabled
             and not state.simulate
-            and f"{bot}:{gid}" in self.config.get("auto_groups", [])
+            and group_allowed(self.config, f"{bot}:{gid}", "auto_groups")
             and self.store.config(f"{bot}:{gid}")["join_mode"] != "off"
         )
 

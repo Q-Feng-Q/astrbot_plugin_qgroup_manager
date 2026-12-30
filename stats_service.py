@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from . import dashboard
 from .names import display
 from .onebot import OneBot
-from .policy import group_scopes, resolve
+from .policy import group_allowed, group_scopes, resolve
 from .stats_periods import local_time, period_for
 
 
@@ -93,7 +93,7 @@ class Statistics:
     def _enabled(self, scope):
         return (
             getattr(self.p, "worker", True) is not None
-            and scope in group_scopes(self.p.config)[0]
+            and group_allowed(self.p.config, scope, "enabled_groups")
             and self.p.store.config(scope)["stats"]
         )
 
@@ -166,7 +166,7 @@ class Statistics:
             )
         if state.simulate:
             return "当前为模拟模式，面板不会主动发送。"
-        if scope not in group_scopes(config, "auto_groups")[0]:
+        if not group_allowed(config, scope, "auto_groups"):
             return "面板推送需要本群的自动操作授权（auto_groups）。"
         if not self.connection(scope):
             return "机器人未连接本群，请在「群聊管理」重新发现。"
@@ -258,16 +258,18 @@ class Statistics:
         span = period_for(key, body.get("date"), now)
         if action == "stats_view":
             scopes = group_scopes(self.p.config)[0]
-            groups = await asyncio.to_thread(
-                dashboard.group_stats, self.p.store, scopes, span
+            groups, data = await asyncio.to_thread(
+                dashboard.board_snapshot, self.p.store, scopes, scope, span, now
             )
-            data = await self.read(scope, span, now=now) if scope in groups else None
+            if data is not None:
+                await self._profiles(scope,data,self.connection(scope))
+                if not self._enabled(scope):
+                    raise ValueError("本群已关闭统计")
             # 读取名片时可能有群退出管理。旧请求不能把这些群的摘要传回面板。
             current = set(group_scopes(self.p.config)[0])
             groups = {k: v for k, v in groups.items() if k in current}
             if data is None:
                 return dict(groups=groups, data=None)
-            groups[scope].update(total=data["total"], active=data["active"])
             return dict(
                 groups=groups,
                 data={k: v for k, v in data.items() if k not in ("daily", "top")},

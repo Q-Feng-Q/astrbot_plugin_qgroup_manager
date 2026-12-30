@@ -36,11 +36,14 @@ function curve(values, small=false){
 
 export function createDashboard({$,node,icon,button,keys,groupName,note,dialog,showDialog,post,current,groups,active,setBusy,select,settings,directory}){
  let period='总', date=null, selection='', data=null, request=0, previews=0, page=1, index=null, limit=10
+ let expanded='',duplicates=new Set()
  const board=$('statsBoard'), members=$('statsMembers'), groupList=$('statsGroups')
  const query=$('statsGroupQuery'), find=$('statsMemberQuery'), pick=$('statsSelect')
  const blank=$('statsEmpty'), foot=$('statsFoot'), tabs=$('statsTabs')
  const exportBtn=button('下载图片',()=>exportImage(false),'stats-download')
- const sendBtn=button('发送到本群',()=>exportImage(true),'primary stats-send')
+ const sendBtn=button('',()=>exportImage(true),'primary stats-send')
+ const sendText=node('span','发送到本群')
+ sendBtn.append(sendText)
  const settingsBtn=button('统计设置',()=>settings(current()),'stats-config')
  settingsBtn.prepend(icon('settings'));exportBtn.prepend(icon('download'));sendBtn.prepend(icon('send'))
  for(const label of document.querySelectorAll('#dashboard .stats-find'))label.prepend(icon('search'))
@@ -62,13 +65,13 @@ export function createDashboard({$,node,icon,button,keys,groupName,note,dialog,s
 
  function leave(){
   request++;previews++;selection='';query.value='';find.value=''
-  data=null;index=null
+  data=null;index=null;expanded='';duplicates.clear()
   members.replaceChildren();groupList.replaceChildren();pick.replaceChildren()
   board.hidden=true
  }
  function move(anchor){
   if(anchor==='')return
-  date=anchor;page=1;draw()
+  date=anchor;page=1;expanded='';draw()
  }
  function switchPeriod(key){
   if(key===period&&date===null)return
@@ -145,20 +148,41 @@ export function createDashboard({$,node,icon,button,keys,groupName,note,dialog,s
   legend.append(start,node('span','每'+unit+'发言 · 峰值 '+amount(top)+' 条'),end)
   tag.hidden=marker.hidden=true
   el.setAttribute('aria-label','每'+unit+'发言趋势，最高 '+describe(at))
+  let point=at
   function show(i){
+   point=i
+   graph.setAttribute('aria-valuenow',i)
+   graph.setAttribute('aria-valuetext',describe(i))
    const x=i/(values.length-1)
    tag.textContent=describe(i)
    marker.style.left=x*100+'%';marker.style.top=(82-values[i]/top*74)/86*100+'%'
    tag.style.left='clamp(78px,'+x*100+'%,calc(100% - 78px))'
    tag.hidden=marker.hidden=false
   }
-  chart.onpointermove=e=>{
+  function inspect(e){
    const rect=chart.getBoundingClientRect()
    const x=Math.max(0,Math.min(1,(e.clientX-rect.left)/rect.width))
    show(Math.round(x*(values.length-1)))
   }
-  chart.onpointerleave=()=>{marker.hidden=tag.hidden=true}
+  chart.onpointermove=chart.onpointerdown=inspect
+  const hide=()=>{marker.hidden=tag.hidden=true}
+  chart.onpointerleave=e=>{if(e.pointerType!=='touch')hide()}
   const graph=node('div','','stats-plot')
+  graph.tabIndex=0
+  graph.setAttribute('role','slider')
+  graph.setAttribute('aria-label','查看每'+unit+'发言数量')
+  graph.setAttribute('aria-valuemin',0)
+  graph.setAttribute('aria-valuemax',values.length-1)
+  graph.setAttribute('aria-valuenow',at)
+  graph.setAttribute('aria-valuetext',describe(at))
+  graph.onfocus=()=>show(point)
+  graph.onblur=hide
+  graph.onkeydown=e=>{
+   const next={ArrowLeft:point-1,ArrowDown:point-1,ArrowRight:point+1,ArrowUp:point+1,Home:0,End:values.length-1}
+   if(e.key==='Escape')return hide()
+   if(!Object.hasOwn(next,e.key))return
+   e.preventDefault();show(Math.max(0,Math.min(values.length-1,next[e.key])))
+  }
   graph.append(chart,marker,tag)
   el.append(graph,legend)
  }
@@ -167,7 +191,7 @@ export function createDashboard({$,node,icon,button,keys,groupName,note,dialog,s
   const title=data.group_name||groupName(current())
   $('statsName').textContent=title
   $('statsName').title=title+' · 机器人 '+data.bot
-  $('statsId').textContent=data.group_name||groups()[current()].name?'群号 '+data.group:'机器人 '+data.bot
+  $('statsId').textContent=(data.group_name||groups()[current()].name?'群号 '+data.group+' · ':'')+'机器人 '+data.bot
   $('statsTotal').textContent=amount(data.total)
   $('statsPeople').replaceChildren(node('span','发言总数'),node('span',amount(data.active)+' 人参与'))
   const all=period==='总'
@@ -184,6 +208,16 @@ export function createDashboard({$,node,icon,button,keys,groupName,note,dialog,s
   trend()
  }
 
+ function memberInfo(row){
+  const details=node('dl','','stats-details')
+  details.id='stats-detail-'+row.uid
+  const fields=[['QQ 号',row.uid],['活跃天数',amount(row.days)+' 天'],['单日最高',amount(row.peak)+' 条'],['本期首次发言',row.first]]
+  for(const [k,v] of fields){
+   const field=node('div')
+   field.append(node('dt',k),node('dd',v));details.append(field)
+  }
+  return details
+ }
  function rankings(){
   if(!data)return
   const value=find.value.trim().toLowerCase()
@@ -199,15 +233,30 @@ export function createDashboard({$,node,icon,button,keys,groupName,note,dialog,s
    const avatar=node('span',first,'stats-avatar')
    avatar.style.backgroundColor=colors[(Number(row.uid)+3)%colors.length]
    avatar.setAttribute('aria-hidden','true')
-   const who=node('div','','stats-who'), title=node('b',row.name||'QQ '+row.uid)
+   const who=button('',()=>{
+    expanded=expanded===row.uid?'':row.uid
+    rankings()
+    members.querySelector('[data-rank="'+row.rank+'"] .stats-who')?.focus({preventScroll:true})
+   },'stats-who')
+   const title=node('b',row.name||'QQ '+row.uid)
    who.title=(row.name?row.name+' · ':'')+'QQ '+row.uid
-   who.append(title,node('small','最近发言 '+row.last))
+   who.setAttribute('aria-label','查看成员详情 · '+who.title)
+   who.setAttribute('aria-expanded',String(expanded===row.uid))
+   const hint=duplicates.has(row.name)?'QQ '+row.uid:'最近发言 '+row.last
+   who.append(title,node('small',hint),icon('right'))
    const track=node('div','','stats-track'),fill=node('i')
-   fill.style.width=row.n/data.members[0].n*100+'%'
+   fill.style.width=row.n/data.total*100+'%'
    track.append(fill);track.setAttribute('aria-hidden','true')
    const numbers=node('div','','stats-numbers')
    numbers.append(node('b',amount(row.n)),node('span',row.percent))
-   li.append(medal,avatar,who,track,numbers);members.append(li)
+   li.append(medal,avatar,who,track,numbers)
+   if(expanded===row.uid){
+    const details=memberInfo(row)
+    if(duplicates.has(row.name))details.querySelector('div:last-child').replaceChildren(node('dt','最近发言'),node('dd',row.last))
+    who.setAttribute('aria-controls',details.id)
+    li.append(details)
+   }
+   members.append(li)
   }
   if(!rows.length)members.append(node('li',value?'没有找到匹配的成员':'这个周期还没有发言记录','stats-nothing'))
   const pager=$('statsPager')
@@ -227,7 +276,7 @@ export function createDashboard({$,node,icon,button,keys,groupName,note,dialog,s
   if(!active())return
   if(k!==selection){
    selection=k
-   find.value='';page=1;data=null
+   find.value='';page=1;data=null;expanded=''
   }
   const valid=()=>id===request&&active()&&k===current()
   previews++
@@ -254,11 +303,19 @@ export function createDashboard({$,node,icon,button,keys,groupName,note,dialog,s
      empty('本群未开启发言统计','群主或管理员可在群里发送「@机器人 开启群聊统计」。只统计开启期间的发言。',setup)
     return
    }
+    const seen=new Set()
+    duplicates.clear()
+    for(const row of data.members){
+     if(row.name&&seen.has(row.name))duplicates.add(row.name)
+     seen.add(row.name)
+    }
    board.hidden=false;blank.hidden=true;blank.replaceChildren()
    hero();rankings()
    exportBtn.disabled=false;exportBtn.hidden=sendBtn.hidden=false
    sendBtn.disabled=!data.total
-   sendBtn.title=data.total?'先预览，再确认发送。':'本期暂无发言记录'
+   sendText.textContent=result.blocked?'预览图片':'发送到本群'
+   sendBtn.replaceChildren(icon(result.blocked?'dashboard':'send'),sendText)
+   sendBtn.title=data.total?(result.blocked||'先预览，再确认发送。'):'本期暂无发言记录'
    exportBtn.title='保存本期前 '+limit+' 名的图片'
    const note=node('span','北京时间 '+data.stamp+' 更新')
    note.prepend(icon('clock'))
@@ -291,7 +348,7 @@ export function createDashboard({$,node,icon,button,keys,groupName,note,dialog,s
   const dest=()=>dialog.open&&body.isConnected
   if(share){
    body.append(target,node('p','正在生成统计图…'));actions.append(close)
-   showDialog('发送到本群',body,actions)
+   showDialog(sendText.textContent,body,actions)
   }
   exportBtn.disabled=sendBtn.disabled=true
   try{
@@ -345,5 +402,6 @@ export function createDashboard({$,node,icon,button,keys,groupName,note,dialog,s
    if(valid()){exportBtn.disabled=false;sendBtn.disabled=!data?.total}
   }
  }
- return {draw,leave}
+ function today(){period='日';date=null;selection='';page=1}
+ return {draw,leave,today}
 }

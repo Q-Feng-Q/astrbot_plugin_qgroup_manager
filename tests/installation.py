@@ -320,7 +320,7 @@ async def verify(root):
                     plugin_root = Path(pm.plugin_store_path) / NAME
                     assert (plugin_root / "fonts" / "QGroupStatsSC.ttf").is_file()
                     assert (plugin_root / "fonts" / "OFL.txt").is_file()
-                    for asset in ("stats.js", "stats.css"):
+                    for asset in ("stats.js", "stats.css", "drafts.js"):
                         assert (plugin_root / "views" / "manager" / asset).is_file()
                 result = await request()
                 assert result["status"] == "ok"

@@ -3,11 +3,13 @@
 import re
 from pathlib import PurePosixPath
 
+from .policy import config_list
+
 
 def asset(config, scope, name):
     if not re.fullmatch(r"[\w.-]{1,80}", name) or name in (".", ".."):
         raise ValueError
-    if name.startswith(".") or name not in config.get("asset_names", []):
+    if name.startswith(".") or name not in config_list(config, "asset_names"):
         raise ValueError
     root = config.get("asset_root", "")
     path = PurePosixPath(root)

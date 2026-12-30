@@ -70,10 +70,20 @@ def _snapshot(db, scope, span, now):
     )
     first_day = next(iter(daily), None)
     members = [
-        dict(rank=rank, uid=str(uid), n=n, last=last, name="")
-        for rank, (uid, n, last) in enumerate(
+        dict(
+            rank=rank,
+            uid=str(uid),
+            n=n,
+            first=first,
+            last=last,
+            days=days,
+            peak=peak,
+            name="",
+        )
+        for rank, (uid, n, first, last, days, peak) in enumerate(
             db.execute(
-                """SELECT uid,sum(n) AS total,max(day) FROM daily WHERE scope=?
+                """SELECT uid,sum(n) AS total,min(day),max(day),count(*),max(n)
+            FROM daily WHERE scope=?
             AND day BETWEEN ? AND ? AND n>0 GROUP BY uid ORDER BY total DESC,uid""",
                 args,
             ),
@@ -120,7 +130,11 @@ def snapshot(store, scope, days="总", now=None, *, period=None):
 
 
 def group_stats(store, scopes, span):
-    """仅为已开启统计的管理群查询本期汇总及截至期末的近七日小图。"""
+    return board_snapshot(store, scopes, None, span, None)[0]
+
+
+def board_snapshot(store, scopes, selected, span, now):
+    """群列表与选中榜单使用同一读事务，无需重复汇总当前群的所有历史记录。"""
     last = span.end
     days = [(last - timedelta(days=n)).isoformat() for n in range(6, -1, -1)]
     groups = {}
@@ -130,17 +144,21 @@ def group_stats(store, scopes, span):
         enabled = [
             s for s in scopes if store.current(s, db)[1].get("stats", default) is True
         ]
+        data = _snapshot(db, selected, span, now) if selected in enabled else None
         for i in range(0, len(enabled), 400):
             batch = enabled[i : i + 400]
             placeholders = ",".join("?" for _ in batch)
             for key in batch:
                 groups[key] = dict(total=0, active=0, spark=[0] * 7)
-            for scope, n, users in db.execute(
-                f"""SELECT scope,sum(n),count(DISTINCT uid) FROM daily
-                    WHERE scope IN ({placeholders}) AND day BETWEEN ? AND ? AND n>0 GROUP BY scope""",
-                (*batch, span.start.isoformat(), last.isoformat()),
-            ):
-                groups[scope].update(total=n, active=users)
+            others = [k for k in batch if k != selected]
+            if others:
+                marks = ",".join("?" for _ in others)
+                for scope, n, users in db.execute(
+                    f"""SELECT scope,sum(n),count(DISTINCT uid) FROM daily
+                        WHERE scope IN ({marks}) AND day BETWEEN ? AND ? AND n>0 GROUP BY scope""",
+                    (*others, span.start.isoformat(), last.isoformat()),
+                ):
+                    groups[scope].update(total=n, active=users)
             for scope, day, n in db.execute(
                 f"""SELECT scope,day,sum(n) FROM daily WHERE scope IN ({placeholders})
                  AND day BETWEEN ? AND ? AND n>0 GROUP BY scope,day""",
@@ -148,7 +166,9 @@ def group_stats(store, scopes, span):
             ):
                 if day in days:
                     groups[scope]["spark"][days.index(day)] = n
-    return groups
+        if data:
+            groups[selected].update(total=data["total"], active=data["active"])
+    return groups, data
 
 
 def period_text(data):

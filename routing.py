@@ -9,7 +9,7 @@ from .delivery import destinations
 from .monitor import ReminderLog
 from .onebot import OneBot
 from .operations import safe
-from .policy import model_authorized, resolve
+from .policy import group_allowed, model_authorized, resolve
 from .rules import actor_rule
 
 DECISIONS = {
@@ -322,8 +322,8 @@ class Router:
         effect = "批准仅记录违规"
         if cfg["punish"] and cfg["seconds"] <= state.limit:
             effect = f"批准后按群规检查处罚门槛，基础禁言 {cfg['seconds']} 秒"
-            if cfg["recall"] and f"{bot}:{gid}" in self.p.config.get(
-                "message_groups", []
+            if cfg["recall"] and group_allowed(
+                self.p.config, f"{bot}:{gid}", "message_groups"
             ):
                 effect += "，可能撤回原消息"
         body = f"发言人 QQ {uid} · {label} · {effect} · 拒绝表示正常 · 摘要：{excerpt(text)[:160] or '已隐藏'}"
@@ -342,7 +342,7 @@ class Router:
                 and self.flags[key][4] is not None
                 and time.time() < now + 900
                 and self.store.unchanged(scope, cfg)
-                and scope in self.p.config.get("auto_groups", [])
+                and group_allowed(self.p.config, scope, "auto_groups")
                 and (behavior or model_authorized(self.p.config, scope))
             ),
         )
@@ -359,7 +359,7 @@ class Router:
                 valid()
                 and time.time() < created + 900
                 and actor != uid
-                and scope in self.p.config.get("auto_groups", [])
+                and group_allowed(self.p.config, scope, "auto_groups")
                 and (behavior or model_authorized(self.p.config, scope))
                 and self.store.unchanged(scope, cfg)
                 and resolve(self.p.config, bot, gid, "mute") == state

@@ -20,7 +20,7 @@ from .messaging import Private, moderate, quoted
 from .monitor import Monitor
 from .onebot import OneBot
 from .panel import Panel
-from .policy import group_scopes, resolve
+from .policy import config_list, group_allowed, group_scopes, resolve
 from .review import Review
 from .routing import Router, receipt
 from .rules import actor_rule
@@ -156,7 +156,7 @@ class QGroupManager(Star):
         if bot == uid or (raw.get("self_id") and int(raw["self_id"]) != bot):
             return
         scope = f"{bot}:{gid}"
-        if scope not in self.config.get("enabled_groups", []):
+        if not group_allowed(self.config, scope, "enabled_groups"):
             return
         try:
             call = _bot_call(event)
@@ -169,7 +169,7 @@ class QGroupManager(Star):
                 field = {"group_increase": "welcome", "group_decrease": "farewell"}.get(
                     raw.get("notice_type")
                 )
-                if not field or scope not in self.config.get("auto_groups", []):
+                if not field or not group_allowed(self.config, scope, "auto_groups"):
                     return
                 state = resolve(self.config, bot, gid, field)
                 if not state.enabled or state.simulate:
@@ -265,7 +265,7 @@ class QGroupManager(Star):
             }
         ):
             return
-        if str(event.get_self_id()) not in self.config.get("private_bots", []):
+        if str(event.get_self_id()) not in config_list(self.config, "private_bots"):
             return
         event.should_call_llm(False)
         event.stop_event()
@@ -312,7 +312,7 @@ class QGroupManager(Star):
         )
         scope = f"{bot}:{gid}"
         if (
-            scope not in self.config.get("tool_groups", [])
+            not group_allowed(self.config, scope, "tool_groups")
             or not resolve(self.config, bot, gid, "stats").enabled
             or actor_rule(self.config, bot, gid, actor)
         ):
@@ -354,7 +354,7 @@ class QGroupManager(Star):
         if (
             args is None
             and not self.config.get("fallback_provider")
-            and scope in self.config.get("enabled_groups", [])
+            and group_allowed(self.config, scope, "enabled_groups")
             and sum(k == "at" for k, _ in parts) == 2
         ):
             from .community import fallback
@@ -377,7 +377,7 @@ class QGroupManager(Star):
                 event.stop_event()
                 yield self.reply(event, reply, source)
             return
-        if scope not in self.config.get("enabled_groups", []):
+        if not group_allowed(self.config, scope, "enabled_groups"):
             return
         self.activities.calls[bot, gid] = _bot_call(event)
         if self.config.get("commands_enabled", True) is not True:
@@ -402,7 +402,7 @@ class QGroupManager(Star):
             yield self.reply(event, reply)
             return
         if args is None:
-            if scope in self.config.get("enabled_groups", []):
+            if group_allowed(self.config, scope, "enabled_groups"):
                 try:
                     note = await self.store.process(
                         _bot_call(event),

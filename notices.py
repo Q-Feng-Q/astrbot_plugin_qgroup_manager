@@ -7,7 +7,7 @@ import time
 
 from .fixed import TEMPLATES
 from .operations import safe
-from .policy import resolve
+from .policy import group_allowed, resolve
 
 log = logging.getLogger(__name__)
 
@@ -158,7 +158,7 @@ class Notices:
                 not self.closed
                 and state.enabled
                 and not state.simulate
-                and scope in config.get("auto_groups", [])
+                and group_allowed(config, scope, "auto_groups")
                 and self.store.unchanged(scope, cfg)
             )
 

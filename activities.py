@@ -8,7 +8,7 @@ from datetime import datetime
 
 from .community import TZ
 from .onebot import OneBot
-from .policy import group_scopes, resolve
+from .policy import group_allowed, resolve
 from .stats_periods import local_time
 
 WORDS = {
@@ -62,7 +62,7 @@ class Activities:
         for (bot, gid), call in list(self.calls.items()):
             scope = f"{bot}:{gid}"
             try:
-                if scope not in group_scopes(self.config, "auto_groups")[0]:
+                if not group_allowed(self.config, scope, "auto_groups"):
                     continue
                 state = resolve(self.config, bot, gid, "report")
                 if not state.enabled or state.simulate:
@@ -89,7 +89,7 @@ class Activities:
                     except (ImportError, OSError, ValueError):
                         png = None
                     if (
-                        scope not in group_scopes(self.config, "auto_groups")[0]
+                        not group_allowed(self.config, scope, "auto_groups")
                         or resolve(self.config, bot, gid, "report") != state
                         or self.store.config(scope) != cfg
                         or (bot, gid) not in self.calls

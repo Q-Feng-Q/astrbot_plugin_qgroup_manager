@@ -121,6 +121,7 @@ def exercise(folder):
                 "stats.css",
                 "app.js",
                 "stats.js",
+                "drafts.js",
                 "logo.png",
             ):
                 route.fulfill(path=str(STATS / name))
@@ -147,7 +148,7 @@ def exercise(folder):
         def size(width, height=950):
             page.set_viewport_size({"width": width, "height": height})
             bad = page.evaluate("""() => Array.from(document.querySelectorAll(
-            'body,main,#dashboard,#statsRight,#statsBoard,.stats-picker,.stats-member,.stats-rank,.stats-periods,.stats-date,.stats-legend,.stats-hero,.stats-preview,dialog[open],#statsPager,#statsFoot,.stats-rank-head,.heading,#groupTools,#tabs'
+            'body,main,#dashboard,#statsRight,#statsBoard,.stats-picker,.stats-member,.stats-rank,.stats-periods,.stats-date,.stats-legend,.stats-hero,.stats-preview,dialog[open],#statsPager,#statsFoot,.stats-rank-head,.heading,#groupTools,#tabs,header,.draft-list,.draft-compare,.draft-row,.draft-compare label,.roster-row,#home'
             )).filter(e=>e.offsetWidth&&e.clientWidth+1<e.scrollWidth).map(e=>[e.className,e.id,e.clientWidth,e.scrollWidth])""")
             assert not bad, (width, bad)
 
@@ -165,6 +166,14 @@ def exercise(folder):
         ready()
         page.locator("#statsName", has_text=GROUPS[A]).wait_for()
         assert page.locator(".stats-member").count() == 7
+        page.locator(".stats-who").first.click()
+        assert "活跃天数" in page.locator(".stats-details").inner_text()
+        assert "71201" in page.locator(".stats-details").inner_text()
+        page.locator(".stats-who").first.click()
+        page.locator(".stats-plot").press("Home")
+        assert page.locator(".stats-plot").get_attribute("aria-valuenow") == "0"
+        page.locator(".stats-plot").press("Escape")
+        page.locator(".stats-plot").blur()
         assert page.locator("#statsMembers b").first.inner_text() == NAMES[0]
         total = page.locator("#statsTotal").inner_text()
         assert (
@@ -256,13 +265,13 @@ def exercise(folder):
         page.locator("#statsSelect").select_option(D)
         ready()
         assert "还没有发言" in page.locator("#statsMembers").inner_text()
-        assert page.get_by_role("button", name="发送到本群").is_disabled()
+        assert page.get_by_role("button", name="预览图片").is_disabled()
         page.locator("#statsSelect").select_option(E)
         page.get_by_role("button", name="前往发言统计设置").wait_for()
         assert page.locator("#statsBoard").is_hidden()
         page.locator("#statsSelect").select_option(A)
         ready()
-        page.get_by_role("button", name="发送到本群", exact=True).click()
+        page.get_by_role("button", name="预览图片", exact=True).click()
         preview = page.locator("#editor")
         preview.locator(".stats-preview img").wait_for()
         assert "模拟模式" in preview.inner_text()
@@ -281,6 +290,110 @@ def exercise(folder):
         assert target.read_bytes().startswith(b"\x89PNG")
         press("统计设置")
         assert page.locator("#field-stats").is_checked()
+        # 保存前由另一个版本写入统计开关。刷新不得抹掉当前群或其他群的编辑。
+        store = panel.plugin.store
+
+        def outside(group, **patch):
+            rev, base = store.current(group)
+            store.save(group, rev, {**base, **patch})
+
+        def choose(group):
+            page.locator("#groups button").filter(has_text=GROUPS[group]).click()
+
+        def saved():
+            page.locator("#save").click()
+            page.locator("#save").wait_for(state="hidden")
+
+        rules = page.locator("#field-group_rules")
+        rules.fill("本群草稿 · 保留")
+        assert page.locator("#categories .edited").inner_text() == "群管理"
+        choose(B)
+        rules.fill("开源小组 · 讨论前请先阅读文档")
+        page.locator("#field-votes").fill("7")
+        outside(A, stats=False)
+        outside(B, group_rules="开源小组 · 保持友好，欢迎提问")
+        page.locator("#refresh").click()
+        page.locator("#save", has_text="处理冲突").wait_for()
+        assert rules.input_value().startswith("开源小组 · 讨论")
+        assert page.locator("#drafts").inner_text() == "待处理 2"
+        page.locator("#drafts").click()
+        assert preview.locator(".draft-row").count() == 2
+        capture("draft-list", False)
+        for width in (320, 385, 768, 1024, 1440):
+            size(width)
+        press("处理冲突", preview)
+        preview.locator(".draft-compare").wait_for()
+        assert "保持友好" in preview.inner_text() and "阅读文档" in preview.inner_text()
+        assert preview.get_by_role("button", name="应用到草稿").is_disabled()
+        for width in (320, 385, 660, 1440):
+            size(width)
+            if width == 385:
+                capture("draft-compare-mobile", False)
+        preview.locator("input[value=mine]").check()
+        capture("draft-compare", False)
+        press("应用到草稿", preview)
+        assert store.config(B)["group_rules"].endswith("欢迎提问")
+        saved()
+        assert (
+            store.config(B)["group_rules"].endswith("阅读文档")
+            and store.config(B)["votes"] == 7
+        )
+        assert page.locator("#drafts").inner_text() == "未保存 1"
+        page.locator("#drafts").click()
+        press("继续编辑", preview)
+        assert rules.input_value() == "本群草稿 · 保留"
+        assert not page.locator("#field-stats").is_checked()
+        saved()
+        assert store.config(A)["group_rules"] == "本群草稿 · 保留"
+        assert not store.config(A)["stats"]
+        assert page.locator("#drafts").is_hidden()
+        # 不刷新直接保存旧页面也必须拦截。采用服务器值时不能覆盖别的本地修改。
+        rules.fill("保留还是撤销")
+        page.locator("#field-votes").fill("8")
+        outside(A, group_rules="最新群规")
+        page.locator("#save").click()
+        page.locator("#save", has_text="处理冲突").wait_for()
+        press("处理冲突", page.locator("footer"))
+        preview.locator("input[value=saved]").check()
+        press("应用到草稿", preview)
+        assert rules.input_value() == "最新群规"
+        assert store.config(A)["votes"] == 0
+        saved()
+        assert store.config(A)["votes"] == 8
+        # 分群设置修改后，开启状态和图片选项能持久保存到正确的群。
+        page.locator("#field-stats").check()
+        page.locator("summary").filter(has_text="定时推送和里程碑").click()
+        page.locator("#field-period").select_option("周")
+        page.locator("#field-report_image").check()
+        saved()
+        assert (
+            store.config(A)["stats"]
+            and store.config(A)["report_image"]
+            and store.config(A)["period"] == "周"
+        )
+        assert not store.config(B)["report_image"]
+        capture("group-stats-settings", False)
+        press("工作台", page.locator("#tabs"))
+        page.locator("#scope").select_option("*")
+        capture("home-overview", False)
+        for width in (1300, 1152, 1024, 851, 768, 430, 385, 360, 320):
+            size(width)
+            if width == 385:
+                capture("home-mobile", False)
+        size(1440)
+        page.locator("#home .roster-row", has_text=GROUPS[A]).locator(
+            ".today-link"
+        ).click()
+        ready()
+        assert page.locator("#statsName").inner_text() == GROUPS[A]
+        assert (
+            page.locator('#statsTabs [data-period="日"]').get_attribute("aria-pressed")
+            == "true"
+        )
+        assert (
+            int(page.locator("#statsTotal").inner_text().replace(",", ""))
+            == panel.state()["groups"][A]["today_speech"]
+        )
         assert not errors, errors
         browser.close()
 

@@ -16,7 +16,7 @@ from .fixed import first, match_word, normalize, validate_rules
 from .notices import DEFAULTS as NOTICE_DEFAULTS
 from .notices import Notices, active
 from .onebot import OneBot
-from .policy import resolve
+from .policy import group_allowed, resolve
 from .stats_periods import PERIODS, TZ, local_time, parse_period
 
 SCENES = ("message", "join", "command", "card", "appeal", "title")
@@ -243,6 +243,18 @@ def check(cfg, actor, text, count, clock, streak=0):
     return event or "clear"
 
 
+class SettingsChanged(ValueError):
+    """保存时该群或共享配置已有更新，供面板保留草稿并重新比对。"""
+
+
+def effective_config(shared, values):
+    """通知只从当前群的配置中读取。面板快照和运行时采用相同的合并规则。"""
+    defaults = {
+        key: value for key, value in shared.items() if key not in NOTICE_DEFAULTS
+    }
+    return validate(defaults | values)
+
+
 class Community:
     def __init__(self, path):
         self.path = path
@@ -307,7 +319,7 @@ class Community:
         if (
             not state.enabled
             or state.simulate
-            or scope not in config.get("auto_groups", [])
+            or not group_allowed(config, scope, "auto_groups")
         ):
             return
         cfg = self.config(scope)
@@ -336,7 +348,7 @@ class Community:
                 can_mute
                 and state == resolve(config, bot, api.group, "mute")
                 and self.unchanged(scope, cfg)
-                and scope in config.get("auto_groups", [])
+                and group_allowed(config, scope, "auto_groups")
             ):
                 result = await manager.invoke_status(
                     api,
@@ -408,11 +420,9 @@ class Community:
                     (scope,),
                 )
             )
-        shared = json.loads(rows.get("*", "{}"))
-        for key in NOTICE_DEFAULTS:
-            shared.pop(key, None)
-        return validate(
-            shared | (json.loads(rows.get(scope, "{}")) if scope != "*" else {})
+        return effective_config(
+            json.loads(rows.get("*", "{}")),
+            json.loads(rows.get(scope, "{}")) if scope != "*" else {},
         )
 
     def unchanged(self, scope, previous):
@@ -435,9 +445,9 @@ class Community:
         with self.db() as db:
             db.execute("BEGIN IMMEDIATE")
             if self.current(scope, db)[0] != rev:
-                raise ValueError("配置已变化，请刷新")
+                raise SettingsChanged("配置已变化，请刷新")
             if shared_rev is not None and self.current("*", db)[0] != shared_rev:
-                raise ValueError("全局设置已变化，请刷新后重试")
+                raise SettingsChanged("全局设置已变化，请刷新后重试")
             if scope != "*":
                 validate(self.current("*", db)[1] | data)
             else:
@@ -597,7 +607,7 @@ class Community:
                 if (
                     not state.simulate
                     and hasattr(self, "router")
-                    and scope in config.get("auto_groups", [])
+                    and group_allowed(config, scope, "auto_groups")
                     and self.unchanged(scope, cfg)
                 ):
                     await self.router.flag(
@@ -675,7 +685,7 @@ class Community:
                 if (
                     not state.simulate
                     and hasattr(self, "router")
-                    and scope in config.get("auto_groups", [])
+                    and group_allowed(config, scope, "auto_groups")
                     and candidate(config, scope, text, cfg["llm_all"])
                     and resolve(config, bot, gid, "mute") == state
                     and self.unchanged(scope, cfg)
@@ -686,7 +696,7 @@ class Community:
                 return
         if reason in ("clear", "exempt", "duplicate"):
             if (
-                scope in config.get("auto_groups", [])
+                group_allowed(config, scope, "auto_groups")
                 and n
                 and cfg["milestone"]
                 and n % cfg["milestone"] == 0
@@ -720,7 +730,7 @@ class Community:
         result = "observed"
         member = None
         recalled = False
-        auto = scope in config.get("auto_groups", [])
+        auto = group_allowed(config, scope, "auto_groups")
         punish = cfg["punish"] and cfg["seconds"] <= state.limit
         warn = not cfg["punish"] and (
             cfg["points_enabled"] or active(cfg, "warning_notice")
@@ -748,7 +758,7 @@ class Community:
                 guard()
                 and resolve(config, bot, gid, "mute") == state
                 and self.unchanged(scope, cfg)
-                and (scope in config.get("auto_groups", [])) == auto
+                and (group_allowed(config, scope, "auto_groups")) == auto
             )
 
         async with self._serial:
@@ -788,7 +798,7 @@ class Community:
                     )
                 return "blocked"
             try:
-                if cfg["recall"] and scope in config.get("message_groups", []):
+                if cfg["recall"] and group_allowed(config, scope, "message_groups"):
                     try:
                         await api.call_private("delete_msg", message_id=int(mid))
                         recalled = True
@@ -835,7 +845,7 @@ class Community:
             result in ("counting", "warning")
             and active(cfg, "warning_notice")
             and not state.simulate
-            and scope in config.get("auto_groups", [])
+            and group_allowed(config, scope, "auto_groups")
             and guard()
             and (
                 warning_claimed
@@ -873,9 +883,19 @@ class Community:
     def snapshot(self, scopes, *, include_history=True):
         output = {}
         with self.db() as db:
+            # 同一事务读取版本、覆盖值和实际配置，防止切换统计时出现新旧值混合。
+            db.execute("BEGIN")
+            shared_rev, shared = self.current("*", db)
+            today = local_time().date().isoformat()
             for scope in ["*", *scopes]:
-                rev, values = self.current(scope, db)
-                item = dict(rev=rev, values=values, effective=self.config(scope))
+                rev, values = (
+                    (shared_rev, shared) if scope == "*" else self.current(scope, db)
+                )
+                item = dict(
+                    rev=rev,
+                    values=values,
+                    effective=effective_config(shared, {} if scope == "*" else values),
+                )
                 if include_history:
                     item["history"] = [
                         (r, json.loads(s))
@@ -885,6 +905,11 @@ class Community:
                         )
                     ]
                 if scope != "*":
+                    if item["effective"]["stats"]:
+                        item["today_speech"] = db.execute(
+                            "SELECT coalesce(sum(n),0) FROM daily WHERE scope=? AND day=? AND n>0",
+                            (scope, today),
+                        ).fetchone()[0]
                     active = db.execute(
                         "SELECT until FROM breakers WHERE scope=? AND until>?",
                         (scope, int(time.time())),

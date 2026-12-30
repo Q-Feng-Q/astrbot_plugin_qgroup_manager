@@ -9,7 +9,7 @@ from . import resources
 from .approvals import DECISIONS, LABELS, Approvals
 from .names import Choices, matches
 from .onebot import OneBot
-from .policy import resolve
+from .policy import config_list, group_allowed, resolve
 from .rules import actor_rule, classify, commands
 
 HELP = (
@@ -150,8 +150,7 @@ class Manager:
         )
 
         def permitted_scope(field):
-            entries = config.get(field, [])
-            return isinstance(entries, list) and f"{bot}:{gid}" in entries
+            return group_allowed(config, f"{bot}:{gid}", field)
 
         def policy(action):
             return resolve(config, bot, gid, action)
@@ -295,8 +294,7 @@ class Manager:
         card = ""
 
         def risk_enabled():
-            rows = config.get("risk_permissions", [])
-            return isinstance(rows, list) and f"{bot}:{gid}:{op}" in rows
+            return f"{bot}:{gid}:{op}" in config_list(config, "risk_permissions")
 
         if op in ops.READ:
             if len(args) != 1:

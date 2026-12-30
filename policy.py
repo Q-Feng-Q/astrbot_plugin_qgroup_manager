@@ -21,15 +21,23 @@ def group_scopes(config, field="enabled_groups"):
     return list(groups), invalid
 
 
-def model_authorized(config, scope):
-    """只接受完整的机器人和群号组合，字符串配置不能按子串授权。"""
-    entries = config.get("semantic_groups", [])
+def config_list(config, field):
+    """名单配置只接受列表，避免把文本子串、字典的键等误认为名单项。"""
+    entries = config.get(field)
+    return entries if isinstance(entries, list) else ()
+
+
+def group_allowed(config, scope, field):
+    """按完整的机器人和群号匹配。读取单群权限时无需展开或复制整份名单。"""
     return (
-        isinstance(entries, list)
-        and isinstance(scope, str)
+        isinstance(scope, str)
         and bool(SCOPE.fullmatch(scope))
-        and scope in entries
+        and scope in config_list(config, field)
     )
+
+
+def model_authorized(config, scope):
+    return group_allowed(config, scope, "semantic_groups")
 
 
 def model_provider(config):

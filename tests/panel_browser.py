@@ -68,7 +68,7 @@ def exercise(folder):
 
             def serve(route):
                 filename = route.request.url.rsplit("/", 1)[-1]
-                if filename in ("index.html", "style.css", "stats.css", "app.js", "stats.js", "logo.png"):
+                if filename in ("index.html", "style.css", "stats.css", "app.js", "stats.js", "drafts.js", "logo.png"):
                     route.fulfill(path=str(root / "views" / "manager" / filename))
                 else:
                     route.abort()

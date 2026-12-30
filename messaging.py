@@ -10,7 +10,7 @@ import time
 
 from .onebot import OneBot
 from .operations import safe
-from .policy import resolve
+from .policy import config_list, group_allowed, resolve
 from .resources import asset
 from .rules import actor_rule
 
@@ -44,7 +44,7 @@ async def moderate(manager, api, config, bot, actor, admin, request, op, mid):
         return (
             state.enabled
             and state == resolve(config, bot, gid, op)
-            and scope in config.get("message_groups", [])
+            and group_allowed(config, scope, "message_groups")
             and not actor_rule(config, bot, gid, actor)
         )
 
@@ -93,7 +93,7 @@ class Private:
     def enabled(self, bot):
         return self.config.get("emergency_stop", True) is False and str(
             bot
-        ) in self.config.get("private_bots", [])
+        ) in config_list(self.config, "private_bots")
 
     def friend(self, bot, uid, flag):
         self.clean()
@@ -112,7 +112,7 @@ class Private:
 
         if not self.enabled(bot) or not flag or uid == bot:
             return
-        if str(bot) not in self.config.get("friend_bots", []):
+        if str(bot) not in config_list(self.config, "friend_bots"):
             self.friend(bot, uid, flag)
             return
         now = time.time()
@@ -288,7 +288,7 @@ class Private:
             if not self.enabled(bot):
                 return "私聊管理已停用"
             if op == "persona":
-                if params["binding"] not in self.config.get("profile_bindings", []):
+                if params["binding"] not in config_list(self.config, "profile_bindings"):
                     return "绑定已变更，请重新发起"
                 for index, (method, data) in enumerate(params["changes"]):
                     if (
@@ -377,7 +377,7 @@ class Private:
                 dict(file=asset(self.config, f"{bot}:profile", words[1])),
             )
         elif cmd == "同步人格" and len(words) == 2:
-            for binding in self.config.get("profile_bindings", []):
+            for binding in config_list(self.config, "profile_bindings"):
                 row = json.loads(binding)
                 if row.get("bot") == str(bot) and row.get("persona") == words[1]:
                     changes = []

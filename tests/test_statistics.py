@@ -271,6 +271,72 @@ class Statistics(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(dashboard.snapshot(self.store, A, "总", NOW)["total"], 1)
         self.assertEqual(self.store.current("*")[0], 1)
 
+    async def test_settings_conflict_returns_code_and_preserves_statistics(self):
+        self.store.save(A, 0, {"group_rules": "保留原规则"})
+        self.service.toggle(A, UID, True, rank=2)
+        body = dict(
+            action="save",
+            scope=A,
+            rev=1,
+            shared_rev=0,
+            values={"group_rules": "旧窗口"},
+        )
+        self.assertEqual((await self.panel.action(body))["code"], "settings_changed")
+        self.assertTrue(self.store.config(A)["stats"])
+        self.assertEqual(self.store.config(A)["group_rules"], "保留原规则")
+        self.store.save("*", 0, {"period": "年"})
+        self.assertEqual(
+            (await self.panel.action(dict(body, rev=2)))["code"], "settings_changed"
+        )
+        self.store.observe(A, UID, "first", "", self.store.config(A), local_time())
+        groups = self.panel.state()["groups"]
+        self.assertEqual(groups[A]["today_speech"], 1)
+        self.assertNotIn("today_speech", groups[B])
+        self.assertEqual(groups[A]["effective"], self.store.config(A))
+
+    def test_require_list_membership_for_all_permission_scopes(self):
+        from astrbot_plugin_qgroup_manager.messaging import Private
+        from astrbot_plugin_qgroup_manager.policy import group_allowed
+        from astrbot_plugin_qgroup_manager.resources import asset
+
+        for field in (
+            "auto_groups",
+            "enabled_groups",
+            "message_groups",
+            "tool_groups",
+            "interaction_groups",
+            "whole_ban_groups",
+            "card_groups",
+            "semantic_groups",
+        ):
+            self.assertTrue(group_allowed({field: [A, B]}, A, field))
+            for bad in (A, "1" + A, [A + "1"], {"k": A}, {A: True}, True, None):
+                self.assertFalse(group_allowed({field: bad}, A, field))
+        self.cfg.update(
+            auto_groups=A,
+            private_bots="10001",
+            asset_names="note.pdf",
+            asset_root="/plugins",
+        )
+        state = self.panel.state()
+        self.assertFalse(state["groups"][A]["checks"]["auto"])
+        self.assertEqual(state["checks"]["auto_invalid"], [0])
+        self.assertFalse(Private(self.manager, self.cfg).enabled(10001))
+        with self.assertRaises(ValueError):
+            asset(self.cfg, A, "note.pdf")
+
+    def test_board_uses_one_consistent_period(self):
+        self.fill()
+        groups, data = dashboard.board_snapshot(
+            self.store, [A, B, C], A, parse_period("周", NOW), NOW
+        )
+        self.assertNotIn(B, groups)
+        self.assertEqual(groups[A]["total"], data["total"])
+        self.assertEqual(groups[A]["active"], data["active"])
+        self.assertEqual(data["members"][0]["days"], 2)
+        self.assertEqual(data["members"][0]["peak"], 3)
+        self.assertEqual(data["members"][0]["first"], "2025-12-29")
+
     async def test_panel_range_and_image_use_same_counts(self):
         self.fill()
         self.panel.group_names[A] = "发言统计测试群"

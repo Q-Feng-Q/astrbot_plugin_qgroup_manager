@@ -6,7 +6,7 @@ import time
 from datetime import datetime, timedelta, timezone
 
 from .delivery import same_rules
-from .policy import group_scopes, model_authorized
+from .policy import group_allowed, group_scopes, model_authorized
 
 log = logging.getLogger(__name__)
 TASKS = {
@@ -93,8 +93,8 @@ class Monitor:
         self.journal = self.router.reminders
 
     def authorized(self, bot, gid, op):
-        return f"{bot}:{gid}" in self.p.config.get(
-            "auto_groups", []
+        return group_allowed(
+            self.p.config, f"{bot}:{gid}", "auto_groups"
         ) and self.router.permitted(bot, gid, op)
 
     def pending(self, bot, gid, key, kind, cfg):

@@ -12,7 +12,7 @@ from weakref import WeakValueDictionary
 from . import insights
 from .community import DEFAULT, TZ
 from .fixed import clean_text, first, match_word
-from .policy import model_authorized, model_provider
+from .policy import config_list, model_authorized, model_provider
 
 LABELS = {
     "allow": "命中 LLM 允许规则",
@@ -203,7 +203,7 @@ class Semantic:
             authorized = model_authorized(self.config, scope)
             if purpose == "friend":
                 authorized = scope in {
-                    f"{b}:friend" for b in self.config.get("friend_bots", [])
+                    f"{b}:friend" for b in config_list(self.config, "friend_bots")
                 }
             if not authorized or not text.strip():
                 return "disabled", None

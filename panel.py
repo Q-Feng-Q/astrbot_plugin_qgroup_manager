@@ -3,13 +3,26 @@ import re
 import sqlite3
 from contextlib import closing
 
-from .community import DEFAULT, check, fallback, resolve_fallback, validate
+from .community import (
+    DEFAULT,
+    SettingsChanged,
+    check,
+    fallback,
+    resolve_fallback,
+    validate,
+)
 from .delivery import destinations, has_review, review_mode
 from .discovery import Directory
 from .fixed import ACTIONS, TEMPLATES, explain, first
 from .notices import DEFAULTS as NOTICE_DEFAULTS
 from .notices import PRESETS, VARIABLES
-from .policy import group_scopes, model_authorized, model_provider, resolve
+from .policy import (
+    group_allowed,
+    group_scopes,
+    model_authorized,
+    model_provider,
+    resolve,
+)
 from .review import hard_join, join_fallback
 from .rule_checks import conflict_hints
 from .rule_templates import Library
@@ -49,7 +62,9 @@ class Panel:
             return "当前群管理已暂停，不推送"
         if policy.simulate:
             return "当前为模拟模式，不推送"
-        if scene in ("message", "join") and scope not in config.get("auto_groups", []):
+        if scene in ("message", "join") and not group_allowed(
+            config, scope, "auto_groups"
+        ):
             return "本群未加入 auto_groups，不推送"
         mode = review_mode(cfg)
         location = {"current": "本群", "custom": "指定审核群", "none": "指定 QQ"}[mode]
@@ -99,7 +114,7 @@ class Panel:
             if (
                 not policy.enabled
                 or policy.simulate
-                or scope not in p.config.get("auto_groups", [])
+                or not group_allowed(p.config, scope, "auto_groups")
             ):
                 data["human"] = (
                     "群管理已暂停"
@@ -266,6 +281,7 @@ class Panel:
         check_config = {**p.config, "emergency_stop": False}
         daily = p.config.get("model_daily", 30)
         _, model_invalid = group_scopes(p.config, "semantic_groups")
+        _, auto_invalid = group_scopes(p.config, "auto_groups")
         provider = model_provider(p.config)
         with closing(sqlite3.connect(p.manager.path)) as db, p.store.db() as community:
             catalog = self.library.catalog(community)
@@ -277,7 +293,7 @@ class Panel:
                 policy = resolve(check_config, *ids, "mute")
                 item["checks"] = dict(
                     policy=policy.reason,
-                    auto=scope in (p.config.get("auto_groups") or []),
+                    auto=group_allowed(p.config, scope, "auto_groups"),
                     semantic=model_authorized(p.config, scope),
                     join_simulated=resolve(check_config, *ids, "join").simulate,
                     message_simulated=policy.simulate,
@@ -327,6 +343,7 @@ class Panel:
                 provider=bool(provider),
                 provider_loaded=provider_loaded(getattr(p, "context", None), provider),
                 model_invalid=model_invalid,
+                auto_invalid=auto_invalid,
                 model_writable=callable(getattr(p.config, "save_config", None)),
                 budget=daily if type(daily) is int and daily > 0 else 0,
                 triggers=bool(trigger_terms(p.config)),
@@ -530,6 +547,8 @@ class Panel:
                 )
                 if scope == "*" or not p.store.config(scope)["stats"]:
                     self.statistics.clear(None if scope == "*" else scope)
+            except SettingsChanged as error:
+                return {"error": str(error), "code": "settings_changed"}
             except ValueError as error:
                 return {"error": str(error)}
         elif action == "test":
