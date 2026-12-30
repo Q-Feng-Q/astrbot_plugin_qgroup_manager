@@ -5,8 +5,9 @@ import json
 import re
 import sqlite3
 import time
+from collections import OrderedDict
 from contextlib import closing, contextmanager
-from datetime import datetime, timedelta, timezone
+from datetime import datetime
 
 from . import discipline, insights
 from .delivery import has_review, same_rules
@@ -16,6 +17,7 @@ from .notices import DEFAULTS as NOTICE_DEFAULTS
 from .notices import Notices, active
 from .onebot import OneBot
 from .policy import resolve
+from .stats_periods import PERIODS, TZ, local_time, parse_period
 
 SCENES = ("message", "join", "command", "card", "appeal", "title")
 ISSUES = {
@@ -99,6 +101,7 @@ DEFAULT = dict(
     milestone=0,
     votes=0,
     report_at="",
+    report_image=False,
     period="日",
 )
 DEFAULT.update(message_default="allow", card_default="allow")
@@ -108,8 +111,6 @@ for scene in CONTENT:
         {scene + "_allow": [], scene + "_deny": [], scene + "_llm_rules": []}
     )
     DEFAULT[scene + "_enabled"] = False
-TZ = timezone(timedelta(hours=8))
-PERIODS = ("昨日", "日", "周", "月", "年", "总")
 
 
 def validate(data, *, partial=False):
@@ -246,6 +247,7 @@ class Community:
     def __init__(self, path):
         self.path = path
         self.streaks = {}
+        self.speakers = OrderedDict()
         self.notices = Notices(self)
         self._serial = asyncio.Lock()
         with self.db() as db:
@@ -265,6 +267,8 @@ class Community:
             CREATE TABLE IF NOT EXISTS departed(scope TEXT,uid INTEGER,PRIMARY KEY(scope,uid));
             CREATE TABLE IF NOT EXISTS daily(scope TEXT,day TEXT,uid INTEGER,n INTEGER,
               PRIMARY KEY(scope,day,uid));
+            CREATE TABLE IF NOT EXISTS speech_hours(scope TEXT,day TEXT,hour INTEGER,n INTEGER,
+              PRIMARY KEY(scope,day,hour));
             CREATE TABLE IF NOT EXISTS recent(scope TEXT,mid TEXT,uid INTEGER,t INTEGER,
               PRIMARY KEY(scope,mid));
             CREATE INDEX IF NOT EXISTS recent_time ON recent(t);
@@ -457,22 +461,12 @@ class Community:
     def report(self, scope, uid, period, personal=False, now=None):
         if period not in PERIODS:
             return "请选择日、周、月、年或总榜"
-        day = (now or datetime.now(TZ)).date()
-        if period == "昨日":
-            day -= timedelta(days=1)
-        first = {
-            "昨日": day,
-            "日": day,
-            "周": day - timedelta(days=day.weekday()),
-            "月": day.replace(day=1),
-            "年": day.replace(month=1, day=1),
-            "总": "0000-01-01",
-        }[period]
+        span = parse_period(period, now)
         with self.db() as db:
             rows = db.execute(
-                """SELECT uid,sum(n) AS total FROM daily WHERE scope=? AND day>=?
-                  AND day<=? GROUP BY uid ORDER BY total DESC,uid""",
-                (scope, str(first), str(day)),
+                """SELECT uid,sum(n) AS total FROM daily WHERE scope=? AND day BETWEEN ? AND ?
+                  AND n>0 GROUP BY uid ORDER BY total DESC,uid""",
+                (scope, span.start.isoformat(), span.end.isoformat()),
             ).fetchall()
         if personal:
             return next(
@@ -489,6 +483,7 @@ class Community:
         )
 
     def observe(self, scope, uid, mid, text, cfg, now):
+        now = local_time(now)
         ts = int(now.timestamp())
         with self.db() as db:
             db.execute("DELETE FROM recent WHERE t<?", (ts - 86400,))
@@ -504,6 +499,11 @@ class Community:
                     DO UPDATE SET n=n+1 RETURNING n""",
                     (scope, str(now.date()), uid),
                 ).fetchone()[0]
+                db.execute(
+                    """INSERT INTO speech_hours VALUES(?,?,?,1) ON CONFLICT(scope,day,hour)
+                    DO UPDATE SET n=n+1""",
+                    (scope, str(now.date()), now.hour),
+                )
             count = (
                 db.execute(
                     "SELECT count(*) FROM recent WHERE scope=? AND uid=? AND t>?",
@@ -527,7 +527,7 @@ class Community:
                 self.streaks[scope, uid] = (fingerprint, ts, repeat)
             return check(cfg, uid, text, count, now.strftime("%H:%M"), repeat), n
 
-    async def process(self, call, config, bot, gid, uid, mid, text):
+    async def process(self, call, config, bot, gid, uid, mid, text, *, speaker=""):
         scope = f"{bot}:{gid}"
         state = resolve(config, bot, gid, "mute")
         if not state.enabled or not mid or uid == bot:
@@ -560,6 +560,12 @@ class Community:
             reason, n = await asyncio.to_thread(
                 self.observe, scope, uid, mid, text, cfg, now
             )
+            if n and speaker:
+                key = (scope, str(uid))
+                self.speakers[key] = (time.monotonic(), speaker)
+                self.speakers.move_to_end(key)
+                if len(self.speakers) > 4096:
+                    self.speakers.popitem(last=False)
         if resolve(config, bot, gid, "mute") != state:
             return
         if reason not in ("duplicate", "clear") and not state.simulate:

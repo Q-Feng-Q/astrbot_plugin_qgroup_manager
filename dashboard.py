@@ -1,163 +1,183 @@
-"""管理面板和 QQ 回图共用的群聊统计快照。"""
+"""群聊统计读模型。面板、下载、群内图片和文字降级使用同一份快照。"""
 
-import io
-from datetime import datetime, timedelta
-from pathlib import Path
+from collections import Counter
+from datetime import date, timedelta
 
-from .community import TZ
+from .stats_periods import Period, local_time, period_for
+
+IMAGE_LIMIT = 10
 
 
-def snapshot(store, scope, days, now=None):
-    if days not in (7, 30):
-        raise ValueError("请选择近 7 天或近 30 天")
-    now = now or datetime.now(TZ)
-    dates = [
-        (now.date() - timedelta(days=i)).isoformat() for i in reversed(range(days))
+def _trend(db, scope, span, daily, total, now):
+    """不使用 recent 推算老数据的小时分布，未开启统计的时间段不补录。"""
+    first = date.fromisoformat(min(daily)) if span.key == "总" and daily else span.start
+    end = span.end
+    if not total:
+        return dict(unit="", labels=[], values=[], complete=True)
+    if span.key == "日":
+        by_hour = dict(
+            db.execute(
+                "SELECT hour,n FROM speech_hours WHERE scope=? AND day=?",
+                (scope, end.isoformat()),
+            )
+        )
+        hours = range(now.hour + 1 if end == now.date() else 24)
+        labels = [f"{i:02d}:00" for i in hours]
+        values = [by_hour.get(i, 0) for i in hours]
+        # 升级当天可能同时存在旧的日汇总和新的小时计数。
+        if sum(values) != total:
+            return dict(unit="小时", labels=[], values=[], complete=False)
+        return dict(unit="小时", labels=labels, values=values, complete=True)
+    days = (end - first).days + 1
+    if span.key == "年" or (span.key == "总" and days > 31):
+        count = (end.year - first.year) * 12 + end.month - first.month + 1
+        monthly = count <= 24
+        length = 7 if monthly else 4
+        bins = Counter()
+        for day, n in daily.items():
+            bins[day[:length]] += n
+        if monthly:
+            labels = [
+                f"{first.year + (first.month - 1 + i) // 12:04d}-{(first.month - 1 + i) % 12 + 1:02d}"
+                for i in range(count)
+            ]
+        else:
+            labels = [str(y) for y in range(first.year, end.year + 1)]
+        return dict(
+            unit="月" if monthly else "年",
+            labels=labels,
+            values=[bins[k] for k in labels],
+            complete=True,
+        )
+    labels = [(first + timedelta(days=i)).isoformat() for i in range(days)]
+    return dict(
+        unit="日",
+        labels=labels,
+        values=[daily.get(k, 0) for k in labels],
+        complete=True,
+    )
+
+
+def _snapshot(db, scope, span, now):
+    dates = (span.start.isoformat(), span.end.isoformat())
+    args = (scope, *dates)
+    daily = dict(
+        db.execute(
+            """SELECT day,sum(n) FROM daily WHERE scope=? AND day BETWEEN ? AND ?
+        AND n>0 GROUP BY day ORDER BY day""",
+            args,
+        )
+    )
+    first_day = next(iter(daily), None)
+    members = [
+        dict(rank=rank, uid=str(uid), n=n, last=last, name="")
+        for rank, (uid, n, last) in enumerate(
+            db.execute(
+                """SELECT uid,sum(n) AS total,max(day) FROM daily WHERE scope=?
+            AND day BETWEEN ? AND ? AND n>0 GROUP BY uid ORDER BY total DESC,uid""",
+                args,
+            ),
+            1,
+        )
     ]
-    daily = dict.fromkeys(dates, 0)
-    people = {}
-    with store.db() as db:
-        for day, uid, n in db.execute(
-            "SELECT day,uid,n FROM daily WHERE scope=? AND day BETWEEN ? AND ?",
-            (scope, dates[0], dates[-1]),
-        ):
-            daily[day] += n
-            people[uid] = people.get(uid, 0) + n
     total = sum(daily.values())
-    top = sorted(people.items(), key=lambda pair: (-pair[1], pair[0]))[:5]
+    for row in members:
+        row["percent"] = f"{row['n'] / total:.1%}"
+    trend = _trend(db, scope, span, daily, total, now)
+    if span.key in ("7天", "30天", "周", "月", "日"):
+        daily = {
+            (span.start + timedelta(days=i)).isoformat(): daily.get(
+                (span.start + timedelta(days=i)).isoformat(), 0
+            )
+            for i in range((span.end - span.start).days + 1)
+        }
     return dict(
         group=scope.split(":")[1],
+        group_name="",
+        bot=scope.split(":")[0],
         stamp=now.strftime("%Y.%m.%d %H:%M"),
-        daily=daily,
+        today=now.date().isoformat(),
+        **span.describe(first_day),
         total=total,
-        active=len(people),
-        top=top,
+        active=len(members),
+        members=members,
+        trend=trend,
+        daily=daily,
+        top=[(int(r["uid"]), r["n"]) for r in members[:5]],
     )
+
+
+def snapshot(store, scope, days="总", now=None, *, period=None):
+    """兼容旧版的近 7/30 天入口。新入口直接传递日历周期。"""
+    now = local_time(now)
+    key = period if period is not None else days
+    if type(key) is int and key in (7, 30):
+        key = f"{key}天"
+    span = key if isinstance(key, Period) else period_for(key, now=now)
+    with store.db() as db:
+        db.execute("BEGIN")
+        return _snapshot(db, scope, span, now)
+
+
+def group_stats(store, scopes, span):
+    """仅为已开启统计的管理群查询本期汇总及截至期末的近七日小图。"""
+    last = span.end
+    days = [(last - timedelta(days=n)).isoformat() for n in range(6, -1, -1)]
+    groups = {}
+    with store.db() as db:
+        db.execute("BEGIN")
+        default = store.current("*", db)[1].get("stats", False)
+        enabled = [
+            s for s in scopes if store.current(s, db)[1].get("stats", default) is True
+        ]
+        for i in range(0, len(enabled), 400):
+            batch = enabled[i : i + 400]
+            placeholders = ",".join("?" for _ in batch)
+            for key in batch:
+                groups[key] = dict(total=0, active=0, spark=[0] * 7)
+            for scope, n, users in db.execute(
+                f"""SELECT scope,sum(n),count(DISTINCT uid) FROM daily
+                    WHERE scope IN ({placeholders}) AND day BETWEEN ? AND ? AND n>0 GROUP BY scope""",
+                (*batch, span.start.isoformat(), last.isoformat()),
+            ):
+                groups[scope].update(total=n, active=users)
+            for scope, day, n in db.execute(
+                f"""SELECT scope,day,sum(n) FROM daily WHERE scope IN ({placeholders})
+                 AND day BETWEEN ? AND ? AND n>0 GROUP BY scope,day""",
+                (*batch, days[0], days[-1]),
+            ):
+                if day in days:
+                    groups[scope]["spark"][days.index(day)] = n
+    return groups
+
+
+def period_text(data):
+    start, end = data["start"], data["end"]
+    if data["period"] == "总" and not data["total"]:
+        return "全部记录"
+    return start if start == end else f"{start} 至 {end}"
+
+
+def member_title(row):
+    return row["name"] or f"QQ {row['uid']}"
 
 
 def summary(data):
-    return "\n".join(
-        [
-            f"群 {data['group']} · 近 {len(data['daily'])} 天",
-            f"发言 {data['total']} 条，活跃 {data['active']} 人，今日 {list(data['daily'].values())[-1]} 条",
-            *(f"{i}. QQ {uid} · {n} 条" for i, (uid, n) in enumerate(data["top"], 1)),
-        ]
-    )
+    name = data["group_name"] or "群 " + data["group"]
+    lines = [
+        f"{name} · {data['title']}  {period_text(data)}",
+        f"发言 {data['total']:,} 条，活跃 {data['active']:,} 人",
+        *(
+            f"{r['rank']}. {member_title(r)} · {r['n']:,} 条 · {r['percent']}"
+            for r in data["members"][:IMAGE_LIMIT]
+        ),
+    ]
+    if not data["total"]:
+        lines.append("本期暂无发言记录")
+    return "\n".join(lines)
 
 
 def picture(data):
-    from PIL import Image, ImageDraw, ImageFont
+    from .stats_image import render
 
-    font = next(
-        (
-            f
-            for f in (
-                "C:/Windows/Fonts/msyh.ttc",
-                "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
-                "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
-                "/usr/share/fonts/opentype/noto/NotoSansCJKsc-Regular.otf",
-            )
-            if Path(f).is_file()
-        ),
-        None,
-    )
-    if not font:
-        raise OSError("缺少中文字体")
-    im = Image.new("RGB", (1080, 1136), "#F1F5FC")
-    d = ImageDraw.Draw(im)
-    ink, muted, blue = "#132A50", "#536B8D", "#295CF0"
-    fonts = {}
-
-    def label(x, y, value, size=26, color=ink, anchor="lm", bold=False):
-        if size not in fonts:
-            fonts[size] = ImageFont.truetype(font, size)
-        d.text(
-            (x, y),
-            str(value),
-            font=fonts[size],
-            fill=color,
-            anchor=anchor,
-            stroke_width=int(bold),
-        )
-
-    dates = list(data["daily"])
-    values = list(data["daily"].values())
-    days = len(values)
-    d.rectangle((0, 0, 1080, 210), "#122F62")
-    d.ellipse((782, -440, 1430, 198), "#183E81")
-    d.ellipse((913, -250, 1300, 146), "#204D9D")
-    label(46, 58, "群聊统计", 44, "white", bold=True)
-    label(48, 115, f"群 {data['group']}    /    近 {days} 天", 26, "#CADEFF")
-    label(1030, 87, data["stamp"] + "  北京时间", 23, "white", "rm")
-    for i, (title, n) in enumerate(
-        zip(
-            ("累计发言", "活跃成员", "今日发言", "日均发言"),
-            (data["total"], data["active"], values[-1], round(data["total"] / days, 1)),
-        )
-    ):
-        x = 36 + i * 256
-        d.rounded_rectangle((x, 164, x + 240, 312), 21, "white")
-        label(x + 22, 204, title, 25, muted)
-        label(
-            x + 22,
-            262,
-            f"{n:,}",
-            40 if n < 1000000 else 30,
-            blue if i == 0 else ink,
-            bold=True,
-        )
-    d.rounded_rectangle((36, 336, 1044, 660), 22, "white")
-    label(65, 382, "每日发言", 30, bold=True)
-    peak = max(values)
-    label(1010, 382, f"单日最高  {peak:,} 条", 24, blue, "rm")
-    for y in (455, 523, 591):
-        d.line((64, y, 1016, y), "#E5EDF9", 2)
-    step = 950 / days
-    for i, n in enumerate(values):
-        x = 65 + (i + 0.5) * step
-        y = 591 - 134 * n / max(peak, 1)
-        w = min(35, step * 0.33)
-        if n:
-            d.rounded_rectangle(
-                (x - w, y, x + w, 591),
-                min(7, (591 - y) / 2),
-                blue if n == peak else "#84B5FD",
-            )
-        if days == 7 or (n and i == values.index(peak)):
-            label(max(118, min(960, x)), y - 20, f"{n:,}", 21, ink, "mm")
-        if days == 7 or i in (0, 6, 12, 18, 24, 29):
-            label(
-                max(100, min(980, x)),
-                624,
-                dates[i][5:].replace("-", "/"),
-                21,
-                muted,
-                "mm",
-            )
-    d.rounded_rectangle((36, 684, 1044, 1078), 22, "white")
-    label(65, 730, "发言排行", 30, bold=True)
-    label(1010, 730, "发言量   /   占比", 23, muted, "rm")
-    if not data["top"]:
-        label(540, 902, "本期暂无发言记录", 28, muted, "mm")
-    for i, (uid, n) in enumerate(data["top"]):
-        y = 798 + i * 59
-        label(66, y, f"0{i + 1}", 24, blue, bold=True)
-        label(130, y, f"QQ {uid}", 25)
-        d.rounded_rectangle((410, y - 7, 746, y + 7), 7, "#EDF2FC")
-        d.rounded_rectangle(
-            (410, y - 7, 410 + max(2, 336 * n / data["top"][0][1]), y + 7),
-            7,
-            blue if not i else "#83B3FF",
-        )
-        label(885, y, f"{n:,}", 24, ink, "rm")
-        label(1010, y, f"{n / data['total']:.1%}", 23, muted, "rm")
-    label(
-        40,
-        1106,
-        "Q 群管理    /    仅统计已记录的普通消息，未记录日期按 0 计算",
-        21,
-        muted,
-    )
-    out = io.BytesIO()
-    im.save(out, format="PNG")
-    return out.getvalue()
+    return render(data, IMAGE_LIMIT)

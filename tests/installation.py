@@ -1,6 +1,7 @@
 """隔离验证 AstrBot 归档安装、面板和停启。可传一个包，或按顺序传旧包和新包。"""
 
 import asyncio
+import base64
 import json
 import os
 import shutil
@@ -29,6 +30,7 @@ def build(path, version):
             *ROOT.glob("*.yaml"),
             ROOT / "logo.png",
             *ROOT.glob("views/manager/*"),
+            *ROOT.glob("fonts/*"),
         ]:
             if item.is_file():
                 z.write(item, f"{NAME}-main/{item.relative_to(ROOT).as_posix()}")
@@ -107,6 +109,34 @@ async def check_group_management(ctx, request, legacy):
     assert not result["data"]["groups"]["*"]["effective"]["welcome"]
     plugin = ctx.get_registered_star(NAME).star_cls
     assert not plugin.store.config(b)["welcome"]
+    # 只经过已安装插件的本地 Web API，急停时仍可看图，不能产生可发送的凭据。
+    assert not current["effective"]["report_image"]
+    historical = dict(scope=a, period="月", date="2020-02-29")
+    stats = (await request(dict(action="stats_view", **historical)))["data"]
+    assert stats["data"]["total"] == 13 and stats["data"]["members"][0]["n"] == 13
+    assert stats["data"]["end"] == "2020-02-29"
+    old_day = (await request(dict(historical, period="日", action="stats_view")))[
+        "data"
+    ]["data"]
+    assert old_day["total"] == 13 and not old_day["trend"]["complete"]
+    for entry in ("stats_preview", "dashboard"):
+        result_png = (await request(dict(action=entry, **historical)))["data"]
+        image_bytes = base64.b64decode(result_png["png"], validate=True)
+        assert image_bytes.startswith(b"\x89PNG")
+        assert result_png["total"] == 13
+        if entry == "stats_preview":
+            assert result_png["blocked"] and "preview" not in result_png
+            from astrbot.api.message_components import Image
+            from astrbot.core.platform.sources.aiocqhttp.aiocqhttp_message_event import (
+                AiocqhttpMessageEvent,
+            )
+
+            # 在实际 AstrBot 中验证群内回图的转换结果。只构造消息段，不发起请求。
+            component = Image.fromBytes(image_bytes)
+            encoded = await AiocqhttpMessageEvent._from_segment_to_dict(component)
+            service = sys.modules[type(plugin.panel.statistics).__module__]
+            assert [encoded] == service.image_message(image_bytes)
+    print("统计看板、图片生成、aiocqhttp 消息段和急停保护通过")
     global_save = await request(
         dict(
             action="save",
@@ -286,6 +316,12 @@ async def verify(root):
                 processed = plugin_pages.process_plugin_page_html(html, theme="dark")
                 assert "bridge-sdk.js" in processed and 'data-theme="dark"' in processed
                 assert meta.version in html
+                if version:
+                    plugin_root = Path(pm.plugin_store_path) / NAME
+                    assert (plugin_root / "fonts" / "QGroupStatsSC.ttf").is_file()
+                    assert (plugin_root / "fonts" / "OFL.txt").is_file()
+                    for asset in ("stats.js", "stats.css"):
+                        assert (plugin_root / "views" / "manager" / asset).is_file()
                 result = await request()
                 assert result["status"] == "ok"
                 data = result["data"]
@@ -295,6 +331,11 @@ async def verify(root):
                 assert data["groups"]["*"]["rev"] == version + int(legacy)
                 assert len(ctx.registered_web_apis) == 2
                 if not version:
+                    with meta.star_cls.store.db() as db:
+                        db.execute(
+                            "INSERT INTO daily VALUES(?,?,?,?)",
+                            ("10001:12345", "2020-02-29", 71111, 13),
+                        )
                     legacy = "notice_fields" not in data
                     initial = {"stats": True}
                     if legacy:
@@ -404,6 +445,11 @@ async def verify(root):
             if old_template:
                 assert state["rule_templates"][new_template]["words"] == ["新版规则"]
             reloaded = state["groups"]["10001:12345"]["effective"]
+            total = await request(
+                dict(action="stats_view", scope="10001:12345", period="总")
+            )
+            assert total["data"]["data"]["total"] == 13
+            assert total["data"]["data"]["start"] == "2020-02-29"
             assert "友善交流" in reloaded["group_rules"]
             assert len(reloaded["fixed_rules"]) == 6
             assert not reloaded["punish"] and not reloaded["recall"]

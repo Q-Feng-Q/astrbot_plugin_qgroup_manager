@@ -6,6 +6,7 @@
 <title>Q 群管理 · 控制台</title>
 <link rel="icon" href="./logo.png">
 <link rel="stylesheet" href="./style.css">
+<link rel="stylesheet" href="./stats.css">
 </head>
 <body>
 <header>
@@ -19,7 +20,7 @@
   <div class="caption groupcap">已开启管理<button id="sync" aria-label="发现群聊" title="发现群聊"></button></div>
   <div class="search"><input id="search" placeholder="搜索群名或群号" aria-label="搜索群名或群号"></div>
   <div id="groups"></div>
-  <div class="sidefoot">AstrBot <span>v0.15.1</span></div>
+  <div class="sidefoot">AstrBot <span>v0.16.0</span></div>
 </aside>
 <main>
   <div class="heading"><div><h1 id="title">群管概览</h1><p id="sub">正在连接 AstrBot…</p></div><div id="groupTools"></div><select id="scope" aria-label="切换管理范围"></select></div>
@@ -59,8 +60,45 @@
     </div>
   </section>
   <section id="dashboard" hidden>
-    <div class="actions"><button id="week">近 7 天</button><button id="month">近 30 天</button><a id="download" hidden>下载图片</a></div>
-    <div id="chart" aria-live="polite"></div>
+    <div class="stats-picker">
+      <div class="stats-picker-title"><h2>选择群聊</h2><span id="statsGroupCount"></span></div>
+      <label class="stats-find"><input id="statsGroupQuery" type="search" placeholder="搜索群名或群号" aria-label="筛选统计群聊"></label>
+      <div id="statsGroups" aria-label="统计群聊"></div>
+      <select id="statsSelect" aria-label="切换统计群聊"></select>
+    </div>
+    <div id="statsRight">
+      <div id="statsBoard" hidden>
+        <div class="stats-hero">
+          <div class="stats-name"><h2 id="statsName"></h2><span id="statsId"></span></div>
+          <div class="stats-periods" role="group" aria-label="统计周期">
+            <div id="statsTabs"></div>
+            <select id="statsRolling" aria-label="滚动统计周期">
+              <option value="" disabled>更多</option>
+              <option value="7天">近 7 天</option><option value="30天">近 30 天</option>
+            </select>
+          </div>
+          <div class="stats-date">
+            <button id="statsPrev" aria-label="上一期"></button>
+            <label id="statsDateLabel"><span id="statsDates"></span><input id="statsDate" type="date" aria-label="选择统计日期" min="1970-01-01"></label>
+            <button id="statsNext" aria-label="下一期"></button>
+            <button id="statsNow" class="link" hidden>回到本期</button>
+          </div>
+          <strong id="statsTotal"></strong>
+          <p id="statsPeople"></p>
+          <div id="statsTrend"></div>
+        </div>
+        <div class="stats-rank">
+          <div class="stats-rank-head">
+            <h2>发言排行</h2>
+            <label class="stats-find"><input id="statsMemberQuery" type="search" placeholder="搜索成员或 QQ 号" aria-label="筛选发言成员"></label>
+          </div>
+          <ol id="statsMembers" aria-label="成员发言排名"></ol>
+          <div id="statsPager"></div>
+        </div>
+      </div>
+      <div id="statsEmpty" role="status"></div>
+      <div id="statsFoot"></div>
+    </div>
   </section>
   <section id="audit" hidden></section>
 </main>

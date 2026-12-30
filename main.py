@@ -25,6 +25,8 @@ from .review import Review
 from .routing import Router, receipt
 from .rules import actor_rule
 from .semantics import Semantic
+from .stats_periods import STAT_COMMANDS, STAT_SWITCHES, USAGE, parse_period
+from .stats_service import speaker_name
 
 NAME = "astrbot_plugin_qgroup_manager"
 
@@ -34,7 +36,7 @@ def _bot_call(event):
     return partial(event.bot.api.call_action, self_id=int(event.get_self_id()))
 
 
-@register(NAME, "Q-Feng-Q", "Q群管理工具", "v0.15.1")
+@register(NAME, "Q-Feng-Q", "Q群管理工具", "v0.16.0")
 class QGroupManager(Star):
     def __init__(self, context: Context, config=None):
         super().__init__(context)
@@ -54,6 +56,7 @@ class QGroupManager(Star):
             Router(self)
         )
         self.panel = Panel(self)
+        self.activities.statistics = self.panel.statistics
         self.monitor = Monitor(self)
         self.private = Private(self.manager, self.config)
 
@@ -83,6 +86,7 @@ class QGroupManager(Star):
             worker.cancel()
             await asyncio.gather(worker, return_exceptions=True)
         self.activities.calls.clear()
+        self.panel.statistics.clear()
         self.panel.directory.calls.clear()
         self.panel.directory.bot_calls.clear()
         self.store.notices.closed = True
@@ -408,6 +412,9 @@ class QGroupManager(Star):
                         actor,
                         getattr(event.message_obj, "message_id", None),
                         event.message_str or "",
+                        speaker=speaker_name(
+                            raw, actor, getattr(event.message_obj, "sender", None)
+                        ),
                     )
                     if note:
                         yield self.reply(event, note)
@@ -432,39 +439,72 @@ class QGroupManager(Star):
             if reply:
                 yield self.reply(event, reply)
             return
-        if args[0] in ("发言榜", "我的统计", "群聊统计", "群统计"):
-            if not resolve(self.config, bot, gid, "stats").enabled or actor_rule(
-                self.config, bot, gid, actor
-            ):
+        if args[0] in ("发言榜", "我的统计", *STAT_COMMANDS, *STAT_SWITCHES):
+
+            def stats_allowed():
+                return (
+                    self.worker is not None
+                    and self.config.get("commands_enabled", True) is True
+                    and resolve(self.config, bot, gid, "stats").enabled
+                    and not actor_rule(self.config, bot, gid, actor)
+                )
+
+            if not stats_allowed():
                 return
-            if args[0] in ("群聊统计", "群统计"):
+            if args[0] in STAT_COMMANDS or args[0] in STAT_SWITCHES:
                 from astrbot.api.message_components import Image
 
-                from .dashboard import picture, snapshot, summary
+                from .dashboard import summary
 
+                call = _bot_call(event)
                 try:
-                    rank = await OneBot(_bot_call(event), gid).rank(actor)
+                    rank = await OneBot(call, gid).rank(actor)
                 except Exception:
                     rank = 0
+                if not stats_allowed():
+                    return
                 if rank < 2:
-                    yield self.reply(event, "仅本群群主或管理员可查看群聊统计")
+                    yield self.reply(event, "仅本群群主或管理员可查看或设置群聊统计")
+                    return
+                action = STAT_SWITCHES.get(args[0])
+                if args[0] in STAT_SWITCHES and len(args) > 1:
+                    yield self.reply(
+                        event, "请直接说「开启群聊统计」或「关闭群聊统计」。"
+                    )
+                    return
+                if args[1:] in (["开启"], ["关闭"]):
+                    action = args[1] == "开启"
+                if action is not None:
+                    yield self.reply(
+                        event,
+                        self.panel.statistics.toggle(scope, actor, action, rank=rank),
+                    )
                     return
                 if not self.store.config(scope)["stats"]:
-                    yield self.reply(event, "本群未开启统计")
-                    return
-                periods = {"7天": 7, "近7天": 7, "30天": 30, "近30天": 30}
-                days = periods.get("".join(args[1:]) or "7天")
-                if not days:
-                    yield self.reply(event, "请使用 群聊统计 或 群聊统计 30天")
-                    return
-                data = await asyncio.to_thread(snapshot, self.store, scope, days)
-                try:
-                    result = event.chain_result(
-                        [Image.fromBytes(await asyncio.to_thread(picture, data))]
+                    yield self.reply(
+                        event, "本群未开启统计。群主或管理员可 @机器人 开启群聊统计。"
                     )
+                    return
+                try:
+                    span = parse_period("".join(args[1:]))
+                except ValueError:
+                    yield self.reply(event, USAGE)
+                    return
+                try:
+                    data = await self.panel.statistics.read(scope, span, call)
+                except Exception:
+                    if stats_allowed():
+                        yield self.reply(
+                            event, "统计暂不可用，请检查本群统计开关后重试。"
+                        )
+                    return
+                try:
+                    png = await self.panel.statistics.render(data)
+                    result = event.chain_result([Image.fromBytes(png)])
                 except Exception:
                     result = event.plain_result(summary(data))
-                yield self.tagged(event, result)
+                if stats_allowed() and self.store.config(scope)["stats"]:
+                    yield self.tagged(event, result)
                 return
             if self.store.config(scope)["stats"]:
                 reply = self.store.report(

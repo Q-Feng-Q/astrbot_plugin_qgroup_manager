@@ -1,5 +1,4 @@
 import asyncio
-import base64
 import re
 import sqlite3
 from contextlib import closing
@@ -15,6 +14,7 @@ from .review import hard_join, join_fallback
 from .rule_checks import conflict_hints
 from .rule_templates import Library
 from .semantics import daily_budget, provider_loaded, trigger_terms
+from .stats_service import Statistics
 from .template_links import compare
 
 
@@ -23,6 +23,7 @@ class Panel:
         self.plugin = plugin
         self.group_names = {}
         self.directory = Directory(plugin)
+        self.statistics = Statistics(self)
         self.library = Library(plugin.store)
 
     def review_preview(self, scope, scene, cfg, choice=None):
@@ -204,6 +205,7 @@ class Panel:
         """关闭后不再接收旧审核回执，重新开启时也不能重放。"""
         p = self.plugin
         pair = bot, gid
+        self.statistics.clear(f"{bot}:{gid}")
         if hasattr(p, "activities"):
             p.activities.calls.pop(pair, None)
         if hasattr(p, "private"):
@@ -513,21 +515,8 @@ class Panel:
                 raise ValueError
             cfg = validate({"fixed_rules": [dict(row, enabled=True)]})
             return dict(matched=bool(first(cfg, row["scene"], body["text"])))
-        if action == "dashboard":
-            from .dashboard import picture, snapshot, summary
-
-            if scope == "*" or not p.store.config(scope)["stats"]:
-                raise ValueError("请先为本群开启发言统计")
-            data = await asyncio.to_thread(
-                snapshot, p.store, scope, body.get("days", 7)
-            )
-            try:
-                png = base64.b64encode(await asyncio.to_thread(picture, data)).decode(
-                    "ascii"
-                )
-            except (ImportError, OSError):
-                png = ""
-            return dict(png=png, text=summary(data))
+        if action in ("dashboard", "stats_view", "stats_preview", "stats_send"):
+            return await self.statistics.action(body)
         if action == "sync":
             return await self.sync(body.get("force") is True)
         elif action == "save":
@@ -539,6 +528,8 @@ class Panel:
                     sources=body.get("sources"),
                     shared_rev=body.get("shared_rev"),
                 )
+                if scope == "*" or not p.store.config(scope)["stats"]:
+                    self.statistics.clear(None if scope == "*" else scope)
             except ValueError as error:
                 return {"error": str(error)}
         elif action == "test":

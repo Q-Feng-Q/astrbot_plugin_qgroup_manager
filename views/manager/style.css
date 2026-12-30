@@ -98,11 +98,6 @@ footer{position:sticky;bottom:10px;padding:12px 18px;box-shadow:0 5px 24px #1e3a
 .route-guide p{margin-top:7px;line-height:1.8}.route-guide button{margin:12px 10px 0 0}
 .field textarea[name=review_users]{min-height:112px}
 
-#dashboard{max-width:900px;margin:auto}
-#dashboard .actions{padding:0 0 14px}
-#download{margin-left:auto;color:#2355db;text-decoration:none}
-#chart{white-space:pre-line;line-height:2}
-#chart img{display:block;width:100%;border-radius:18px}
 @media(max-width:520px){#tabs button{font-size:12px;padding:8px 0;white-space:nowrap}}
 
 #result{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(220px,100%),1fr));gap:12px;color:#163257}
@@ -279,7 +274,7 @@ html[data-theme=dark]{
 [data-theme=dark] :is(.field,.fixed-row) input:not(:checked)[type=checkbox]{background:#4c617b}
 [data-theme=dark] :is(.field,.fixed-row) input[type=checkbox]:checked{background:#3676ed}
 [data-theme=dark] :is(.route-guide,.sample-box,.fixed-trial,th,#result div){background:var(--panel)}
-[data-theme=dark] :is(#result b,#download,.diff-list p,.setup-steps code){color:var(--blue)}
+[data-theme=dark] :is(#result b,.diff-list p,.setup-steps code){color:var(--blue)}
 [data-theme=dark] #result{color:var(--ink)}
 [data-theme=dark] :is(.fixed-controls .danger,.field-error){color:#ff9fad}
 [data-theme=dark] .fixed-trial span{color:#73e3c1}

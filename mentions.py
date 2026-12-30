@@ -5,6 +5,7 @@ from collections.abc import Mapping
 
 from .operations import GROUP, MEMBER
 from .rules import ACTIONS, commands
+from .stats_periods import short_command
 
 
 def segments(event, at_type, plain_type):
@@ -55,6 +56,8 @@ def parse(parts, bot, config, *, manual=False):
     words = "".join(text).split()
     if not addressed or not words or words[0].startswith("/"):
         return None
+    if len(words) == 1 and not target and (args := short_command(words[0])):
+        return args
     if len(words) == 2 and words[0] in ("同意", "通过") and re.fullmatch("[0-9a-f]{12}", words[1]):
         return words
     if words in (["帮助"], ["状态"], ["取消选择"]) or words[0] in ("选", "选择"):

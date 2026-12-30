@@ -1,9 +1,14 @@
+import {createDashboard} from './stats.js'
+
 const labels={fixed_rules:'固定规则',fuse_limit:'每分钟处罚上限',fuse_minutes:'暂停分钟数',llm_all:'检查全部文本',llm_rules:'群消息 LLM 规则',join_llm_rules:'入群 LLM 规则',review_group:'审核群号',review_users:'审核 QQ',builtin:'内置广告词检查',recall:'处罚时尝试撤回原消息',escalate:'24 小时内重复违规加倍',join_level:'自动通过最低等级',join_attempts:'24 小时申请次数上限（0 关闭）',newcomer:'新人禁言秒数（0 关闭）',join_block:'拒绝入群 QQ（每行一个）',leave_review:'退群后再入需复核',votes:'投票门槛（0 关闭）',report_at:'榜单推送时间 HH:MM',period:'榜单周期（昨日、日周月年总）',stats:'发言统计',milestone:'每日里程碑间隔（0 关闭）',words:'违禁词（每行一个）',exempt:'免检 QQ（每行一个）',flood:'刷屏条数（0 关闭）',window:'统计窗口秒数',night:'宵禁 23:00-06:00',repeat:'一分钟内触发次数',seconds:'禁言秒数',punish:'启用自动处罚',join_mode:'入群审核',join_allow:'通过回答（完全一致）',join_deny:'拒绝词（包含）',welcome:'欢迎语（{qq} 为群员）',farewell:'退群提示'}
 const $=id=>document.getElementById(id)
 function node(tag,text='',cls=''){
  const e=document.createElement(tag);e.className=cls;e.textContent=text;return e
 }
 const paths={
+ download:'M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5',
+ send:'M21 3 3 10l7 3 3 8 8-18zm-11 10L21 3',
+ calendar:'M4 5h16v16H4z M4 10h16M8 3v4m8-4v4M8 14h2m4 0h2m-8 3h2',
  plus:'M12 5v14 M5 12h14',close:'M6 6l12 12M18 6 6 18',
  folder:'M3 6h7l2 3h9v11H3z',arrow:'M5 12h14m-6-6 6 6-6 6',
  rules:'M4 5h16v14H4z M8 9h8M8 13h5',
@@ -49,7 +54,7 @@ for(const [key,[name]] of Object.entries(noticeKinds)){
  labels[key]=name+'文案';labels[key+'_enabled']=name+'开关'
 }
 Object.assign(labels,{notice_cooldown:'警告合并间隔',join_result_notice:'入群审核结果回执',group_rules:'公开群规'})
-Object.assign(labels,{model_limit:'每日模型次数上限',model_cache_seconds:'重复消息复用秒数',debug_mode:'调试模式',review_mode:'群通知位置'})
+Object.assign(labels,{report_image:'推送图片榜单',model_limit:'每日模型次数上限',model_cache_seconds:'重复消息复用秒数',debug_mode:'调试模式',review_mode:'群通知位置'})
 const scenes={message:'群消息',join:'入群申请',card:'群名片',title:'头衔',appeal:'申诉',command:'未知管理动词'}
 for(const [key,title] of Object.entries(scenes)){
  for(const [suffix,caption] of Object.entries({model:'LLM 匹配',human:'QQ 人工复核',default:'默认方式'})){
@@ -74,7 +79,7 @@ const modeOptions={current:'本群',custom:'指定群',none:'不发群聊'}
 choices.review_mode={...modeOptions,auto:'自动判断'}
 const hints={fuse_limit:'同群一分钟内最多 1 至 3 次消息处罚。超出后暂停消息撤回和禁言，并通知审核会话。',fuse_minutes:'1 至 60 分钟，到期自动恢复。',card_default:'放行只允许本次名片修改，仍须通过权限校验。',title_default:'放行只通过内容检查，不代替高风险审批。',appeal_default:'放行表示受理后转交管理员，不自动解禁。',command_default:'放行仅提示标准命令，不直接执行。',message_default:'拒绝会按处罚设置处理。',join_default:'放行会尝试同意申请，请谨慎设置。',llm_all:'关闭时仅检查含预筛词的群消息。开启后检查所有未命中硬规则的文本，可能增加模型费用与审核通知。',llm_rules:'每行一条，最多 12 条。允许则放行，拒绝按消息防护设置处理。',join_llm_rules:'仅规则优先模式生效。允许仍需满足等级门槛，拒绝将直接拒绝申请。',review_group:'请输入一个独立的管理群号，机器人需要加入该群。',review_users:'每行一个 QQ 号，最多 20 人。仅向原群群主和管理员私发。',builtin:'识别常见的引流与刷单广告',words:'每行一个，命中任意一项触发',exempt:'每行一个 QQ 号，跳过消息检查',flood:'窗口内达到此数量判定刷屏，0 关闭',window:'刷屏计数的时间范围，单位秒',night:'北京时间，支持跨日。留空关闭',punish:'需同时开放本群自动操作权限',join_mode:'优先匹配拒绝词，再核对通过回答',report_at:'北京时间，留空不推送',recall:'需单独开放消息管理权限'}
 const names={paused:'处罚暂停中',tripped:'已触发熔断',repeated:'重复发言',confirmed:'已确认',content:'内容规则',default:'默认方式',selected:'已选择',unmatched:'规则未匹配',allow:'放行',deny:'拒绝',dismissed:'判定正常',notify:'审核通知',review_group:'审核群',review_user:'审核私聊',unconfigured:'未配置接收人',fixed:'硬规则',llm:'模型判断',human:'人工审批',mute:'禁言',release:'解禁',join:'入群审核',member:'查询成员',card:'修改名片',lock:'全群禁言',unlock:'解除全群禁言',kick:'踢出成员',blacklist:'拉黑',promote:'设管理员',demote:'取消管理员',notice:'发公告',everyone:'提醒全体',title:'设置头衔',query:'信息查询',review:'人工复核',authorized:'权限通过',hierarchy:'权限不足',verb:'指令识别',message:'消息分析',join_review:'入群审核',simulation:'模拟运行',waiting:'待审批',success:'已完成',simulated:'模拟通过',pending:'执行中',unconfirmed:'待核实',failed:'失败',ignored:'已忽略',expired:'已过期',skipped:'已跳过',blocked:'已拦截',rejected:'已拒绝',suggested:'已建议',observed:'仅记录',word:'命中违禁词',flood:'触发刷屏限制',clear:'未命中',night:'宵禁时段',builtin:'命中广告词',manual:'转人工审核',pass:'通过',reject:'拒绝',exempt:'免检',ignore:'忽略',limited:'已限流',counting:'累计中',protected:'受保护',semantic:'语义判断',no_match:'未匹配',invalid:'参数无效',disabled:'未启用',emergency:'急停',ambiguous:'成员重名',rename:'修改群名',upload:'上传群文件',cleanup:'清理成员',recall:'批量撤回',like:'点赞',poke:'戳一戳',unknown:'待核实'}
-Object.assign(names,{model_access:'本群模型授权',grant_model:'授权本群',revoke_model:'撤销授权',management:'群聊管理',enable:'开启管理',disable:'关闭管理'})
+Object.assign(names,{stats_switch:'群聊统计开关',stats_on:'开启统计',stats_off:'关闭统计',stats_share:'发送统计图',stats_image:'群聊统计图',model_access:'本群模型授权',grant_model:'授权本群',revoke_model:'撤销授权',management:'群聊管理',enable:'开启管理',disable:'关闭管理'})
 Object.assign(hints,{
  points_enabled:'开启后用积分决定是否处罚，替代一分钟内的触发次数。自动处罚、限流和熔断仍生效。',
  points_hours:'1 至 720 小时，仅累计有效期内未纠正的违规。',
@@ -140,7 +145,8 @@ function change(k,where=page){
  if(!state||busy)return
  $('status').hidden=true
  if(k==='*'&&['settings','test'].includes(where)&&keys().length>1)return chooseManagedGroup(where)
- if(['dashboard','settings','test'].includes(where)&&k==='*')k=keys()[0]||'*'
+ if(where==='dashboard'&&k==='*')k=keys().find(key=>state.groups[key].effective.stats)||keys()[0]||'*'
+ if(['settings','test'].includes(where)&&k==='*')k=keys()[0]||'*'
  if(k==='*'&&['settings','test'].includes(where))where='directory'
  if(!state.groups[k])return
  if(k!==scope){
@@ -239,6 +245,7 @@ async function scan(force){
   if(page==='home'||page==='directory')render()
   else{
    list()
+   if(page==='dashboard'&&!dialog.open)statsPage.draw()
    if(page==='settings'&&scope!=='*'){
     $('title').textContent=groupName(scope)
     if($('routeChoices'))reviewChoices()
@@ -1178,7 +1185,7 @@ function secondaryScene(scene,title,tip){
 function sectionFor(key){
  if(/^(join_|leave_review|newcomer|welcome|farewell)/.test(key))return 0
  if(/^review_|_policy$/.test(key))return 2
- if(/^(group_rules|stats|period|milestone|report_at|votes|command_|debug_mode|model_limit|model_cache_seconds)/.test(key))return 3
+ if(/^(group_rules|stats|period|milestone|report_at|report_image|votes|command_|debug_mode|model_limit|model_cache_seconds)/.test(key))return 3
  return 1
 }
 function joinView(left,right){
@@ -1388,8 +1395,13 @@ function groupManagement(left,right){
   text.value=state.rule_templates.general.public;text.dispatchEvent(new Event('input'));text.focus()
  },'link')
  left.append(card('群规','rules',rules,use),
-  card('发言统计','dashboard',flag('stats','开启统计','只统计开启期间的消息，不补录历史。',[
-   field('period','榜单周期'),field('report_at','榜单推送时间'),field('milestone','每日里程碑间隔','填 0 关闭。')
+  card('发言统计','dashboard',flag('stats','开启统计','开启一次即可查看日榜、周榜、月榜、年榜和总榜。仅记录开启期间的发言。',[
+   button('查看群聊统计',()=>setting('stats')&&!state.groups[scope].effective.stats?note('先保存本群开启统计，再查看榜单。'):change(scope,'dashboard'),'link'),
+   fold('定时推送和里程碑','可选，默认不推送。',
+    field('report_at','每天推送时间','北京时间。留空关闭，主动推送需本群自动操作授权。'),
+    field('period','定时榜单周期','只影响定时推送，查看统计时可自由切换周期。'),
+    field('report_image','推送图片榜单','开启后推送发言排行图。关闭时保留文字榜和操作榜。'),
+    field('milestone','每日里程碑间隔','填 0 关闭。'))
   ])))
  right.append(modelSettings(),card('管理指令','settings',
   field('votes','投票门槛','填 0 关闭。'),
@@ -1998,6 +2010,8 @@ function openQuote(scene='',expandSources=false){
 }
 
 function render(){
+ document.body.classList.toggle('view-stats',page==='dashboard')
+ if(page!=='dashboard')statsPage.leave()
  if(groupView()&&scope==='*')page='directory'
  $('mode').textContent=state.stop?'全局急停':state.simulate?'全局模拟':'全局允许执行'
  $('mode').className=state.stop?'red':state.simulate?'amber':'green'
@@ -2007,7 +2021,7 @@ function render(){
  const [bot,gid]=scope.split(':')
  $('title').textContent=page==='home'?'群管概览':page==='settings'?groupName(scope):title
  $('sub').textContent=({
-  dashboard:'群管理员可发送「@机器人 群聊统计」或「@机器人 群聊统计 30天」查看图片。',
+  dashboard:'群主或管理员发送「@机器人 群聊统计 本周」即可获取榜单图。',
   directory:'每群选择一个机器人。关闭管理后保留规则和统计。',
   home:'查看群组状态、审核通知与近期操作',
   settings:'群号 '+gid+'　·　机器人 '+bot+(roles[scope]?'　·　'+roleNames[roles[scope]]:''),
@@ -2023,7 +2037,7 @@ function render(){
  }
  if(page==='dashboard'&&keys().length)$('scope').remove(0)
  $('scope').value=scope
- $('scope').hidden=groupView()||page==='directory'||page==='library'||!keys().length
+ $('scope').hidden=groupView()||page==='dashboard'||page==='directory'||page==='library'||!keys().length
  const tools=$('groupTools')
  tools.replaceChildren();tools.hidden=page!=='settings'
  if(page==='settings'){
@@ -2045,7 +2059,7 @@ function render(){
  $('directory').hidden=page!=='directory'&&(page!=='home'||!!keys().length)
  nav()
  if(!$('directory').hidden)drawDirectory()
- if(page==='dashboard')drawDashboard()
+ if(page==='dashboard')statsPage.draw()
  if(page==='home')home()
  if(page==='settings')fields()
  if(page==='library')drawLibrary()
@@ -2054,30 +2068,18 @@ function render(){
  trialId++;$('result').textContent=''
 }
 
-let days=7, chartRequest=0
-$('week').onclick=()=>{days=7;drawDashboard()}
-$('month').onclick=()=>{days=30;drawDashboard()}
-async function drawDashboard(){
- const id=++chartRequest, chart=$('chart'), link=$('download')
- link.hidden=true;link.removeAttribute('href')
- $('week').classList.toggle('primary',days===7)
- $('month').classList.toggle('primary',days===30)
- if(scope==='*'){chart.textContent='暂无可查看的群组';return}
- if(!state.groups[scope].effective.stats){
-  chart.replaceChildren(node('p','本群未开启发言统计。开启后开始记录，无法补录历史消息。'),button('前往发言统计设置',()=>openSection(scope,'群管理')))
-  return
+const statsPage=createDashboard({
+ $,node,icon,button,groupName,keys,note,showDialog,dialog,
+ post:body=>api.apiPost('action',body),
+ current:()=>scope, groups:()=>state.groups, active:()=>page==='dashboard',
+ setBusy:value=>{busy=value},
+ select:k=>change(k,'dashboard'),
+ directory:()=>change('*','directory'),
+ settings:k=>{
+  openSection(k,'群管理')
+  $('field-stats')?.closest('.config-card')?.scrollIntoView({block:'center'})
  }
- chart.textContent='正在生成统计图…'
- try{
-  const data=await api.apiPost('action',{action:'dashboard',scope,days})
-  if(id!==chartRequest||page!=='dashboard')return
-  if(!data.png){chart.textContent=data.text;return}
-  const img=new Image()
-  img.src='data:image/png;base64,'+data.png;img.alt=data.text
-  chart.replaceChildren(img)
-  link.href=img.src;link.download='群聊统计-'+scope.split(':')[1]+'-'+days+'天.png';link.hidden=false
- }catch{if(id===chartRequest)chart.textContent='生成失败，请刷新后重试'}
-}
+})
 async function refresh(){
  if(busy)return false
  if(drafts.size&&!confirm('刷新会放弃 '+drafts.size+' 个群的未保存修改，继续？'))return false

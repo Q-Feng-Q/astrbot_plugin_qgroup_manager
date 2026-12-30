@@ -8,7 +8,8 @@ from datetime import datetime
 
 from .community import TZ
 from .onebot import OneBot
-from .policy import resolve
+from .policy import group_scopes, resolve
+from .stats_periods import local_time
 
 WORDS = {
     "群规": "group_rules",
@@ -28,6 +29,7 @@ class Activities:
     def __init__(self, store, manager, config):
         self.store, self.manager, self.config = store, manager, config
         self.calls = {}
+        self.statistics = None
         with store.db() as db:
             db.executescript("""
                 CREATE TABLE IF NOT EXISTS polls(id TEXT PRIMARY KEY,scope TEXT,actor INTEGER,
@@ -55,11 +57,12 @@ class Activities:
         )
 
     async def tick(self, now):
+        now = local_time(now)
         day = str(now.date())
         for (bot, gid), call in list(self.calls.items()):
             scope = f"{bot}:{gid}"
             try:
-                if scope not in self.config.get("auto_groups", []):
+                if scope not in group_scopes(self.config, "auto_groups")[0]:
                     continue
                 state = resolve(self.config, bot, gid, "report")
                 if not state.enabled or state.simulate:
@@ -72,14 +75,40 @@ class Activities:
                         "INSERT OR IGNORE INTO reports VALUES(?,?)", (scope, day)
                     ).rowcount:
                         continue
+                api = OneBot(call, gid, self.store, bot)
+                if cfg["report_image"] and self.statistics is not None:
+                    from .dashboard import summary
+                    from .stats_periods import parse_period
+                    from .stats_service import image_message
+
+                    data = await self.statistics.read(
+                        scope, parse_period(cfg["period"], now), call, now
+                    )
+                    try:
+                        png = await self.statistics.render(data)
+                    except (ImportError, OSError, ValueError):
+                        png = None
+                    if (
+                        scope not in group_scopes(self.config, "auto_groups")[0]
+                        or resolve(self.config, bot, gid, "report") != state
+                        or self.store.config(scope) != cfg
+                        or (bot, gid) not in self.calls
+                    ):
+                        continue
+                    api = OneBot(self.calls[bot, gid], gid, self.store, bot)
+                    if png:
+                        await api.request("send_group_msg", message=image_message(png))
+                    else:
+                        await api.request(
+                            "send_group_msg", message=summary(data), auto_escape=True
+                        )
+                    continue
                 text = (
                     self.store.report(scope, 0, cfg["period"], now=now)
                     + "\n"
                     + self.daily(bot, gid)
                 )
-                await OneBot(call, gid, self.store, bot).request(
-                    "send_group_msg", message=text, auto_escape=True
-                )
+                await api.request("send_group_msg", message=text, auto_escape=True)
             except Exception as exc:
                 from astrbot.api import logger
 
@@ -87,6 +116,8 @@ class Activities:
 
     async def run(self):
         while True:
+            if self.statistics is not None:
+                self.statistics.expire()
             if hasattr(self.manager, "router"):
                 try:
                     self.manager.router.expire()

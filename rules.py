@@ -5,12 +5,13 @@ import re
 
 from .activities import WORDS as ACTIVITY_WORDS
 from .operations import WORDS
+from .stats_periods import STAT_COMMANDS, STAT_SWITCHES
 
 ACTIONS = {
     **WORDS,
     **ACTIVITY_WORDS,
-    "群聊统计": "stats",
-    "群统计": "stats",
+    **dict.fromkeys(STAT_COMMANDS, "stats"),
+    **dict.fromkeys(STAT_SWITCHES, "stats_switch"),
     "发言榜": "stats",
     "我的统计": "stats",
     "通过入群": "join",
