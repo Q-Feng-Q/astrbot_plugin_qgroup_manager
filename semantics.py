@@ -1,13 +1,17 @@
 """模型预算、输入裁剪和严格返回值。未决时不自动处罚。"""
 
 import asyncio
+import hashlib
 import json
 import re
 import time
+from collections import OrderedDict
 from datetime import datetime
+from weakref import WeakValueDictionary
 
 from . import insights
-from .community import TZ
+from .community import DEFAULT, TZ
+from .fixed import clean_text, first, match_word
 
 LABELS = {
     "allow": "命中 LLM 允许规则",
@@ -23,6 +27,7 @@ LABELS = {
 
 
 def excerpt(text):
+    text = clean_text(text)
     if re.search(
         r"(?i)cookie|bearer|token|password|密钥|验证码|密码|api[_ -]?key", text
     ):
@@ -33,29 +38,33 @@ def excerpt(text):
 def candidate(config, scope, text, all_text=False):
     return (
         scope in config.get("semantic_groups", [])
-        and bool(text.strip())
-        and (
-            all_text
-            or any(
-                isinstance(w, str)
-                and w.strip()
-                and w.strip().casefold() in text.casefold()
-                for w in config.get("semantic_triggers", [])
-            )
-        )
+        and bool(clean_text(text).strip())
+        and bool(all_text or match_word(config.get("semantic_triggers", []), text))
     )
 
 
 def hard_content(cfg, scene, text):
-    if any(w.casefold() in text.casefold() for w in cfg[scene + "_deny"]):
+    if match_word(cfg[scene + "_deny"], text):
         return "deny"
     if any(w.casefold() == text.strip().casefold() for w in cfg[scene + "_allow"]):
         return "allow"
-    from .fixed import first
-
     match = first(cfg, scene, text)
     if match:
         return match[1]["action"]
+
+
+def daily_budget(config, group):
+    ceiling = config.get("model_daily", 30)
+    local = group.get("model_limit", -1)
+    if type(ceiling) is not int or ceiling <= 0 or type(local) is not int:
+        return 0
+    return ceiling if local == -1 else max(0, min(ceiling, local))
+
+
+def message_key(scope, provider, text, rules):
+    # 指纹使用完整输入，避免不同长消息或数字经截断、脱敏后共用判定。
+    raw = json.dumps([scope, provider, text, rules], ensure_ascii=False).encode()
+    return hashlib.sha256(raw).digest()
 
 
 class Semantic:
@@ -63,18 +72,20 @@ class Semantic:
         self.store = store
         self.context = context
         self.config = config
+        self.cache = OrderedDict()
+        self._locks = WeakValueDictionary()
         with store.db() as db:
             db.execute("""CREATE TABLE IF NOT EXISTS model_calls(
               scope TEXT,day TEXT,actor INTEGER,t INTEGER,purpose TEXT,result TEXT,tokens INTEGER)""")
             db.execute("CREATE INDEX IF NOT EXISTS model_day ON model_calls(scope,day)")
+            db.execute("""CREATE TABLE IF NOT EXISTS model_reuse(
+              scope TEXT, day TEXT, hits INTEGER, PRIMARY KEY(scope,day))""")
 
     async def content(self, scope, actor, scene, text, cfg, *, preview=False):
         from .community import fallback, resolve_fallback
 
         fixed = hard_content(cfg, scene, text)
         if fixed and not preview:
-            from .fixed import first
-
             label = "拒绝词" if fixed == "deny" else "允许名单"
             if not hard_content({**cfg, "fixed_rules": []}, scene, text):
                 match = first(cfg, scene, text)
@@ -97,25 +108,53 @@ class Semantic:
             return verdict, "llm"
         return resolve_fallback(cfg, scene, verdict), "default"
 
-    def reserve(self, scope, actor, purpose):
-        limit = self.config.get("model_daily", 30)
-        if type(limit) is not int or limit <= 0:
-            return None
+    def _allocate(self, scope, actor, purpose, fingerprint=None):
+        """在同一事务核对额度、冷却、群版本。命中缓存只累计复用次数。"""
         day = str(datetime.now(TZ).date())
         now = int(time.time())
         with self.store.db() as db:
             db.execute("BEGIN IMMEDIATE")
+            rev, local = self.store.current(scope, db)
+            limit = daily_budget(self.config, local)
+            if not limit:
+                return None, None, None
             n, recent = db.execute(
                 """SELECT count(*),max(CASE WHEN actor=? THEN t END)
                 FROM model_calls WHERE scope=? AND day=?""",
                 (actor, scope, day),
             ).fetchone()
             if n >= limit or (recent and now - recent < 15):
-                return None
-            return db.execute(
+                return None, None, None
+            key = None
+            ttl = local.get("model_cache_seconds", DEFAULT["model_cache_seconds"])
+            if purpose == "message" and fingerprint and ttl:
+                shared_rev = self.store.current("*", db)[0]
+                key = (scope, day, rev, shared_rev, ttl, fingerprint)
+                cached = self.cache.get(key)
+                if cached and cached[0] > time.monotonic():
+                    self.cache.move_to_end(key)
+                    db.execute(
+                        """INSERT INTO model_reuse VALUES(?,?,1)
+                       ON CONFLICT(scope,day) DO UPDATE SET hits=hits+1""",
+                        (scope, day),
+                    )
+                    return None, None, cached[1]
+            rid = db.execute(
                 "INSERT INTO model_calls VALUES(?,?,?,?,?,?,?)",
                 (scope, day, actor, now, purpose, "pending", 0),
             ).lastrowid
+            return rid, key, None
+
+    def reserve(self, scope, actor, purpose):
+        return self._allocate(scope, actor, purpose)[0]
+
+    def _remember(self, key, verdict, number):
+        if not key or not number or verdict not in ("allow", "deny"):
+            return
+        self.cache[key] = (time.monotonic() + key[4], (verdict, number))
+        self.cache.move_to_end(key)
+        while len(self.cache) > 512:
+            self.cache.popitem(last=False)
 
     async def ask(self, scope, actor, purpose, text, rules=(), *, preview=False):
         verdict, _ = await self.match_rule(
@@ -128,6 +167,7 @@ class Semantic:
         provider = self.config.get("fallback_provider")
         if not provider or self.config.get("emergency_stop", True) is not False:
             return ("ignore" if purpose == "verb" else "disabled"), None
+        fingerprint = None
         if purpose != "verb":
             authorized = scope in self.config.get("semantic_groups", [])
             if purpose == "friend":
@@ -136,6 +176,8 @@ class Semantic:
                 }
             if not authorized or not text.strip():
                 return "disabled", None
+            if purpose == "message" and not preview:
+                fingerprint = message_key(scope, provider, text, rules)
             text = excerpt(text)
             if not text:
                 return "sensitive", None
@@ -157,7 +199,49 @@ class Semantic:
             instruction += "\n".join(
                 f"{i}. {excerpt(rule)}" for i, rule in enumerate(rules, 1)
             )
-        rid = self.reserve(scope, actor, purpose)
+        if fingerprint:
+            lock = self._locks.setdefault(fingerprint, asyncio.Lock())
+            async with lock:
+                if (
+                    self.config.get("emergency_stop", True) is not False
+                    or self.config.get("fallback_provider") != provider
+                    or scope not in self.config.get("semantic_groups", [])
+                ):
+                    return "disabled", None
+                return await self._evaluate(
+                    scope,
+                    actor,
+                    purpose,
+                    provider,
+                    instruction,
+                    text,
+                    rules,
+                    preview,
+                    fingerprint,
+                )
+        return await self._evaluate(
+            scope, actor, purpose, provider, instruction, text, rules, preview, None
+        )
+
+    async def _evaluate(
+        self,
+        scope,
+        actor,
+        purpose,
+        provider,
+        instruction,
+        text,
+        rules,
+        preview,
+        fingerprint,
+    ):
+        rid, cache_key, cached = self._allocate(scope, actor, purpose, fingerprint)
+        if cached:
+            result, number = cached
+            insights.record(
+                self.store, self.config, scope, purpose, f"LLM 规则 {number}", result
+            )
+            return cached
         if not rid:
             return "limited", None
         result = "failed"
@@ -195,6 +279,7 @@ class Semantic:
                     "UPDATE model_calls SET result=?,tokens=? WHERE rowid=?",
                     (result, tokens, rid),
                 )
+        self._remember(cache_key, result, number)
         if not preview and number and result in ("allow", "deny"):
             insights.record(
                 self.store, self.config, scope, purpose, f"LLM 规则 {number}", result

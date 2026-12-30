@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 
 from . import insights
 from .community import resolve_fallback
-from .fixed import first
+from .fixed import first, match_word
 from .onebot import OneBot
 from .policy import resolve
 from .rules import actor_rule
@@ -55,7 +55,7 @@ def join_policy(cfg):
 def classify(cfg, text):
     if cfg["join_mode"] != "rules":
         return "manual"
-    if any(word.casefold() in text.casefold() for word in cfg["join_deny"]):
+    if match_word(cfg["join_deny"], text):
         return "reject"
     if any(word.casefold() == text.strip().casefold() for word in cfg["join_allow"]):
         return "pass"

@@ -11,7 +11,7 @@ from datetime import datetime, timedelta, timezone
 from . import discipline, insights
 from .delivery import has_review, same_rules
 from .discipline import BEHAVIOR
-from .fixed import first, validate_rules
+from .fixed import first, match_word, normalize, validate_rules
 from .notices import DEFAULTS as NOTICE_DEFAULTS
 from .notices import Notices, active
 from .onebot import OneBot
@@ -68,6 +68,8 @@ DEFAULT = dict(
     llm_rules=[],
     join_llm_rules=[],
     llm_all=False,
+    model_limit=-1,
+    model_cache_seconds=60,
     debug_mode=False,
     review_mode="auto",
     review_group="",
@@ -177,6 +179,8 @@ def validate(data, *, partial=False):
         ("fuse_limit", 1, 3),
         ("fuse_minutes", 1, 60),
         ("flood", 0, 100),
+        ("model_limit", -1, 100000),
+        ("model_cache_seconds", 0, 600),
         ("duplicate_limit", 0, 100),
         ("window", 1, 600),
         ("seconds", 1, 3600),
@@ -213,15 +217,16 @@ def behavior(cfg, count, clock, streak):
         return "repeated"
 
 
+BUILTIN_WORDS = ("免费领取红包", "兼职刷单返利", "加群领福利", "代开发票")
+
+
 def check(cfg, actor, text, count, clock, streak=0):
     """同一消息只处理一次。固定列表仍按顺序，内容拒绝不会被仅记录覆盖。"""
     if str(actor) in cfg["exempt"]:
         return "exempt"
-    if cfg["builtin"] and re.search(
-        r"免费领取红包|兼职刷单返利|加群领福利|代开发票", text
-    ):
+    if cfg["builtin"] and match_word(BUILTIN_WORDS, text):
         return "builtin"
-    if any(w.casefold() in text.casefold() for w in cfg["words"]):
+    if match_word(cfg["words"], text):
         return "word"
     event = behavior(cfg, count, clock, streak)
     hit = first(cfg, "message", text)
@@ -252,6 +257,9 @@ class Community:
               PRIMARY KEY(scope,rev));
             CREATE TABLE IF NOT EXISTS rule_library(
               id TEXT PRIMARY KEY,name TEXT UNIQUE COLLATE NOCASE,body TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS template_links(
+              scope TEXT,family TEXT,part TEXT,title TEXT,baseline TEXT,known TEXT,
+              PRIMARY KEY(scope,family,part));
             CREATE TABLE IF NOT EXISTS attempts(scope TEXT,uid INTEGER,t INTEGER);
             CREATE INDEX IF NOT EXISTS attempts_time ON attempts(scope,uid,t);
             CREATE TABLE IF NOT EXISTS departed(scope TEXT,uid INTEGER,PRIMARY KEY(scope,uid));
@@ -406,12 +414,14 @@ class Community:
     def unchanged(self, scope, previous):
         return same_rules(self.config(scope), previous)
 
-    def save(self, scope, rev, data):
+    def save(self, scope, rev, data, *, sources=None, shared_rev=None):
         validate(data, partial=scope != "*")
         if scope == "*" and data.keys() & NOTICE_DEFAULTS.keys():
             raise ValueError("请先选择具体群，再设置群内通知")
         if scope == "*" and any(k.startswith("review_") and v for k, v in data.items()):
             raise ValueError("请为每个群单独配置审核通知")
+        if scope == "*" and data.keys() & {"model_limit", "model_cache_seconds"}:
+            raise ValueError("请为每个群单独设置模型额度和缓存")
         if scope == "*" and data.get("debug_mode"):
             raise ValueError("请为每个群单独设置调试模式")
         if scope != "*" and scope.split(":")[0] in data.get("review_users", []):
@@ -422,6 +432,8 @@ class Community:
             db.execute("BEGIN IMMEDIATE")
             if self.current(scope, db)[0] != rev:
                 raise ValueError("配置已变化，请刷新")
+            if shared_rev is not None and self.current("*", db)[0] != shared_rev:
+                raise ValueError("全局设置已变化，请刷新后重试")
             if scope != "*":
                 validate(self.current("*", db)[1] | data)
             else:
@@ -436,6 +448,11 @@ class Community:
             db.execute(
                 "INSERT INTO settings VALUES(?,?,?)", (scope, rev + 1, json.dumps(data))
             )
+            if sources:
+                from .rule_templates import Library
+                from .template_links import attach
+
+                attach(db, scope, Library(self).catalog(db), sources)
 
     def report(self, scope, uid, period, personal=False, now=None):
         if period not in PERIODS:
@@ -496,9 +513,9 @@ class Community:
                 else 0
             )
             repeat = 0
-            if cfg["duplicate_limit"] and text.strip():
+            if cfg["duplicate_limit"] and (content := normalize(text).strip()):
                 # 只保留当前进程内的文本指纹，不保存正文。
-                fingerprint = hash(text.strip().casefold())
+                fingerprint = hash(content)
                 last, stamp, repeat = self.streaks.get((scope, uid), (None, 0, 0))
                 repeat = (
                     repeat + 1

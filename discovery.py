@@ -12,6 +12,7 @@ from pathlib import Path
 
 from .onebot import RANK, OneBot
 from .policy import SCOPE, group_scopes, resolve
+from .rules import actor_rule
 
 NUMBER = re.compile(r"[1-9][0-9]{0,11}")
 log = logging.getLogger(__name__)
@@ -128,22 +129,25 @@ class Directory:
             return self._result
 
     async def role(self, scope):
+        return await self.member_role(scope, int(scope.split(":")[0]))
+
+    async def member_role(self, scope, uid):
         call = self.calls.get(scope)
         if not call:
             return "unknown"
-        bot, gid = map(int, scope.split(":"))
+        gid = int(scope.split(":")[1])
         async with self._limit:
             try:
                 info = await query(
                     call,
                     "get_group_member_info",
                     group_id=gid,
-                    user_id=bot,
+                    user_id=uid,
                     no_cache=True,
                 )
                 if (
                     self.calls.get(scope) is call
-                    and str(info["user_id"]) == str(bot)
+                    and str(info["user_id"]) == str(uid)
                     and str(info["group_id"]) == str(gid)
                     and info["role"] in RANK
                 ):
@@ -151,6 +155,24 @@ class Directory:
             except (ConnectionError, LookupError, TypeError, ValueError) as exc:
                 log.debug("机器人群身份查询失败 %s", type(exc).__name__)
         return "unknown"
+
+    async def review_roles(self, scope, dests):
+        """明确点击后只查询群列表和成员身份。实际投递仍独立复核。"""
+        bot, gid = map(int, scope.split(":"))
+        await self.discover(force=True)
+
+        async def check(dest):
+            if bot not in self.bot_calls:
+                return "offline"
+            if scope not in self.calls:
+                return "missing_source"
+            if dest < 0:
+                return "joined" if f"{bot}:{-dest}" in self.calls else "missing"
+            if actor_rule(self.plugin.config, bot, gid, dest):
+                return "blocked"
+            return await self.member_role(scope, dest)
+
+        return dict(zip(dests, await asyncio.gather(*(check(dest) for dest in dests))))
 
     async def roles(self, scopes):
         if (

@@ -5,6 +5,8 @@ import secrets
 
 from .community import validate
 from .fixed import TEMPLATES, condition, normalize
+from .rule_checks import SCENES, action_text, conflict_hints, language_condition
+from .template_links import BEHAVIOR_FIELDS, attach, choose, receipt, update_plan
 
 
 def fixed(scene, action, *names, mode="template"):
@@ -57,7 +59,6 @@ PARTS = (
     "join_llm_rules",
 )
 CUSTOM_PARTS = (*PARTS, "words", "appeal")
-BEHAVIOR_FIELDS = ("flood", "window", "night", "duplicate_limit", "behavior_action")
 TEMPLATE_FIELDS = frozenset(
     (
         "group_rules",
@@ -70,12 +71,7 @@ TEMPLATE_FIELDS = frozenset(
 )
 
 
-def language_condition(rule):
-    # 相同描述即使处理方向不同，也须保留在先的规则。
-    return normalize(rule).split(":", 1)[1].strip()
-
-
-def quote(name, parts, scope, shared, draft, *, catalog=None):
+def quote(name, parts, scope, shared, draft, *, catalog=None, picks=None):
     """合并到当前表单，不写数据库，也不调用模型或协议端。"""
     if catalog is None:
         catalog = RULE_TEMPLATES
@@ -97,8 +93,8 @@ def quote(name, parts, scope, shared, draft, *, catalog=None):
     validate(draft, partial=True)
     original = shared | draft
     cfg = validate(original)
-    template = catalog[name]
-    patch, skipped = {}, []
+    template = choose(catalog[name], parts, picks)
+    patch, skipped, conflicts = {}, [], []
     added = 0
     if "public" in parts:
         if cfg["group_rules"].strip():
@@ -113,7 +109,8 @@ def quote(name, parts, scope, shared, draft, *, catalog=None):
             patch.update(template["behavior"])
             added += 1
     rows = cfg["fixed_rules"]
-    seen = {condition(row) for row in rows}
+    seen = {condition(row): row for row in rows if not row["enabled"]}
+    seen.update({condition(row): row for row in rows if row["enabled"]})
     additions = []
     for part in ("message", "join", "identity", "appeal"):
         if part not in parts:
@@ -126,16 +123,15 @@ def quote(name, parts, scope, shared, draft, *, catalog=None):
                     if row["mode"] == "template"
                     else row["value"]
                 )
-                scene = {
-                    "message": "群消息",
-                    "join": "入群",
-                    "card": "名片",
-                    "title": "头衔",
-                    "appeal": "申诉",
-                }[row["scene"]]
+                scene = SCENES[row["scene"]]
+                current = seen[key]
+                if action_text(current) != action_text(row):
+                    conflicts.append(
+                        f"{scene}「{label}」模板为{action_text(row)}，保留本群的{action_text(current)}。"
+                    )
                 skipped.append(f"{scene}已设置「{label}」")
                 continue
-            seen.add(key)
+            seen[key] = row
             additions.append(row.copy())
     if additions:
         if len(rows) + len(additions) > 48:
@@ -143,12 +139,12 @@ def quote(name, parts, scope, shared, draft, *, catalog=None):
         patch["fixed_rules"] = rows + additions
         added += len(additions)
     if "words" in parts:
-        words = {word.casefold() for word in cfg["words"]}
+        words = {normalize(word).strip() for word in cfg["words"]}
         new_words = []
         for word in template["words"]:
-            if word.casefold() not in words:
+            if (term := normalize(word).strip()) and term not in words:
                 new_words.append(word)
-                words.add(word.casefold())
+                words.add(term)
         if new_words:
             patch["words"] = cfg["words"] + new_words
             added += len(new_words)
@@ -158,13 +154,17 @@ def quote(name, parts, scope, shared, draft, *, catalog=None):
         if field not in parts:
             continue
         label = "群消息" if field == "llm_rules" else "入群"
-        existing = {language_condition(rule) for rule in cfg[field]}
+        existing = {language_condition(rule): rule[:2] for rule in cfg[field]}
         new = []
         for rule in template[field]:
             description = language_condition(rule)
             if description not in existing:
-                existing.add(description)
+                existing[description] = rule[:2]
                 new.append(rule)
+            elif existing[description] != rule[:2]:
+                conflicts.append(
+                    f"{label}模型规则「{description}」模板为{rule[:2]}，保留在先的{existing[description]}。"
+                )
         duplicates = len(template[field]) - len(new)
         if duplicates:
             skipped.append(f"{label}已有 {duplicates} 条相同描述的模型规则")
@@ -175,8 +175,21 @@ def quote(name, parts, scope, shared, draft, *, catalog=None):
                 )
             patch[field] = cfg[field] + new
             added += len(new)
-    validate(original | patch)
-    return dict(patch=patch, added=added, skipped=skipped)
+    updated = validate(original | patch)
+    if added:
+        previous = {item["text"] for item in conflict_hints(cfg)}
+        conflicts.extend(
+            item["text"]
+            for item in conflict_hints(updated)
+            if item["text"] not in previous
+        )
+    return dict(
+        patch=patch,
+        added=added,
+        skipped=skipped,
+        conflicts=conflicts,
+        receipt=receipt(name, catalog[name], cfg, patch),
+    )
 
 
 def extract(name, cfg):
@@ -237,6 +250,11 @@ class Library:
             db.execute("BEGIN")
             shared = self.checked(db, "*", body.get("shared_rev"))
             self.checked(db, scope, body.get("rev"))
+            if body.get("action") == "template_diff":
+                validate(body.get("values"), partial=True)
+                return update_plan(
+                    db, scope, self.catalog(db), validate(shared | body["values"]), body
+                )
             return quote(
                 body.get("template"),
                 body.get("parts"),
@@ -244,6 +262,7 @@ class Library:
                 shared,
                 body.get("values"),
                 catalog=self.catalog(db),
+                picks=body.get("picks"),
             )
 
     def create(self, scope, body):
@@ -273,6 +292,7 @@ class Library:
                 raise ValueError("内置模板只读，请复制后编辑")
             if previous not in catalog:
                 raise ValueError("模板已更改或删除，请刷新后重试")
+            template["family"] = catalog[previous].get("family", previous)
         elif len(catalog) - len(RULE_TEMPLATES) >= 30:
             raise ValueError("最多可保存 30 个自定义模板")
         name = template["name"]
@@ -324,18 +344,22 @@ class Library:
                         shared,
                         local,
                         catalog=catalog,
+                        picks=body.get("picks"),
                     )
                 except ValueError as exc:
                     raise ValueError(f"群 {scope} 无法引用，{exc}") from exc
                 patch = plan["patch"]
                 if patch:
                     changes.append((scope, rev + 1, json.dumps(local | patch)))
+                    if commit and plan["receipt"]["items"]:
+                        attach(db, scope, catalog, [plan["receipt"]])
                 cfg = validate(shared | local)
                 rows.append(
                     dict(
                         scope=scope,
                         added=plan["added"],
                         skipped=plan["skipped"],
+                        conflicts=plan["conflicts"],
                         fields=list(patch),
                         punish=cfg["punish"],
                         points=cfg["points_enabled"],

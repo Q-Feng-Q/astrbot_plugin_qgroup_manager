@@ -5,14 +5,16 @@ import sqlite3
 from contextlib import closing
 
 from .community import DEFAULT, check, fallback, resolve_fallback, validate
-from .delivery import has_review, review_mode
+from .delivery import destinations, has_review, review_mode
 from .discovery import Directory
 from .fixed import ACTIONS, TEMPLATES, explain, first
 from .notices import DEFAULTS as NOTICE_DEFAULTS
 from .notices import PRESETS, VARIABLES
 from .policy import group_scopes, resolve
 from .review import hard_join, join_fallback
+from .rule_checks import conflict_hints
 from .rule_templates import Library
+from .template_links import compare
 
 
 class Panel:
@@ -234,7 +236,8 @@ class Panel:
         check_config = {**p.config, "emergency_stop": False}
         daily = p.config.get("model_daily", 30)
         provider = p.config.get("fallback_provider", "")
-        with closing(sqlite3.connect(p.manager.path)) as db:
+        with closing(sqlite3.connect(p.manager.path)) as db, p.store.db() as community:
+            catalog = self.library.catalog(community)
             for scope, item in groups.items():
                 if scope == "*":
                     continue
@@ -258,29 +261,35 @@ class Panel:
                     AND result NOT IN ('pending','fallback') GROUP BY hit_layer""",
                     ids,
                 ).fetchall()
-                with p.store.db() as community:
-                    if hasattr(p, "monitor") and item["effective"]["review_role_watch"]:
-                        item["role_check"] = community.execute(
-                            "SELECT role,checked FROM role_checks WHERE scope=?",
-                            (scope,),
-                        ).fetchone()
-                    item["today_rules"] = community.execute(
-                        """SELECT coalesce(sum(hits),0) FROM rule_daily
-                        WHERE scope=? AND day=date('now','+8 hours')""",
+                item["sources"] = compare(community, scope, catalog, item["effective"])
+                if hasattr(p, "semantic"):
+                    reused = community.execute(
+                        "SELECT hits FROM model_reuse WHERE scope=? AND day=date('now','+8 hours')",
                         (scope,),
-                    ).fetchone()[0]
-                    if hasattr(p, "semantic"):
-                        item["models"] = community.execute(
-                            """SELECT day,purpose,count(*),sum(tokens)
-                            FROM model_calls WHERE scope=? GROUP BY day,purpose ORDER BY day DESC LIMIT 30""",
-                            (scope,),
-                        ).fetchall()
+                    ).fetchone()
+                    item["cache_hits"] = reused[0] if reused else 0
+                if hasattr(p, "monitor") and item["effective"]["review_role_watch"]:
+                    item["role_check"] = community.execute(
+                        "SELECT role,checked FROM role_checks WHERE scope=?",
+                        (scope,),
+                    ).fetchone()
+                item["today_rules"] = community.execute(
+                    """SELECT coalesce(sum(hits),0) FROM rule_daily
+                    WHERE scope=? AND day=date('now','+8 hours')""",
+                    (scope,),
+                ).fetchone()[0]
+                if hasattr(p, "semantic"):
+                    item["models"] = community.execute(
+                        """SELECT day,purpose,count(*),sum(tokens)
+                        FROM model_calls WHERE scope=? GROUP BY day,purpose ORDER BY day DESC LIMIT 30""",
+                        (scope,),
+                    ).fetchall()
         return dict(
             groups=groups,
             defaults=DEFAULT,
             notice_fields=list(NOTICE_DEFAULTS),
             templates=TEMPLATES,
-            rule_templates=self.library.catalog(),
+            rule_templates=catalog,
             notice_templates=PRESETS,
             notice_variables=VARIABLES,
             stop=p.config.get("emergency_stop", True) is not False,
@@ -296,6 +305,54 @@ class Panel:
                 ),
             ),
         )
+
+    async def review_status(self, scope, body):
+        """查询指定接收位置最近一次审核通知结果。无消息正文或审批编号。"""
+        bot, gid = map(int, scope.split(":"))
+        data = body.get("values")
+        if not isinstance(data, dict) or data.keys() - {
+            "review_group",
+            "review_mode",
+            "review_users",
+        }:
+            raise ValueError("审核接收位置无效")
+        cfg = validate(data)
+        if str(bot) in cfg["review_users"]:
+            raise ValueError("不能将机器人自身设为审核 QQ")
+        targets = sorted(destinations(cfg, bot, gid))
+        roles = {}
+        if targets and body.get("check") is True:
+            roles = await self.directory.review_roles(scope, targets)
+            if scope not in group_scopes(self.plugin.config)[0]:
+                raise ValueError("群管理范围已变化")
+        rows = []
+        with closing(sqlite3.connect(self.plugin.manager.path)) as db:
+            last = {
+                (kind, target): (created, status)
+                for kind, target, created, status in db.execute(
+                    """SELECT rule_id,target,created,result FROM audit WHERE id IN (
+                SELECT max(id) FROM audit WHERE bot=? AND gid=? AND operation='notify'
+                AND rule_id IN ('review_group','review_user') GROUP BY rule_id,target)""",
+                    (bot, gid),
+                )
+            }
+        for dest in targets:
+            kind = "review_group" if dest < 0 else "review_user"
+            rows.append(
+                dict(dest=dest, role=roles.get(dest), last=last.get((kind, abs(dest))))
+            )
+        return dict(rows=rows)
+
+    def template_result(self, result):
+        states = {}
+        with self.plugin.store.db() as db:
+            groups = set(group_scopes(self.plugin.config)[0])
+            for (key,) in db.execute("SELECT DISTINCT scope FROM template_links"):
+                if key in groups:
+                    states[key] = compare(
+                        db, key, result["rule_templates"], self.plugin.store.config(key)
+                    )
+        return {**result, "source_states": states}
 
     async def action(self, body):
         p = self.plugin
@@ -332,18 +389,34 @@ class Panel:
 
             scopes = group_scopes(p.config)[0] if scope == "*" else [scope]
             return await asyncio.to_thread(report, p.store, scopes, body.get("days", 7))
+        if action == "review_status" and scope != "*":
+            try:
+                return await self.review_status(scope, body)
+            except ValueError as error:
+                return {"error": str(error)}
+        if action == "rule_check":
+            try:
+                validate(body.get("values"), partial=True)
+                return dict(
+                    issues=conflict_hints(
+                        validate((p.store.current("*")[1] if scope!="*" else {}) | body["values"])
+                    )
+                )
+            except ValueError as error:
+                return {"error": str(error)}
         if action in ("save_template", "remove_template"):
             if scope != "*":
                 return {"error": "请在通用模板库中管理模板"}
             try:
                 if action == "save_template":
-                    return self.library.save(body)
-                return self.library.remove(body.get("template"))
+                    return self.template_result(self.library.save(body))
+                return self.template_result(self.library.remove(body.get("template")))
             except ValueError as error:
                 return {"error": str(error)}
         if action in (
             "create_template",
             "quote_template",
+            "template_diff",
             "batch_preview",
             "batch_apply",
         ):
@@ -351,8 +424,8 @@ class Panel:
                 return {"error": "请先进入具体群聊的设置"}
             try:
                 if action == "create_template":
-                    return self.library.create(scope, body)
-                if action == "quote_template":
+                    return self.template_result(self.library.create(scope, body))
+                if action in ("quote_template", "template_diff"):
                     return self.library.preview(scope, body)
                 targets = body.get("targets")
                 if (
@@ -403,7 +476,13 @@ class Panel:
             return await self.sync(body.get("force") is True)
         elif action == "save":
             try:
-                p.store.save(scope, body["rev"], body["values"])
+                p.store.save(
+                    scope,
+                    body["rev"],
+                    body["values"],
+                    sources=body.get("sources"),
+                    shared_rev=body.get("shared_rev"),
+                )
             except ValueError as error:
                 return {"error": str(error)}
         elif action == "test":

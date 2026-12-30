@@ -80,12 +80,30 @@ SCOPES = ("message", "join", "card", "title", "appeal")
 ACTIONS = {"allow": "放行", "deny": "拒绝", "human": "人工复核"}
 
 
+_INVISIBLE = dict.fromkeys(map(ord, "\u200b\u200c\u200d\ufeff"))
+
+
+def clean_text(text):
+    return unicodedata.normalize("NFKC", text.translate(_INVISIBLE))
+
+
 def normalize(text):
-    return (
-        unicodedata.normalize("NFKC", text)
-        .casefold()
-        .translate(dict.fromkeys(map(ord, "\u200b\u200c\u200d\ufeff")))
-    )
+    return clean_text(text).casefold()
+
+
+def match_word(terms, text):
+    """拒绝词、预筛词共用匹配口径。精确放行名单单独校验。"""
+    if not terms:
+        return None
+    content = normalize(text)
+    for term in terms:
+        if (
+            isinstance(term, str)
+            and (key := normalize(term).strip())
+            and key in content
+        ):
+            return term
+    return None
 
 
 def condition(row):

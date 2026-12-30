@@ -55,10 +55,10 @@ def message_label(cfg, reason):
 
 def candidate_skipped(config, scope, cfg, scene, text):
     """符合预筛和模型配置的候选量，不推测额度、并发冷却或实际节省的 Token。"""
-    from .semantics import candidate, excerpt
+    from .semantics import candidate, daily_budget, excerpt
 
     rules = cfg["llm_rules" if scene == "message" else scene + "_llm_rules"]
-    budget = config.get("model_daily", 30)
+    budget = daily_budget(config, cfg)
     provider = config.get("fallback_provider")
     return bool(
         cfg[scene + "_model"]

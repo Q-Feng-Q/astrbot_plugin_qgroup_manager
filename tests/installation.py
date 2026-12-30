@@ -143,10 +143,17 @@ async def check_group_management(ctx, request, legacy):
             action="save",
             scope=a,
             rev=current["rev"],
+            shared_rev=result["data"]["groups"]["*"]["rev"],
+            sources=[quoted["data"]["receipt"]],
             values=current["values"] | updates | {"welcome": "欢迎 {提及}\n{群规}"},
         )
     )
     assert per_group["status"] == "ok"
+    source = per_group["data"]["groups"][a]["sources"][0]
+    assert source["template"] == "general" and source["updates"] == 0
+    assert len(source["fixed"]) == 6
+    assert per_group["data"]["groups"][a]["effective"]["model_limit"] == -1
+    assert per_group["data"]["groups"][a]["cache_hits"] == 0
     if not legacy:
         assert plugin.store.config(a)["notice_cooldown"] == 25
         assert plugin.store.config(a)["words"] == ["保留已有规则"]

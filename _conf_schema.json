@@ -97,7 +97,7 @@
   "model_daily": {
     "type": "int",
     "default": 30,
-    "description": "每群每日模型调用上限，0 关闭，每人间隔15秒"
+    "description": "每群每日模型调用上限，0 关闭，每人间隔 15 秒。可在群管理中降低单群上限。"
   },
   "semantic_triggers": {
     "type": "list",
