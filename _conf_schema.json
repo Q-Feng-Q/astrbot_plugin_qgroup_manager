@@ -1,11 +1,11 @@
 {
   "emergency_stop": {
-    "description": "紧急停止全部管理操作",
+    "description": "全局急停。可在「Q群管理 → 运行设置」选择模拟运行或正式运行来解除。",
     "type": "bool",
     "default": true
   },
   "dry_run": {
-    "description": "全局强制模拟（开启后所有群只模拟）",
+    "description": "全局强制模拟。可在面板「运行设置」切换。模拟仍可能调用模型并记录发言。",
     "type": "bool",
     "default": true
   },
@@ -45,7 +45,7 @@
     "default": []
   },
   "fallback_provider": {
-    "description": "模型供应商。留空关闭模型请求。用于指令建议和已授权群的规则判断。",
+    "description": "全局文本模型，也可在「Q群管理 → 运行设置」选择已加载的模型。留空关闭模型请求。用于指令建议和已授权群的规则判断。",
     "_special": "select_provider",
     "type": "string",
     "default": ""
@@ -73,7 +73,7 @@
   "auto_groups": {
     "type": "list",
     "default": [],
-    "description": "授权自动处罚、入群处理及群通知的范围，机器人QQ:群号。须同时在面板配置具体规则。"
+    "description": "可在运行设置逐群授权。自动处罚、入群处理及群通知的范围，机器人QQ:群号。须同时在面板配置具体规则。"
   },
   "private_bots": {
     "type": "list",
@@ -83,7 +83,7 @@
   "message_groups": {
     "type": "list",
     "default": [],
-    "description": "引用撤回和精华管理范围，机器人QQ:群号"
+    "description": "运行设置中的「撤回与精华」，每项为 机器人QQ:群号。自动撤回还需开启自动操作与处罚。"
   },
   "tool_groups": {
     "type": "list",
@@ -103,7 +103,7 @@
   "semantic_triggers": {
     "type": "list",
     "default": [],
-    "description": "AI 辅助预筛词，每行一个，留空仅检查打开“检查全部文本”的群"
+    "description": "可在运行设置中添加群消息预筛词，每行一个，留空仅检查打开「检查全部文本」的群"
   },
   "asset_root": {
     "type": "string",

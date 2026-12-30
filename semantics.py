@@ -43,18 +43,32 @@ def trigger_terms(config):
     return [w for w in terms if isinstance(w, str) and clean_text(w).strip()]
 
 
-def provider_loaded(context, provider):
-    """只读 AstrBot 已加载的文本模型目录。无法读取时保持未知，不做连通性测试。"""
+def provider_catalog(context):
+    """读取已加载文本模型的公开元数据，隔离单个异常项，不连接供应商。"""
     getter = getattr(context, "get_all_providers", None)
-    if not provider or not callable(getter):
+    if not callable(getter):
         return None
     try:
         entries = getter()
-        if not isinstance(entries, (tuple, list)):
-            return None
-        return any(item.meta().id == provider for item in entries)
     except Exception:
         return None
+    if not isinstance(entries, (tuple, list)):
+        return None
+    catalog = {}
+    for item in entries:
+        try:
+            meta = item.meta()
+            key = meta.id
+            if isinstance(key, str) and key and key == key.strip():
+                catalog[key] = getattr(meta, "model", "") or ""
+        except Exception:
+            continue
+    return catalog
+
+
+def provider_loaded(context, provider):
+    catalog = provider_catalog(context) if provider else None
+    return None if catalog is None else provider in catalog
 
 
 def candidate(config, scope, text, all_text=False):

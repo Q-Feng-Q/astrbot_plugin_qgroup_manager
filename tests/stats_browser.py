@@ -122,6 +122,8 @@ def exercise(folder):
                 "app.js",
                 "stats.js",
                 "drafts.js",
+                "runtime.js",
+                "runtime.css",
                 "logo.png",
             ):
                 route.fulfill(path=str(STATS / name))

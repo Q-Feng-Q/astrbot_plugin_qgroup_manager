@@ -1,3 +1,4 @@
+import {createRuntime} from './runtime.js'
 import {createDashboard} from './stats.js'
 import {createDraftPanel, reconcile, trackDraft} from './drafts.js'
 
@@ -7,6 +8,7 @@ function node(tag,text='',cls=''){
  const e=document.createElement(tag);e.className=cls;e.textContent=text;return e
 }
 const paths={
+ pause:'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M9 8v8m6-8v8',play:'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M10 8l6 4-6 4z',
  download:'M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5',
  send:'M21 3 3 10l7 3 3 8 8-18zm-11 10L21 3',
  calendar:'M4 5h16v16H4z M4 10h16M8 3v4m8-4v4M8 14h2m4 0h2m-8 3h2',
@@ -79,7 +81,7 @@ const sections=['入群规则','内容审核','审核通知','群管理']
 const modeOptions={current:'本群',custom:'指定群',none:'不发群聊'}
 choices.review_mode={...modeOptions,auto:'自动判断'}
 const hints={fuse_limit:'同群一分钟内最多 1 至 3 次消息处罚。超出后暂停消息撤回和禁言，并通知审核会话。',fuse_minutes:'1 至 60 分钟，到期自动恢复。',card_default:'放行只允许本次名片修改，仍须通过权限校验。',title_default:'放行只通过内容检查，不代替高风险审批。',appeal_default:'放行表示受理后转交管理员，不自动解禁。',command_default:'放行仅提示标准命令，不直接执行。',message_default:'拒绝会按处罚设置处理。',join_default:'放行会尝试同意申请，请谨慎设置。',llm_all:'关闭时仅检查含预筛词的群消息。开启后检查所有未命中硬规则的文本，可能增加模型费用与审核通知。',llm_rules:'每行一条，最多 12 条。允许则放行，拒绝按消息防护设置处理。',join_llm_rules:'仅规则优先模式生效。允许仍需满足等级门槛，拒绝将直接拒绝申请。',review_group:'请输入一个独立的管理群号，机器人需要加入该群。',review_users:'每行一个 QQ 号，最多 20 人。仅向原群群主和管理员私发。',builtin:'识别常见的引流与刷单广告',words:'每行一个，命中任意一项触发',exempt:'每行一个 QQ 号，跳过消息检查',flood:'窗口内达到此数量判定刷屏，0 关闭',window:'刷屏计数的时间范围，单位秒',night:'北京时间，支持跨日。留空关闭',punish:'需同时开放本群自动操作权限',join_mode:'优先匹配拒绝词，再核对通过回答',report_at:'北京时间，留空不推送',recall:'需单独开放消息管理权限'}
-const names={paused:'处罚暂停中',tripped:'已触发熔断',repeated:'重复发言',confirmed:'已确认',content:'内容规则',default:'默认方式',selected:'已选择',unmatched:'规则未匹配',allow:'放行',deny:'拒绝',dismissed:'判定正常',notify:'审核通知',review_group:'审核群',review_user:'审核私聊',unconfigured:'未配置接收人',fixed:'硬规则',llm:'模型判断',human:'人工审批',mute:'禁言',release:'解禁',join:'入群审核',member:'查询成员',card:'修改名片',lock:'全群禁言',unlock:'解除全群禁言',kick:'踢出成员',blacklist:'拉黑',promote:'设管理员',demote:'取消管理员',notice:'发公告',everyone:'提醒全体',title:'设置头衔',query:'信息查询',review:'人工复核',authorized:'权限通过',hierarchy:'权限不足',verb:'指令识别',message:'消息分析',join_review:'入群审核',simulation:'模拟运行',waiting:'待审批',success:'已完成',simulated:'模拟通过',pending:'执行中',unconfirmed:'待核实',failed:'失败',ignored:'已忽略',expired:'已过期',skipped:'已跳过',blocked:'已拦截',rejected:'已拒绝',suggested:'已建议',observed:'仅记录',word:'命中违禁词',flood:'触发刷屏限制',clear:'未命中',night:'宵禁时段',builtin:'命中广告词',manual:'转人工审核',pass:'通过',reject:'拒绝',exempt:'免检',ignore:'忽略',limited:'已限流',counting:'累计中',protected:'受保护',semantic:'语义判断',no_match:'未匹配',invalid:'参数无效',disabled:'未启用',emergency:'急停',ambiguous:'成员重名',rename:'修改群名',upload:'上传群文件',cleanup:'清理成员',recall:'批量撤回',like:'点赞',poke:'戳一戳',unknown:'待核实'}
+const names={runtime_settings:'运行设置',update_runtime:'更新全局设置',update_access:'更新本群授权',paused:'处罚暂停中',tripped:'已触发熔断',repeated:'重复发言',confirmed:'已确认',content:'内容规则',default:'默认方式',selected:'已选择',unmatched:'规则未匹配',allow:'放行',deny:'拒绝',dismissed:'判定正常',notify:'审核通知',review_group:'审核群',review_user:'审核私聊',unconfigured:'未配置接收人',fixed:'硬规则',llm:'模型判断',human:'人工审批',mute:'禁言',release:'解禁',join:'入群审核',member:'查询成员',card:'修改名片',lock:'全群禁言',unlock:'解除全群禁言',kick:'踢出成员',blacklist:'拉黑',promote:'设管理员',demote:'取消管理员',notice:'发公告',everyone:'提醒全体',title:'设置头衔',query:'信息查询',review:'人工复核',authorized:'权限通过',hierarchy:'权限不足',verb:'指令识别',message:'消息分析',join_review:'入群审核',simulation:'模拟运行',waiting:'待审批',success:'已完成',simulated:'模拟通过',pending:'执行中',unconfirmed:'待核实',failed:'失败',ignored:'已忽略',expired:'已过期',skipped:'已跳过',blocked:'已拦截',rejected:'已拒绝',suggested:'已建议',observed:'仅记录',word:'命中违禁词',flood:'触发刷屏限制',clear:'未命中',night:'宵禁时段',builtin:'命中广告词',manual:'转人工审核',pass:'通过',reject:'拒绝',exempt:'免检',ignore:'忽略',limited:'已限流',counting:'累计中',protected:'受保护',semantic:'语义判断',no_match:'未匹配',invalid:'参数无效',disabled:'未启用',emergency:'急停',ambiguous:'成员重名',rename:'修改群名',upload:'上传群文件',cleanup:'清理成员',recall:'批量撤回',like:'点赞',poke:'戳一戳',unknown:'待核实'}
 Object.assign(names,{stats_switch:'群聊统计开关',stats_on:'开启统计',stats_off:'关闭统计',stats_share:'发送统计图',stats_image:'群聊统计图',model_access:'本群模型授权',grant_model:'授权本群',revoke_model:'撤销授权',management:'群聊管理',enable:'开启管理',disable:'关闭管理'})
 Object.assign(hints,{
  points_enabled:'开启后用积分决定是否处罚，替代一分钟内的触发次数。自动处罚、限流和熔断仍生效。',
@@ -99,7 +101,7 @@ const selected=()=>scope==='*'?keys():[scope]
 const groupName=k=>k==='*'?'默认模板':state.groups[k].name||'群 '+k.split(':')[1]
 function pair(a,b){const e=node('div');e.append(node('b',a),node('small',b));return e}
 function group(k){
- const e=node('div','','pair'), [bot,gid]=k.split(':')
+ const e=node('div','','pair'), [,gid]=k.split(':')
  e.append(node('div',Array.from(groupName(k))[0],'avatar '+['','purple','green','amber'][keys().indexOf(k)%4]),pair(groupName(k),gid));return e
 }
 let trialId=0
@@ -211,6 +213,13 @@ function records(root,limit){
  table(root,['时间','群组','操作人','操作','目标','判定','结果'],data.map(([k,t,u,v,act,r,out])=>[local(t),groupName(k),u===-1?'面板':u||'系统',tr(act),v||'—',tr(r),result(out)]))
 }
 const roleNames={owner:'群主',admin:'管理员',member:'普通成员',unknown:'身份待核实'}
+function updateGroupRole(){
+ if(page!=='settings'||scope==='*')return
+ const [bot,gid]=scope.split(':'),role=roleNames[roles[scope]]||'身份待核实'
+ $('sub').textContent='群号 '+gid+'　·　机器人 '+bot+'　·　'+role
+ const label=$('currentRobotRole')
+ if(label)label.textContent='当前机器人 QQ '+bot+' · '+role
+}
 const perPage=8
 let directory={entries:{},bots:{}},roles={},loadingRoles=new Set(),scanning=false,scanError='',offset=0,locate=''
 const groupLabel=k=>directory.entries[k]||state.groups[k]?.name||'未命名群'
@@ -248,6 +257,7 @@ async function scan(force){
    if(page==='dashboard'&&!dialog.open)statsPage.draw()
    if(page==='settings'&&scope!=='*'){
     $('title').textContent=groupName(scope)
+     updateGroupRole();loadRoles([scope])
     if($('routeChoices'))reviewChoices()
    }
   }
@@ -258,8 +268,9 @@ async function loadRoles(batch){
  const wanted=batch.filter(k=>Object.hasOwn(directory.entries,k)&&!roles[k]&&!current.has(k))
  if(!wanted.length||scanning)return
  for(const k of wanted)current.add(k)
- let result={}
- try{result=await api.apiPost('action',{action:'roles',scope:'*',scopes:wanted})}catch{}
+ let result
+ try{result=await api.apiPost('action',{action:'roles',scope:'*',scopes:wanted})}
+ catch{result=null} // 单次查询失败时标为待核实，重新发现群聊后再检查。
  if(current!==loadingRoles)return
  for(const k of wanted){
   current.delete(k)
@@ -267,6 +278,7 @@ async function loadRoles(batch){
  }
  if(!$('directory').hidden)drawDirectory()
  else if(page==='home')home()
+ else if(page==='settings')updateGroupRole()
 }
 function drawDirectory(){
  accounts()
@@ -400,7 +412,7 @@ function onboarding(root){
  const steps=node('ol','','setup-steps')
  for(const [title,tip,example] of [
   ['选择机器人','在上方找到目标群，核对机器人 QQ 和群内身份，同一群只选一个账号。','开启管理'],
-  ['检查机器人范围','确认目标机器人的插件列表允许使用本插件。先保留全局模拟，再按需解除急停。','dry_run = true'],
+  ['检查机器人范围','确认目标机器人的插件列表允许使用本插件。点击顶栏「运行设置」选择模拟或正式运行。','运行设置'],
   ['验证指令和规则','在 QQ 中实际选择机器人并发送状态指令，确认显示模拟。','@机器人 状态']
  ]){
   const step=node('li')
@@ -410,15 +422,16 @@ function onboarding(root){
  actions.append(node('span','可先整理模板，开启群聊管理后在群设置中引用。'),button('通用模板库',()=>change('*','library')))
  start.append(steps,actions);root.append(start)
 }
-function issues(k){
+function groupIssues(k){
  const g=state.groups[k], c=g.checks||{}, v=g.effective, notes=[]
  if(g.role_check&&!['owner','admin'].includes(g.role_check[0]))notes.push('最近一次巡检发现机器人的群管理权限需要核实。')
- if((v.review_reminder||v.review_role_watch||v.points_enabled)&&!c.auto)notes.push('本群未加入 auto_groups，积分和自动提醒暂不生效。')
+ if((v.review_reminder||v.review_role_watch||v.points_enabled)&&!c.auto)notes.push('本群尚未授权自动操作，积分和自动提醒暂不生效。')
  if((v.review_reminder||v.review_role_watch||v.points_enabled)&&!hasRoute(k))notes.push('请先配置接收临期提醒、权限告警或积分复核的审核会话。')
  if(v.points_enabled&&!v.message_human)notes.push('群消息人工复核已关闭，达到复核积分后将暂缓本次处理。')
  if(c.policy==='conflict')notes.push('同一群配置了多个主账号，请在群聊管理中只保留一个。')
  if(c.policy==='invalid')notes.push('管理配置无效，请检查 enabled_groups、max_seconds 和 overrides。')
- if(!c.auto&&(v.join_mode!=='off'||v.punish||Object.keys(noticeKinds).some(k=>noticeActive(v,k))||v.report_at))notes.push('已配置自动功能，但本群未加入 auto_groups。')
+ if(!c.auto&&(v.join_mode!=='off'||v.punish||Object.keys(noticeKinds).some(k=>noticeActive(v,k))||v.report_at))notes.push('请在「运行设置」中为本群开启自动操作（auto_groups）。')
+ if(v.punish&&v.recall&&!c.messages)notes.push('已设置处罚时撤回，但本群尚未授权「撤回与精华」。')
  if(!hasRoute(k)&&(v.join_result_notice||v.join_mode==='manual'||v.behavior_action==='human'||v.fixed_rules?.some(r=>r.enabled&&r.action==='human')))notes.push('请启用本群、指定群或私聊审核通知。')
  return notes
 }
@@ -432,13 +445,13 @@ function showChecks(initial){
   const add=(title,mode,detail,tone='gray',go)=>{
    const row=node('div','','check-row')
    row.append(pair(title,detail),node('span',mode,'pill '+tone))
-  if(go){
-   const edit=button('设置',()=>{dialog.close();openSection(k,go)},'link')
-   edit.setAttribute('aria-label','设置'+title);row.append(edit)
-  }
+    if(go){
+     const edit=button('设置',()=>{dialog.close();return typeof go==='function'?go():openSection(k,go)},'link')
+     edit.setAttribute('aria-label','设置'+title);row.append(edit)
+    }
    list.append(row)
   }
-  const blocked=issues(k)
+  const blocked=groupIssues(k)
   if(v.review_role_watch){
    const [role,stamp]=g.role_check||[]
    const title=({offline:'连接不可用',missing:'未发现群聊'})[role]||roleNames[role]||'等待检查'
@@ -447,12 +460,15 @@ function showChecks(initial){
   for(const note of blocked)list.append(node('div',note,'check-warning'))
   const paused=c.policy!=='enabled'||state.stop
   add('管理指令',paused?'已暂停':!global.commands?'关闭':c.message_simulated?'禁言模拟':'已开放',
-   state.stop?'全局急停中。需要演练时请保留模拟，先在插件配置解除急停。':
-   paused?'请先修复管理范围或授权配置。':!global.commands?'commands_enabled 已关闭，统计与自动规则独立运行。':'实际执行仍需对应操作授权和 QQ 群权限。',paused?'red':!global.commands?'gray':c.message_simulated?'amber':'green')
+   state.stop?'全局急停中。可在顶栏「运行设置」选择模拟或正式运行。':
+    paused?'请先修复管理范围或授权配置。':!global.commands?'群管理指令已关闭，统计与自动规则独立运行。':'实际执行仍需对应操作授权和 QQ 群权限。',paused?'red':!global.commands?'gray':c.message_simulated?'amber':'green',()=>runtime.open(k))
+  const granted=[c.auto&&'自动操作',c.semantic&&'模型判断',c.messages&&'撤回与精华'].filter(Boolean)
+  add('本群授权',granted.length+' / 3',granted.length?'已授权 '+granted.join('、')+'。':'按需单独授予权限，开启管理不会自动授权。',granted.length?'green':'gray',()=>runtime.open(k,'access'))
   const total=v.fixed_rules.filter(r=>r.enabled).length
   add('固定规则',total+' 条启用','优先检查已有硬规则，再按列表顺序匹配首条启用的规则。',total?'green':'gray','固定规则')
-  const issues=modelProblems(k,v,'message')
-  add('群消息 LLM',issues[0]?.name||'已配置',issues.map(i=>i.reason).join(' ')||'每天最多 '+dailyLimit(v)+' 次。模拟模式下也可能消耗额度。',issues.length?'amber':'green','消息风控')
+  const modelIssues=modelProblems(k,v,'message')
+  const modelSetup=!global.provider||global.provider_loaded===false||!c.semantic||!global.budget||(!global.triggers&&!v.llm_all)
+  add('群消息 LLM',modelIssues[0]?.name||'已配置',modelIssues.map(i=>i.reason).join(' ')||'每天最多 '+dailyLimit(v)+' 次。模拟模式下也可能消耗额度。',modelIssues.length?'amber':'green',modelSetup?()=>runtime.open(k,'provider'):'内容审核')
   const pending=paused||!c.auto||c.join_simulated
   add('入群审核',v.join_mode==='off'?'关闭':pending?'不执行':v.join_mode==='rules'?'规则优先':'人工审核',
     v.join_mode==='off'?'申请保留在 QQ 处理。':!c.auto?'本群缺少自动操作授权。':pending?'当前不会自动通过、拒绝或投递入群申请。':'入群申请仍受本群等级和次数限制。',v.join_mode==='off'?'gray':pending?'amber':'green','入群规则')
@@ -475,6 +491,7 @@ function todayBoard(k){
 }
 function home(){
  const root=$('home');root.replaceChildren()
+ if(state.stop||state.simulate)root.append(runtime.banner(state))
  const invalid=state.checks?.invalid||[]
  if(invalid.length){
   const warning=node('div','','check-warning')
@@ -513,7 +530,7 @@ function home(){
  }
  const split=node('div','','split'),groups=box('管理群组'),quick=box('常用操作')
  const target=scope==='*'?keys()[0]:scope
- const needs=selected().filter(k=>issues(k).length)
+ const needs=selected().filter(k=>groupIssues(k).length)
  const inspect=button('配置检查',()=>showChecks(needs[0]||target),'check-btn')
  inspect.prepend(icon('review'))
  if(needs.length)inspect.append(node('span',needs.length,'badge'))
@@ -1080,9 +1097,9 @@ function modelProblems(k,v,scene){
  const g=state.groups[k],c=g.checks,checks=state.checks,issues=[]
  const add=(name,reason)=>issues.push({name,reason})
  if(!c.semantic)add('未授权','在「LLM 判断」下点击「授权本群」，核对机器人和群号后确认。')
- if(!checks.provider)add('未选模型','在 AstrBot 的本插件配置中选择「模型供应商」（fallback_provider）。')
+ if(!checks.provider)add('未选模型','点「选择模型」设置全局文本模型（fallback_provider）。')
  else if(checks.provider_loaded===false)add('模型未加载','在 AstrBot 中启用所选的文本模型，或重新选择插件的模型供应商。')
- if(!checks.budget)add('全局额度为 0','插件配置中的每日模型上限（model_daily）须大于 0。')
+ if(!checks.budget)add('全局额度为 0','「运行设置」中的每日模型上限（model_daily）须大于 0。')
  else if(!dailyLimit(v))add('本群额度为 0','到「群管理」调整本群每日请求次数，保存后生效。')
  else if(usedToday(g)>=dailyLimit(v))add('今日额度用尽','模型额度按北京时间每日零点重置。')
  if(state.stop)add('全局急停','插件处于急停状态，所有群都暂停调用。')
@@ -1100,10 +1117,10 @@ function modelProblems(k,v,scene){
  }else{
   if(scene==='join'){
    if(v.join_mode!=='rules')add('未使用入群规则','入群审核选择「规则优先」才会判断入群回答。')
-   if(!c.auto)add('入群操作未授权','入群处理还需单独配置自动操作授权（auto_groups）。')
+   if(!c.auto)add('入群操作未授权','请在「运行设置」为本群开启自动操作（auto_groups）。')
    if(c.join_simulated)add('入群模拟中','模拟模式下不处理真实入群申请。')
   }else if(scene==='message'){
-   if(!checks.triggers&&!v.llm_all)add('未设置预筛词','请在插件配置中设置预筛词（semantic_triggers），或按需开启「检查全部文本」。')
+   if(!checks.triggers&&!v.llm_all)add('未设置预筛词','请在「运行设置」中添加群消息预筛词（semantic_triggers），或按需开启「检查全部文本」。')
   }else if(!v[scene+'_enabled'])add('场景已关闭','请先启用本场景的内容检查。')
   if(!v[scene+'_model'])add('模型判断已关闭','此场景已关闭 LLM 判断。')
   const key=scene==='message'?'llm_rules':scene+'_llm_rules'
@@ -1173,10 +1190,16 @@ function modelAccess(scene=''){
  area.dataset.scene=scene
  const line=node('div','','access-line'),label=node('b'),action=button('',()=>changeAccess(current,scene),'link')
  const desc=node('p'),more=node('details','','access-more'),summary=node('summary'),list=node('ul')
- line.append(label,action);more.append(summary,list);area.append(line,desc,more)
+ const choose=button(state.checks.provider?'更换模型':'选择模型',()=>runtime.open(current,'provider'),'link model-picker')
+ line.append(label,choose,action);more.append(summary,list);area.append(line,desc,more)
+ if(scene==='message'&&!state.checks.triggers){
+  const trigger=button('设置预筛词',()=>runtime.open(current,'triggers'),'link model-picker')
+  area.append(trigger);trigger.hidden=!!setting('llm_all');area.trigger=trigger
+ }
  area.refresh=()=>{
   const allowed=state.groups[current].checks.semantic,blocker=accessBlocker(current)
-  const reasons=modelProblems(current,config(),scene)
+  if(area.trigger)area.trigger.hidden=!!setting('llm_all')
+   const reasons=modelProblems(current,config(),scene)
   if(!allowed)reasons.shift()
   area.dataset.authorized=String(allowed)
   area.dataset.ready=String(allowed&&!reasons.length)
@@ -1325,7 +1348,7 @@ function contentView(left,right){
  ])
  score.querySelector('.fold-body').append(field('notice_cooldown','警告合并间隔（秒）'),points)
  const punish=card('处罚与群内提醒','notices',flag('punish','自动处罚','需要机器人具有管理员权限及本群自动操作授权。',[
-  field('repeat','一分钟内触发次数','达到次数后处罚。'),field('seconds','禁言秒数'),field('recall','尝试撤回原消息'),
+   field('repeat','一分钟内触发次数','达到次数后处罚。'),field('seconds','禁言秒数'),field('recall','尝试撤回原消息','还需在「运行设置」开启本群的「撤回与精华」。'),
   field('escalate'),fold('处罚频率限制','避免短时间内连续处罚',field('fuse_limit'),field('fuse_minutes'))
  ]),noticeEditor('warning_notice'),noticeEditor('penalty_notice'),
   score)
@@ -1356,15 +1379,16 @@ function overview(){
  const controls=!(content||eligible)?'未配置':global||(g.paused_until>Date.now()/1000?'处罚暂停':c.message_simulated?'模拟':!c.auto?'自动操作未授权':v.punish?'可处罚':'不自动处罚')
  root.replaceChildren()
  const add=(label,value,sectionName,ok,detail,open)=>{
-  const line=button('',open||(()=>openSection(scope,sectionName)),'live-item')
+  const recovery=['全局急停','模拟','未授权','自动操作未授权'].includes(value)
+   const line=button('',open||(recovery?()=>runtime.open(scope,state.stop||state.simulate?'':'access'):()=>openSection(scope,sectionName)),'live-item')
   line.classList.add(ok?'ok':['关闭','未配置','不推送','已关闭'].includes(value)?'off':'warn')
   line.append(node('i'),node('span',label),node('b',value))
-  line.title=detail||label+' · '+value;line.setAttribute('aria-label','已保存的'+label+'状态 · '+value)
+  line.title=recovery?'点击打开运行设置':detail||label+' · '+value;line.setAttribute('aria-label','已保存的'+label+'状态 · '+value)
   root.append(line)
  }
  add('入群',join,'入群规则',!live(c.join_simulated)&&v.join_mode!=='off')
  add('群消息',controls,'内容审核',!!(content||eligible)&&!pause&&!(g.paused_until>Date.now()/1000))
- add('模型',model,'群管理',model.endsWith(' 次'),'入群、群消息、名片、头衔和申诉共用本群每日额度')
+ add('模型',model,'群管理',model.endsWith(' 次'),'点击选择文本模型或设置本群模型授权',()=>runtime.open(scope,'provider'))
  add('审核通知',delivering==='不推送'?delivering:global||(state.simulate?'模拟':delivering),'审核通知',
   !global&&!state.simulate&&delivering!=='不推送','已配置 '+delivering+'，具体投递还需场景授权和接收人权限')
  add('发言统计',!v.stats?'关闭':global?'已暂停':(g.today_speech??0).toLocaleString('zh-CN')+' 条',
@@ -1477,6 +1501,7 @@ function routingView(left,right){
  reviewChoices()
 }
 function groupManagement(left,right){
+ const role=hint('');role.id='currentRobotRole'
  const rules=field('group_rules','公开群规','欢迎语可插入「群规」变量，最多 300 字。')
  const use=button('使用通用群规',()=>{
   const text=$('field-group_rules')
@@ -1493,9 +1518,10 @@ function groupManagement(left,right){
     field('milestone','每日里程碑间隔','填 0 关闭。'))
   ])))
  right.append(modelSettings(),card('管理指令','settings',
+   button('运行设置与本群授权',()=>runtime.open(scope,'access'),'link'),
   field('votes','投票门槛','填 0 关闭。'),
   fold('无法识别的管理指令','仅辅助识别，所有操作都要校验权限。',fallbackFields('command'))),
-  card('机器人权限','users',hint('当前机器人 QQ '+scope.split(':')[0]+' · '+(roleNames[roles[scope]]||'身份待核实')),
+  card('机器人权限','users',role,
    button('查看权限与配置',()=>showChecks(scope),'link'),button('前往群聊管理',()=>change(scope,'directory'),'link')))
 }
 function lockGroupTools(on){
@@ -1519,8 +1545,15 @@ function fields(){
  if(data.checks?.policy==='invalid'||data.checks?.policy==='conflict')alerts.push('管理范围异常，请先核对机器人和所在群。')
  else if(section!==3&&!state.stop&&!state.simulate&&!data.checks?.auto)alerts.push('本群尚未获得自动操作授权，自动审核和群内通知暂不执行。')
  if(section===1&&data.paused_until>Date.now()/1000)alerts.push('消息处罚暂停至 '+new Date(data.paused_until*1000).toLocaleString('zh-CN'))
- if(alerts.length)container.prepend(node('div',alerts.join(' '),'check-warning'))
+ if(section===1&&setting('punish')&&setting('recall')&&!data.checks?.messages)alerts.push('本群尚未授权「撤回与精华」，处罚时无法撤回消息。')
+ if(alerts.length){
+  const warning=node('div','','check-warning runtime-warning')
+  warning.append(node('span',alerts.join(' ')))
+  if(data.checks?.policy==='enabled'&&(!data.checks.auto||!data.checks.messages))warning.append(button('本群授权',()=>runtime.open(scope,'access'),'link'))
+  container.prepend(warning)
+ }
  ;[joinView,contentView,routingView,groupManagement][section](left,right)
+ updateGroupRole();loadRoles([scope])
  $('trial').hidden=section>1
  changes()
 }
@@ -2102,18 +2135,16 @@ function render(){
  document.body.classList.toggle('view-stats',page==='dashboard')
  if(page!=='dashboard')statsPage.leave()
  if(groupView()&&scope==='*')page='directory'
- $('mode').textContent=state.stop?'全局急停':state.simulate?'全局模拟':'全局允许执行'
- $('mode').className=state.stop?'red':state.simulate?'amber':'green'
+ runtime.paint(state)
  const title=pages[page]||(page==='test'?'规则试跑':'群聊配置')
  $('crumb').textContent=title
  if(page==='test'){testForm();$('useModel').checked=false}
- const [bot,gid]=scope.split(':')
  $('title').textContent=page==='home'?'群管概览':page==='settings'?groupName(scope):title
  $('sub').textContent=({
   dashboard:'群主或管理员发送「@机器人 群聊统计 本周」即可获取榜单图。',
   directory:'每群选择一个机器人。关闭管理后保留规则和统计。',
   home:'点击群聊的发言数查看日榜，点击群名调整设置。',
-  settings:'群号 '+gid+'　·　机器人 '+bot+(roles[scope]?'　·　'+roleNames[roles[scope]]:''),
+  settings:'',
   library:'管理可复用的模板。请在各群设置中点击「引用模板」。',
   test:groupName(scope)+' · 使用当前草稿，默认不调用模型。',
   audit:'每群展示最近 50 条处理记录和 30 条自动规则记录。'
@@ -2157,6 +2188,12 @@ function render(){
  trialId++;$('result').textContent=''
 }
 
+const runtime=createRuntime({
+ $,node,icon,button,dialog,showDialog,decisionDialog,toggleInput,note,keys,
+ post:body=>api.apiPost('action',body),busy:()=>busy,lock:v=>{busy=v},
+ current:()=>scope,group:k=>state.groups[k],
+ adopt:next=>{adoptState(next);render()}
+})
 const statsPage=createDashboard({
  $,node,icon,button,groupName,keys,note,showDialog,dialog,
  post:body=>api.apiPost('action',body),

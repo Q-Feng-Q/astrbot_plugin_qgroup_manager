@@ -243,6 +243,79 @@ async def check_group_management(ctx, request, legacy):
     print("已通过双账号群发现、机器人身份、开关持久化写入与冲突检查")
 
 
+async def check_runtime(ctx, pm, request, account):
+    """经 AstrBot 的真实扩展路由写配置，在隔离目录重载验证。不请求 QQ 或模型。"""
+    from astrbot.core.provider.entities import ProviderMeta
+
+    plugin = ctx.get_registered_star(NAME).star_cls
+    original = dict(plugin.config)
+    path = Path(plugin.config.config_path)
+    meta = ProviderMeta(id="test/local", model="text-small", type="local")
+    ctx.provider_manager.provider_insts = [SimpleNamespace(meta=lambda: meta)]
+
+    async def options():
+        return (await request(dict(action="runtime_options", scope=account)))["data"]
+
+    async def save(current, **patch):
+        body = dict(
+            action="runtime_save",
+            scope=account,
+            revision=current["revision"],
+            confirmed=True,
+            patch=patch,
+        )
+        result = (await request(body))["data"]
+        assert "error" not in result, result.get("error")
+        assert "error" in (await request(body))["data"]
+        return result["state"]
+
+    data = await options()
+    assert data["writable"] and data["values"]["mode"] == "stop"
+    assert len(data["models"]) == 1 and "text-small" in data["models"][0]["label"]
+    provider = data["models"][0]["value"]
+    state = await save(
+        data,
+        mode="simulate",
+        provider=provider,
+        limit=15,
+        triggers=["兼职"],
+        auto=True,
+        messages=True,
+        semantic=True,
+    )
+    assert (
+        not state["stop"] and state["simulate"] and state["checks"]["provider_loaded"]
+    )
+    assert plugin.config is plugin.semantic.config is plugin.review.config
+    assert plugin.config["fallback_provider"] == meta.id
+    assert dict(plugin.config) == json.loads(path.read_text("utf-8-sig"))
+    worker = plugin.worker
+    assert (await pm.reload(NAME))[0] and worker.done()
+    fresh = await options()
+    assert fresh["values"]["provider"] == provider
+    assert fresh["values"]["mode"] == "simulate" and fresh["values"]["limit"] == 15
+    assert all(fresh["values"][key] for key in ("auto", "messages", "semantic"))
+    live = await save(fresh, mode="live")
+    assert not live["stop"] and not live["simulate"]
+    assert not live["groups"][account]["checks"]["join_simulated"]
+    await save(await options(), mode="simulate")
+    recovered = await save(
+        await options(),
+        mode="stop",
+        provider="",
+        limit=original["model_daily"],
+        triggers=[],
+        auto=False,
+        messages=False,
+        semantic=False,
+    )
+    assert recovered["stop"] and recovered["simulate"]
+    assert dict(ctx.get_registered_star(NAME).star_cls.config) == original
+    assert json.loads(path.read_text("utf-8-sig")) == original
+    ctx.provider_manager.provider_insts = []
+    print("运行设置、文本模型、按群授权、磁盘写入和 AstrBot 重载检查通过")
+
+
 async def verify(root):
     from astrbot.core import astrbot_config, db_helper, sp
     from astrbot.core.star.context import Context
@@ -296,6 +369,7 @@ async def verify(root):
         try:
             legacy = False
             old_template = None
+            preserved = None
             for version in (0, 1):
                 archive = root / "package.zip"
                 build(archive, version)
@@ -320,11 +394,47 @@ async def verify(root):
                     plugin_root = Path(pm.plugin_store_path) / NAME
                     assert (plugin_root / "fonts" / "QGroupStatsSC.ttf").is_file()
                     assert (plugin_root / "fonts" / "OFL.txt").is_file()
-                    for asset in ("stats.js", "stats.css", "drafts.js"):
+                    for asset in (
+                        "stats.js",
+                        "stats.css",
+                        "drafts.js",
+                        "runtime.js",
+                        "runtime.css",
+                    ):
                         assert (plugin_root / "views" / "manager" / asset).is_file()
                 result = await request()
                 assert result["status"] == "ok"
                 data = result["data"]
+                if version and preserved:
+                    # 升级时沿用旧版的实际配置，读到旧值之后才还原本测试的空群基线。
+                    cfg = meta.star_cls.config
+                    for key, expected in preserved.items():
+                        assert cfg[key] == expected
+                    account = "10001:12345"
+                    assert data["groups"][account]["checks"]["semantic"]
+                    assert not data["groups"][account]["checks"]["auto"]
+                    runtime = (
+                        await request(dict(action="runtime_options", scope=account))
+                    )["data"]
+                    assert runtime["values"]["mode"] == "stop"
+                    assert runtime["values"]["limit"] == 18
+                    assert runtime["values"]["provider"] == "missing"
+                    cleared = await request(
+                        dict(
+                            action="runtime_save",
+                            scope=account,
+                            confirmed=True,
+                            revision=runtime["revision"],
+                            patch=dict(semantic=False, provider="", limit=30),
+                        )
+                    )
+                    assert "error" not in cleared["data"]
+                    disabled = await request(
+                        dict(action="manage", scope=account, enabled=False)
+                    )
+                    assert "error" not in disabled["data"]
+                    data = (await request())["data"]
+                    print("旧版群管理范围、急停、模型授权及额度升级保留检查通过")
                 assert (
                     data["stop"] and data["simulate"] and list(data["groups"]) == ["*"]
                 )
@@ -376,6 +486,16 @@ async def verify(root):
                             old_template = snapshot["data"]["template"]
                         finally:
                             cfg["enabled_groups"] = old_groups
+                        preserved = dict(
+                            enabled_groups=["10001:12345"],
+                            semantic_groups=["10001:12345"],
+                            emergency_stop=True,
+                            dry_run=True,
+                            fallback_provider="test/retired",
+                            model_daily=18,
+                        )
+                        cfg.update(preserved)
+                        cfg.save_config()
                     worker = meta.star_cls.worker
                 else:
                     assert worker.done()
@@ -462,6 +582,7 @@ async def verify(root):
                 "semantic"
             ]
             print("分群模型授权、重复提交保护、重载与撤销检查通过")
+            await check_runtime(ctx, pm, request, account)
             if not os.getenv("QGM_TEST_DISCOVERY"):
                 assert reloaded["debug_mode"] and reloaded["review_mode"] == "current"
                 assert reloaded["review_users"] == []

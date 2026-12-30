@@ -81,6 +81,10 @@ class Statistics:
         for key in list(self._members):
             if scope is None or key == scope:
                 self._members.pop(key)
+        self.clear_previews(scope)
+
+    def clear_previews(self, scope=None):
+        """权限或模式变动后要求重新预览，保留统计面板正在使用的群昵称。"""
         for key, image in list(self._previews.items()):
             if scope is None or image.scope == scope:
                 self._previews.pop(key)
@@ -262,7 +266,7 @@ class Statistics:
                 dashboard.board_snapshot, self.p.store, scopes, scope, span, now
             )
             if data is not None:
-                await self._profiles(scope,data,self.connection(scope))
+                await self._profiles(scope, data, self.connection(scope))
                 if not self._enabled(scope):
                     raise ValueError("本群已关闭统计")
             # 读取名片时可能有群退出管理。旧请求不能把这些群的摘要传回面板。

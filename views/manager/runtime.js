@@ -1,0 +1,240 @@
+// 运行设置单独提交，只发送用户本次改过的字段，保留所有群的规则草稿。
+const modes={
+ stop:['全局急停','暂停处理群消息','pause','red'],
+ simulate:['模拟运行','记录判断，不做处罚','test','amber'],
+ live:['正式运行','按授权执行群规','play','green']
+}
+const permissions={
+ auto:['自动操作','入群处理、自动处罚、审核通知和榜单推送仍按各自开关执行。'],
+ semantic:['模型判断','仅在硬规则未判定、场景允许且额度充足时发送脱敏片段。'],
+ messages:['撤回与精华','允许管理引用的消息。自动撤回还需要自动操作和本群处罚设置。']
+}
+const names={mode:'运行模式',provider:'文本模型',commands:'群管理指令',limit:'每群每日模型上限',triggers:'消息预筛词'}
+const preset=['兼职','返利','刷单','扫码','私聊','低价代充','引流','加群','推广','优惠券']
+const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b)
+const termsOf=text=>[...new Set(text.split(/\n/).map(x=>x.trim()).filter(Boolean))]
+
+export function createRuntime({$,node,icon,button,dialog,showDialog,decisionDialog,toggleInput,note,
+ post,busy,lock,current,keys,group,adopt}){
+ function selected(){
+  const active=current()
+  return active!=='*'?active:keys().length===1?keys()[0]:'*'
+ }
+ function paint(state){
+  const mode=state.stop?'stop':state.simulate?'simulate':'live'
+  const [name,,,tone]=modes[mode],entry=$('mode')
+  entry.className=tone;entry.disabled=false
+  entry.replaceChildren(node('span',name,'runtime-now'),icon('settings'),node('b','运行设置'))
+  entry.title='运行设置 · '+name
+  entry.setAttribute('aria-label','运行设置，当前'+name)
+  entry.onclick=()=>open(selected())
+ }
+ function banner(state){
+  const wrap=node('div','','runtime-banner '+(state.stop?'red':'amber'))
+  const copy=node('div')
+  copy.append(node('b',state.stop?'全局急停中':'当前为模拟运行'),
+   node('small',state.stop?'群指令、自动审核与发言统计已暂停。可先检查授权，再恢复运行。':'不会自动处罚或审批入群。已授权的模型判断仍可能计费。'))
+  wrap.append(icon(state.stop?'pause':'test'),copy,button(state.stop?'解除急停':'运行设置',()=>open(selected())))
+  return wrap
+ }
+ async function open(scope=selected(),focus=''){
+  if(busy()||dialog.open)return
+  lock(true)
+  try{
+   const data=await post({action:'runtime_options',scope})
+   if(data.error)throw Error(data.error)
+   if(data.scope!==scope||!data.values)throw Error('运行设置不可用，请更新插件后重新打开面板')
+   draw(data,focus)
+  }catch(e){note(e.message||'运行设置加载失败，请刷新面板')}
+  finally{lock(false)}
+ }
+ function draw(data,focus){
+  const {scope,values:base}=data,local=scope!=='*'
+  const body=node('div','','runtime-body'),actions=node('div','','dialog-actions runtime-actions')
+  const error=node('div','','runtime-error');error.setAttribute('role','alert')
+  const status=node('small'),fields={},modeInputs={}
+  const target=local?(group(scope).name||'')+'  群号 '+scope.split(':')[1]+' · 机器人 '+scope.split(':')[0]:''
+  function heading(title,symbol){
+   const h=node('div','','runtime-heading')
+   h.append(icon(symbol),node('h3',title))
+   return h
+  }
+  function switchFor(key,label){
+   const field=toggleInput(label,base[key],update)
+   field.id='runtime-'+key;fields[key]=field
+   return field
+  }
+  const global=heading('全局运行模式','settings')
+  global.append(node('small','已管理 '+data.groups+' 个群'))
+  const commands=node('label','','runtime-command')
+  commands.append('群管理指令',switchFor('commands',names.commands));global.append(commands)
+  const choices=node('div','','runtime-modes')
+  choices.setAttribute('role','radiogroup');choices.setAttribute('aria-label','全局运行模式')
+  for(const [key,[title,desc,symbol,tone]] of Object.entries(modes)){
+   const option=node('label','',tone),input=node('input'),name=node('b')
+   input.type='radio';input.name='runtime-mode';input.value=key;input.checked=base.mode===key
+   input.id='runtime-'+key;input.onchange=update;input.setAttribute('aria-label',title)
+   modeInputs[key]=input
+   name.append(icon(symbol),title)
+   option.append(input,name,node('small',desc));choices.append(option)
+  }
+  const modeHint=node('p','','runtime-hint')
+  body.append(global,choices,modeHint)
+
+  const model=heading('全局文本模型','spark')
+  const reload=button('刷新列表',refreshModels,'link')
+  reload.id='runtime-reload';reload.prepend(icon('refresh'));model.append(reload)
+  const inputs=node('div','','runtime-inputs'),provider=node('select'),limit=node('input')
+  provider.id='runtime-provider';provider.setAttribute('aria-label','文本模型');provider.onchange=update
+  limit.id='runtime-limit';limit.type='number';limit.min=0;limit.max=100000;limit.value=base.limit
+  limit.setAttribute('aria-label',names.limit);limit.oninput=update
+  const cap=node('label','','runtime-limit')
+  cap.append('每群每天',limit,'次')
+  inputs.append(provider,cap)
+  const modelHint=node('p','','runtime-hint')
+  function populate(selection){
+   provider.replaceChildren(new Option('不使用模型',''))
+   if(base.provider==='missing'||(base.provider&&!data.models.some(m=>m.value===base.provider))){
+    const stale=new Option('原模型未加载，保留当前设置',base.provider)
+    stale.disabled=true;provider.add(stale)
+   }
+   for(const m of data.models)provider.add(new Option(m.label,m.value))
+   provider.value=selection
+   if(provider.selectedIndex<0)provider.value=base.provider
+  }
+  populate(base.provider)
+  async function refreshModels(){
+   if(busy())return
+   reload.disabled=true;lock(true);error.textContent=''
+   try{
+    const next=await post({action:'runtime_options',scope})
+    if(!body.isConnected)return
+    if(next.error)throw Error(next.error)
+    if(next.revision!==data.revision)throw Error('运行设置已变化，请重新打开窗口核对')
+    const selection=provider.value
+    data.models=next.models;data.catalog_available=next.catalog_available
+    populate(selection);update()
+    if(selection!==provider.value)error.textContent='所选模型已下线，请重新选择。'
+   }catch(e){error.textContent=e.message||'模型列表刷新失败'}
+   finally{reload.disabled=false;lock(false)}
+  }
+  const screening=node('details','','runtime-terms'),summary=node('summary')
+  const terms=node('textarea');terms.id='runtime-triggers';terms.rows=4;terms.value=base.triggers.join('\n')
+  terms.setAttribute('aria-label',names.triggers);terms.placeholder='每行一个词，例如 兼职';terms.oninput=update
+  const termTitle=node('b','群消息预筛词'),termCount=node('span')
+  summary.append(termTitle,termCount)
+  const add=button('添加常用词',()=>{
+   terms.value=[...new Set([...termsOf(terms.value),...preset])].join('\n');update();terms.focus()
+  },'link')
+  add.id='runtime-preset'
+  const details=node('div','','runtime-term-tools')
+  details.append(node('small','硬规则未判定的群消息，命中任一词才交给模型。已开启「检查全部文本」的群例外。'),add)
+  terms.disabled=add.disabled=data.hidden_terms
+  screening.append(summary,details,terms)
+  if(data.hidden_terms)screening.append(node('small','部分预筛词已隐藏，请在 AstrBot 插件配置中编辑。'))
+  body.append(model,inputs,modelHint,screening)
+  if(local){
+   const h=heading('本群授权','shield')
+   const identity=node('small',target.trim(),'runtime-target');h.append(identity)
+   body.append(h)
+   for(const [key,[name,desc]] of Object.entries(permissions)){
+    const row=node('label','','runtime-permission'),copy=node('div')
+    copy.append(node('b',name),node('small',desc))
+    row.append(copy,switchFor(key,name));body.append(row)
+   }
+  }else{
+   body.append(node('p',data.groups?'在左侧选中具体群聊后，可分别授权自动操作、模型判断和撤回与精华。':'请到「群聊管理」开启需要管理的群聊。','runtime-empty'))
+  }
+  function read(){
+   const mode=Object.keys(modeInputs).find(k=>modeInputs[k].checked)
+   const values={mode,provider:provider.value,limit:limit.valueAsNumber,triggers:termsOf(terms.value)}
+   for(const [key,control] of Object.entries(fields))values[key]=control.checked
+   return values
+  }
+  function changed(values){
+   return Object.fromEntries(Object.entries(values).filter(([key,v])=>!same(v,base[key])&&
+    (key!=='triggers'||!same(v,termsOf(base.triggers.join('\n'))))))
+  }
+  const submit=button('保存运行设置',save,'primary');submit.id='runtime-save'
+  function update(){
+   const v=read(),patch=changed(v),count=Object.keys(patch).length
+   modeHint.textContent={
+    stop:'所有群暂停处理。保留已保存的规则和授权，可以随时恢复。',
+    simulate:'解除急停，开启统计和规则判断。模型可能计费，自动处罚与入群审批暂停。',
+    live:'解除急停，按各群已保存的权限和规则执行。单独设置的模拟限制仍然优先。'
+   }[v.mode]
+   let hint='仅列出 AstrBot 已加载的文本模型。额度为 0 时暂停模型调用。'
+   if(!data.catalog_available)hint='无法读取模型目录，请检查 AstrBot 版本或稍后刷新列表。'
+   else if(!data.models.length)hint='暂无可选模型。请先到 AstrBot「模型提供商」启用文本模型，再刷新列表。'
+   else if(v.provider&&!data.models.some(m=>m.value===v.provider))hint='原模型不可用，请切换到已加载的文本模型。'
+   else if(!v.provider)hint='未选模型时，硬规则和人工复核仍按设置执行。'
+   else if(!v.limit)hint='每日上限为 0，已暂停模型调用。'
+   else if(local&&!v.semantic)hint='已选全局模型。群规则判断还需打开下方的「模型判断」授权。'
+   else if(v.mode==='stop')hint='可以在急停期间选择模型，恢复运行后才会调用。'
+   modelHint.textContent=hint
+   termCount.textContent=v.triggers.length?v.triggers.length+' 个':'未设置 · 点击添加常用词'
+   status.textContent=!data.writable?'配置只读，请在 AstrBot 插件配置中修改':count?'已更改 '+count+' 项':'保存后立即生效'
+   submit.disabled=!data.writable||!count
+  }
+  function confirmation(v,patch){
+   const lines=[]
+   if(Object.keys(patch).some(k=>k in names)){
+    const scopeText='全局设置将影响所有已管理群聊（'+data.groups+' 个群）。'
+    lines.push(scopeText)
+   }
+   if(patch.mode){
+    lines.push('运行模式由「'+modes[base.mode][0]+'」切换为「'+modes[v.mode][0]+'」。')
+    if(v.mode==='live'){
+     const autoCount=data.counts.auto+Number(v.auto===true)-Number(base.auto===true)
+     lines.push('保存后将有 '+autoCount+' 个群授权自动操作。正式运行后，已开启的入群处理、自动处罚和通知将按各群规则实际执行。')
+    }
+    if(v.mode==='simulate')lines.push('模拟运行仍可能调用模型并产生费用。')
+   }
+   if('commands' in patch)lines.push((v.commands?'开启':'关闭')+'所有群的群管理指令入口。')
+   if('provider' in patch)lines.push(v.provider?'文本模型改为「'+provider.selectedOptions[0].text+'」，授权场景可能产生调用费用。':'关闭插件的模型请求。')
+   if('limit' in patch)lines.push('每群每日模型上限改为 '+v.limit+' 次。')
+   if('triggers' in patch)lines.push('将群消息预筛词更新为 '+v.triggers.length+' 个。')
+   const grants=Object.keys(permissions).filter(key=>key in patch)
+   if(grants.length){
+    lines.push('以下授权只影响 '+target.trim()+'。')
+    for(const key of grants)lines.push((v[key]?'开启':'关闭')+'「'+permissions[key][0]+'」。'+(v[key]?permissions[key][1]:''))
+   }
+   if(local&&v.auto&&v.mode==='live'&&(patch.auto||patch.mode||patch.messages)){
+    const cfg=group(scope).effective
+    if(cfg.punish)lines.push('本群已保存自动处罚，命中规则可能触发禁言（基础时长 '+cfg.seconds+' 秒）'+(cfg.recall&&v.messages?'并尝试撤回消息。':'。'))
+   }
+   if(local&&v.semantic&&v.provider&&v.mode!=='stop'&&(patch.provider||patch.semantic||patch.mode)){
+    if(group(scope).effective.llm_all)lines.push('本群已开启「检查全部文本」，未命中硬规则的群消息可能进入模型判断。')
+    else if(!v.triggers.length)lines.push('当前没有群消息预筛词。普通群消息不会进入模型判断，入群规则不受此限制。')
+   }
+   return lines
+  }
+  async function save(){
+   if(busy()||submit.disabled)return
+   const v=read(),patch=changed(v)
+   error.textContent=''
+   if('limit' in patch&&(!Number.isInteger(v.limit)||!limit.validity.valid)){
+    error.textContent='每日模型上限请填写 0 至 100000 的整数。';limit.focus();return
+   }
+   if(!await decisionDialog('确认运行设置',confirmation(v,patch),'确认保存'))return
+   if(!body.isConnected)return
+   lock(true);dialog.inert=true;submit.textContent='正在保存…'
+   let result
+   try{
+    result=await post({action:'runtime_save',scope,revision:data.revision,confirmed:true,patch})
+    if(result.error)throw Error(result.error)
+    if(!result.state)throw Error('请刷新面板核对保存结果')
+   }catch(e){error.textContent=e.message||'保存失败，请刷新后重试';return}
+   finally{lock(false);dialog.inert=false;submit.textContent='保存运行设置'}
+   // 重新绘制群规则前必须先解除保存锁，以免留下禁用的草稿操作按钮。
+   dialog.close();adopt(result.state)
+   note(result.warning||'运行设置已保存 · '+modes[v.mode][0])
+  }
+  actions.append(error,status,button('取消',()=>dialog.close()),submit)
+  update();showDialog('运行设置',body,actions)
+  if(focus==='provider')provider.focus()
+  if(focus==='triggers'){screening.open=true;terms.focus()}
+  if(focus==='access'&&local)fields.auto.focus()
+ }
+ return {open,paint,banner}
+}

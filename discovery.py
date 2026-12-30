@@ -1,18 +1,17 @@
 """QQ 群目录。已发现的群不参与规则、统计或指令路由。"""
 
 import asyncio
-import json
 import logging
 import re
 import sqlite3
 import time
 from collections.abc import Mapping
 from functools import partial
-from pathlib import Path
 
 from .onebot import RANK, OneBot
 from .policy import SCOPE, group_scopes, resolve
 from .rules import actor_rule
+from .settings_store import save_settings
 
 NUMBER = re.compile(r"[1-9][0-9]{0,11}")
 log = logging.getLogger(__name__)
@@ -172,7 +171,13 @@ class Directory:
                 return "blocked"
             return await self.member_role(scope, dest)
 
-        return dict(zip(dests, await asyncio.gather(*(check(dest) for dest in dests))))
+        return dict(
+            zip(
+                dests,
+                await asyncio.gather(*(check(dest) for dest in dests)),
+                strict=True,
+            )
+        )
 
     async def roles(self, scopes):
         if (
@@ -182,7 +187,9 @@ class Directory:
         ):
             raise ValueError("群组列表无效")
         keys = list(dict.fromkeys(scopes))
-        return dict(zip(keys, await asyncio.gather(*(self.role(k) for k in keys))))
+        return dict(
+            zip(keys, await asyncio.gather(*(self.role(k) for k in keys)), strict=True)
+        )
 
     async def manage(self, scope, enabled, expected_role):
         """仅接受明确开关。开启前实时确认身份，离线时仍允许关闭。"""
@@ -219,7 +226,7 @@ class Directory:
         else:
             updated = [k for k in original if k != scope]
         try:
-            self._save(config, original, updated)
+            save_settings(self.plugin, {"enabled_groups": updated})
         except (OSError, sqlite3.Error, RuntimeError, TypeError, ValueError) as exc:
             log.warning("管理范围保存失败 %s", type(exc).__name__)
             return "保存失败，请检查配置文件权限或重新加载最新配置"
@@ -252,49 +259,10 @@ class Directory:
         original = config.get("semantic_groups", [])
         updated = [*original, scope] if enabled else [s for s in original if s != scope]
         try:
-            self._save(config, original, updated, field="semantic_groups")
+            save_settings(self.plugin, {"semantic_groups": updated})
         except Exception as exc:
             log.warning("本群模型授权保存失败 %s", type(exc).__name__)
             return "模型授权未保存，请刷新并检查插件配置及文件权限"
         if semantic := getattr(self.plugin, "semantic", None):
             semantic.invalidate(scope)
         return None
-
-    def _save(self, config, original, updated, *, field="enabled_groups"):
-        table = {
-            "enabled_groups": "scope_history",
-            "semantic_groups": "model_scope_history",
-        }[field]
-        save = getattr(config, "save_config", None)
-        if not callable(save):
-            raise TypeError("缺少 AstrBot 配置保存接口")
-        path = getattr(config, "config_path", None)
-        if path and json.loads(Path(path).read_text("utf-8-sig")) != dict(config):
-            raise ValueError("磁盘配置已变化")
-        # 每个范围独立保留最近 20 次快照，仅记录有效的 QQ 和群号组合。
-        with self.plugin.store.db() as db:
-            db.execute(f"CREATE TABLE IF NOT EXISTS {table}(t INTEGER, scopes TEXT)")
-            db.execute(
-                f"INSERT INTO {table} VALUES(?,?)",
-                (int(time.time()), json.dumps(group_scopes(config, field)[0])),
-            )
-            db.execute(
-                f"""DELETE FROM {table} WHERE rowid NOT IN
-                (SELECT rowid FROM {table} ORDER BY rowid DESC LIMIT 20)"""
-            )
-        existed = field in config
-        config[field] = updated
-        try:
-            if save() is False:
-                raise OSError
-            if (
-                path
-                and json.loads(Path(path).read_text("utf-8-sig")).get(field) != updated
-            ):
-                raise OSError("写入后的授权范围与预期不一致")
-        except Exception:
-            if existed:
-                config[field] = original
-            else:
-                config.pop(field, None)
-            raise

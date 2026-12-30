@@ -26,6 +26,7 @@ from .policy import (
 from .review import hard_join, join_fallback
 from .rule_checks import conflict_hints
 from .rule_templates import Library
+from .runtime_settings import RuntimeSettings
 from .semantics import daily_budget, provider_loaded, trigger_terms
 from .stats_service import Statistics
 from .template_links import compare
@@ -36,6 +37,7 @@ class Panel:
         self.plugin = plugin
         self.group_names = {}
         self.directory = Directory(plugin)
+        self.runtime = RuntimeSettings(plugin)
         self.statistics = Statistics(self)
         self.library = Library(plugin.store)
 
@@ -81,7 +83,7 @@ class Panel:
             return "disabled", "请在本群「LLM 判断」下点击「授权本群」"
         provider = model_provider(config)
         if not provider:
-            return "disabled", "请在插件配置中选择模型供应商（fallback_provider）"
+            return "disabled", "请在「运行设置」中选择文本模型（fallback_provider）"
         if provider_loaded(getattr(self.plugin, "context", None), provider) is False:
             return "failed", "所选文本模型未加载，请检查 AstrBot 供应商和插件配置"
         if not daily_budget(config, cfg):
@@ -294,6 +296,7 @@ class Panel:
                 item["checks"] = dict(
                     policy=policy.reason,
                     auto=group_allowed(p.config, scope, "auto_groups"),
+                    messages=group_allowed(p.config, scope, "message_groups"),
                     semantic=model_authorized(p.config, scope),
                     join_simulated=resolve(check_config, *ids, "join").simulate,
                     message_simulated=policy.simulate,
@@ -456,6 +459,16 @@ class Panel:
             return await self.directory.roles(body["scopes"])
         if scope != "*" and scope not in group_scopes(p.config)[0]:
             raise ValueError("群不在管理范围")
+        if action == "runtime_options":
+            return self.runtime.options(scope)
+        if action == "runtime_save":
+            result = self.runtime.apply(body)
+            if "error" not in result:
+                self.statistics.clear_previews(
+                    None if result["global_changed"] else scope
+                )
+                result["state"] = self.state()
+            return result
         if action == "insights":
             from .insights import report
 

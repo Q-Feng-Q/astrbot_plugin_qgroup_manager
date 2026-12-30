@@ -68,7 +68,17 @@ def exercise(folder):
 
             def serve(route):
                 filename = route.request.url.rsplit("/", 1)[-1]
-                if filename in ("index.html", "style.css", "stats.css", "app.js", "stats.js", "drafts.js", "logo.png"):
+                if filename in (
+                    "index.html",
+                    "style.css",
+                    "stats.css",
+                    "app.js",
+                    "stats.js",
+                    "drafts.js",
+                    "runtime.js",
+                    "runtime.css",
+                    "logo.png",
+                ):
                     route.fulfill(path=str(root / "views" / "manager" / filename))
                 else:
                     route.abort()
@@ -177,6 +187,22 @@ def exercise(folder):
             panel.group_names = {a: "方舟交流一群", b: "新手互助群", c: "活动通知群"}
             page.reload()
             page.locator("#groups button").first.wait_for()
+            page.locator("#home .check-btn").click()
+            assert editor.locator("#dialogTitle").inner_text() == "配置检查"
+            assert "全局急停" in editor.locator(".check-list").inner_text()
+            editor.locator(".check-body select").select_option(b)
+            sizes("runtime-checks")
+            press("设置本群授权", editor)
+            assert "23456" in editor.locator(".runtime-target").inner_text()
+            press("取消", editor)
+            page.locator("#home .check-btn").click()
+            press("设置群消息 LLM", editor)
+            editor.locator("#runtime-provider").wait_for()
+            press("取消", editor)
+            page.locator("#home .check-btn").click()
+            press("设置管理指令", editor)
+            assert editor.locator("#runtime-stop").is_checked()
+            press("取消", editor)
             for caption in ("内容审核", "规则试跑", "审核通知"):
                 page.locator("#home .line").filter(has_text=caption).click()
                 assert editor.locator(".managed-choices button").count() == 3
@@ -663,6 +689,107 @@ def exercise(folder):
             cfg.clear()
             cfg.update(previous_cfg)
             assert not errors, errors
+            # 从用户看到的急停、未选模型状态直接操作，使用临时的模型目录元数据。
+            cfg.update(emergency_stop=True, dry_run=True, semantic_groups=[a])
+            panel.plugin.context = SimpleNamespace(get_all_providers=list)
+            page.reload()
+            page.locator("#groups button").first.wait_for()
+            press("解除急停", page.locator("#home"))
+            assert not editor.locator("#runtime-auto").count()
+            assert "暂无可选模型" in editor.inner_text()
+            assert editor.locator("#runtime-save").is_disabled()
+            press("取消", editor)
+            group()
+            tab("内容审核")
+            page.locator("#field-llm_rules").fill(draft_rule)
+            page.locator("#groupStatus button", has_text="全局急停").first.click()
+            assert editor.locator("#runtime-stop").is_checked()
+            assert not editor.locator("#runtime-auto").is_checked()
+            assert editor.locator("#runtime-semantic").is_checked()
+            assert "10001" in editor.inner_text() and "12345" in editor.inner_text()
+            sizes("runtime-stopped")
+            page.set_viewport_size({"width": 385, "height": 844})
+            page.locator("html").evaluate("el=>el.dataset.theme='dark'")
+            capture("runtime-dark")
+            page.locator("html").evaluate("el=>el.dataset.theme='light'")
+            page.set_viewport_size({"width": 1440, "height": 920})
+            panel.plugin.context.get_all_providers = lambda: [
+                SimpleNamespace(
+                    meta=lambda: SimpleNamespace(id="本地文本", model="对话模型 A")
+                ),
+                SimpleNamespace(
+                    meta=lambda: SimpleNamespace(id="备用文本", model="对话模型 B")
+                ),
+            ]
+            press("刷新列表", editor)
+            provider = editor.locator("#runtime-provider")
+            provider.locator("option").nth(2).wait_for(state="attached")
+            assert provider.input_value() == ""
+            provider.select_option(label="对话模型 B · 备用文本")
+            editor.locator("#runtime-simulate").check()
+            editor.locator("#runtime-limit").fill("45")
+            editor.locator("#runtime-auto").check()
+            editor.locator(".runtime-terms summary").click()
+            press("添加常用词", editor)
+            assert "兼职" in editor.locator("#runtime-triggers").input_value()
+            editor.locator(".runtime-terms summary").click()
+            editor.evaluate("el=>el.scrollTop=0")
+            capture("runtime-settings")
+            press("保存运行设置", editor)
+            assert "3 个群" in nested.inner_text() and "12345" in nested.inner_text()
+            press("回去调整", nested)
+            assert cfg["emergency_stop"] and not cfg.get("fallback_provider")
+            press("保存运行设置", editor)
+            press("确认保存", nested)
+            editor.wait_for(state="hidden")
+            assert not cfg["emergency_stop"] and cfg["dry_run"]
+            assert cfg["fallback_provider"] == "备用文本" and cfg["model_daily"] == 45
+            assert cfg["auto_groups"] == [a] and not cfg.get("message_groups")
+            assert cfg["semantic_groups"] == [a] and cfg["enabled_groups"] == [a, b, c]
+            assert "模拟运行" in page.locator("#mode").inner_text()
+            assert page.locator("#save").is_enabled()
+            assert page.locator("#discard").is_enabled()
+            assert page.locator("#field-llm_rules").input_value() == draft_rule
+            assert store.current(a) == before
+            assert access.get_attribute("data-ready") == "true"
+            press("更换模型", access)
+            assert "备用文本" in provider.locator("option:checked").inner_text()
+            assert editor.locator("#runtime-save").is_disabled()
+            editor.locator("#runtime-live").check()
+            editor.locator("#runtime-messages").check()
+            press("保存运行设置", editor)
+            assert "1 个群授权" in nested.inner_text()
+            press("确认保存", nested)
+            editor.wait_for(state="hidden")
+            assert not cfg["emergency_stop"] and not cfg["dry_run"]
+            assert cfg["message_groups"] == [a]
+            capture("runtime-active")
+            save()
+            assert store.config(a)["llm_rules"] == [draft_rule]
+            page.reload()
+            page.locator("#mode", has_text="正式运行").wait_for()
+            page.locator("#mode").click()
+            assert editor.locator("#runtime-live").is_checked()
+            assert "备用文本" in provider.locator("option:checked").inner_text()
+            editor.locator("#runtime-stop").check()
+            cfg["model_daily"] = 42
+            press("保存运行设置", editor)
+            press("确认保存", nested)
+            editor.locator(".runtime-error", has_text="已变化").wait_for()
+            assert not cfg["emergency_stop"] and cfg["model_daily"] == 42
+            press("取消", editor)
+            page.locator("#mode").click()
+            editor.locator("#runtime-stop").check()
+            press("保存运行设置", editor)
+            press("确认保存", nested)
+            editor.wait_for(state="hidden")
+            assert cfg["emergency_stop"] and cfg["auto_groups"] == [a]
+            assert "全局急停" in page.locator("#mode").inner_text()
+            cfg.clear()
+            cfg.update(previous_cfg)
+            del panel.plugin.context
+            assert not errors, errors
+            print("运行设置、模型目录、分群授权、未保存草稿与过期提交保护检查通过")
             if os.getenv("QGM_TEST_DISCOVERY"):
                 # 同群多机器人、无预填群号、角色失败与旧群恢复。
                 async def call(action, self_id, **kw):

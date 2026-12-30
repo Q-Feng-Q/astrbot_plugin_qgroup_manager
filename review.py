@@ -221,9 +221,9 @@ class Review:
                 return
             label = LABELS[hint]
             if number is not None:
-                label = (
-                    f"LLM 第 {number} 条 · {excerpt(cfg['join_llm_rules'][number - 1])}"
-                )
+                # 先按模型输入的标准脱敏，仅在中文回执里恢复规则前缀的全角标点。
+                rule = excerpt(cfg["join_llm_rules"][number - 1]).replace(":", "：", 1)
+                label = f"LLM 第 {number} 条 · {rule}"
             item.basis = label
             if hint in ("allow", "deny"):
                 if not model_authorized(self.config, scope):
@@ -272,10 +272,7 @@ class Review:
                 decision,
                 guard=lambda: (
                     self.store.unchanged(scope, cfg)
-                    and (
-                        item.layer != "llm"
-                        or model_authorized(self.config, scope)
-                    )
+                    and (item.layer != "llm" or model_authorized(self.config, scope))
                 ),
             )
         self.audit(item, 0, "undecided", "waiting")

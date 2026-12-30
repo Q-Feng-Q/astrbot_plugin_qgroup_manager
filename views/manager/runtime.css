@@ -1,0 +1,105 @@
+/* 顶栏入口在群设置、榜单和工作台始终可用。 */
+#mode{border:1px solid transparent;border-radius:10px;padding:8px 12px;gap:7px;min-height:36px}
+#mode:hover{border-color:currentColor}
+#mode svg{width:16px;height:16px;margin-left:3px}
+#mode b{font-weight:600}
+.runtime-now{border-right:1px solid color-mix(in srgb,currentColor 25%,transparent);padding-right:10px}
+.runtime-banner{display:flex;align-items:center;gap:14px;padding:14px 18px;margin:0 0 17px;background:var(--wash);color:var(--tone);border-radius:14px}
+.runtime-banner svg{width:25px;height:25px;flex:none}
+.runtime-banner div{flex:1;min-width:0}
+.runtime-banner small,.runtime-permission small{display:block;font-size:12px;line-height:1.55;margin-top:3px}
+.runtime-banner button{flex:none;color:var(--tone);border-color:color-mix(in srgb,currentColor 27%,transparent);padding:7px 13px;font-size:13px}
+.runtime-warning{display:flex;align-items:center;gap:10px;justify-content:space-between}
+.runtime-warning button.link{white-space:nowrap;flex:none}
+.model-access .access-line b{margin-right:auto}
+.model-access .access-line{column-gap:14px}
+.model-access[data-authorized] button.link.model-picker{color:var(--blue);background:none;padding:4px 0;font-size:13px}
+.model-access[data-authorized] button.link.model-picker:hover{background:none;text-decoration:underline}
+dialog:has(>.runtime-body){width:min(706px,95vw);max-height:94dvh;overscroll-behavior:contain}
+.runtime-body{padding:0 24px 7px;font-size:13px;line-height:1.5}
+.runtime-body h3,.runtime-body p{margin:0}
+.runtime-heading,.runtime-command,.runtime-inputs,.runtime-limit,.runtime-terms summary,.runtime-term-tools,.runtime-permission,.runtime-modes b{display:flex;gap:8px;align-items:center}
+.runtime-heading{flex-wrap:wrap;margin:0 0 11px;padding-top:18px}
+.runtime-heading:not(:first-child){border-top:1px solid var(--line);margin-top:17px}
+.runtime-heading h3{font-size:15px;color:var(--ink);font-weight:650}
+.runtime-heading>svg{color:var(--blue)}
+.runtime-heading svg,.runtime-modes svg{height:18px;width:18px;flex:none}
+.runtime-heading small,.runtime-body small,.runtime-body .runtime-hint,.runtime-terms summary span{color:var(--mute);font-size:12px}
+.runtime-heading .link,.runtime-command,.runtime-target{margin-left:auto}
+.runtime-command,.runtime-permission{cursor:pointer}
+.runtime-heading button.link,.runtime-term-tools .link{font-size:12px;padding:1px 3px;gap:5px;min-height:22px;flex:none}
+.runtime-heading .link svg{width:14px;height:14px}
+.runtime-modes{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+.runtime-modes label{cursor:pointer;position:relative;border:1px solid var(--line);border-radius:12px;padding:12px 13px 10px}
+.runtime-modes b{gap:7px;font-size:14px;font-weight:600}
+.runtime-modes small{margin-top:5px;display:block}
+.runtime-modes input{width:14px;height:14px;margin:0;padding:0;position:absolute;right:13px;top:15px;accent-color:var(--tone);cursor:pointer}
+.runtime-modes label:hover{border-color:var(--tone)}
+.runtime-modes label:has(:checked){border-color:var(--tone);background:var(--wash);color:var(--tone)}
+.runtime-modes label:has(:checked) small{color:inherit}
+.runtime-modes label:has(:focus-visible){outline:3px solid var(--blue);outline-offset:2px}
+.runtime-body .runtime-hint{margin:8px 0 0;line-height:1.6}
+.runtime-inputs{gap:14px}
+.runtime-inputs select{flex:1;width:100%;text-overflow:ellipsis;min-height:40px}
+.runtime-limit{white-space:nowrap;font-size:12px}
+.runtime-limit input{width:93px;font-size:14px;min-height:40px;font-variant-numeric:tabular-nums}
+.runtime-terms{background:var(--panel,#f5f8fd);border:1px solid var(--line);border-radius:10px;padding:0 13px;margin-top:10px}
+.runtime-terms summary{padding:10px 0;list-style:none}
+.runtime-terms summary::-webkit-details-marker{display:none}
+.runtime-terms summary b{font-weight:500;flex:none}
+.runtime-terms summary span{margin-left:auto;text-align:right}
+.runtime-terms summary:after{content:'';width:6px;height:6px;flex:none;border-right:1.5px solid var(--mute);border-bottom:1.5px solid var(--mute);transform:rotate(45deg);margin:-3px 3px 0 5px}
+.runtime-terms[open] summary:after{transform:rotate(225deg);margin-top:4px}
+.runtime-terms textarea{width:100%;margin:8px 0 10px;display:block;resize:vertical}
+.runtime-term-tools small{flex:1}
+.runtime-target{overflow-wrap:anywhere}
+.runtime-permission{justify-content:space-between;gap:14px;padding:9px 0}
+.runtime-permission+.runtime-permission{border-top:1px solid var(--line)}
+.runtime-permission b{font-size:13px;font-weight:600}
+.runtime-permission small{margin-top:1px}
+.runtime-body .runtime-empty{margin:15px 0 7px;color:var(--mute);line-height:1.6}
+.runtime-actions{flex-wrap:wrap}
+.runtime-actions small{color:var(--mute);font-size:12px}
+.runtime-error:not(:empty){flex-basis:100%;font-size:13px;color:#b62f44;overflow-wrap:anywhere}
+.runtime-error:empty{display:none}
+[data-theme=dark] #mode{background:var(--wash);color:var(--tone)}
+[data-theme=dark] .runtime-terms{background:#192b43}
+[data-theme=dark] .runtime-error{color:#ffadbc}
+[data-theme=dark] .runtime-banner button{color:var(--tone)}
+@media(max-width:590px){
+ #mode{gap:5px;padding:6px 9px;font-size:12px}
+ .runtime-now{padding-right:7px}
+ .runtime-body{padding:0 15px 4px}
+ .runtime-heading{gap:6px;padding-top:14px}
+ .runtime-heading h3{font-size:14px}
+ .runtime-command{font-size:12px;gap:6px}
+ .runtime-heading:first-child>small{display:none}
+ .runtime-modes{gap:6px}
+ .runtime-modes label{padding:10px 3px;text-align:center}
+ .runtime-modes b{justify-content:center;font-size:13px;display:grid;gap:5px}
+ .runtime-modes svg{margin:auto}
+ .runtime-modes input{width:11px;height:11px;right:6px;top:6px}
+ .runtime-modes small{display:none}
+ .runtime-inputs{flex-wrap:wrap;gap:8px}
+ .runtime-inputs select{flex:1 1 100%;width:100%}
+ .runtime-limit{width:100%;gap:10px}
+ .runtime-limit input{flex:1;min-height:34px}
+ .runtime-target{margin:0;width:100%;line-height:1.6}
+ .runtime-actions{gap:6px}
+ .runtime-actions button{padding:8px 10px}
+ .runtime-banner{padding:12px;gap:10px}
+ .runtime-banner svg{display:none}
+ .runtime-banner button{padding:7px 10px}
+ .runtime-permission small{font-size:12px}
+}
+@media(max-width:425px){
+ header:has(#drafts:not([hidden])) .brand b{display:none}
+ .runtime-actions small{max-width:95px}
+}
+@media(max-width:360px){
+ .brand b{display:none}
+ #mode{gap:4px;padding:5px 7px}
+ #mode svg{display:none}
+ .runtime-actions small{flex-basis:100%;max-width:none}
+ .runtime-terms summary span{max-width:120px}
+}
