@@ -14,6 +14,7 @@ from .activities import WORDS as ACTIVITY_WORDS
 from .activities import Activities
 from .community import Community
 from .delivery import TOOL_KEY, debugging, tag_result
+from .health import PLUGIN_NAME as NAME
 from .manager import Manager
 from .mentions import parse, segments
 from .messaging import Private, moderate, quoted
@@ -28,15 +29,13 @@ from .semantics import Semantic
 from .stats_periods import STAT_COMMANDS, STAT_SWITCHES, USAGE, parse_period
 from .stats_service import speaker_name
 
-NAME = "astrbot_plugin_qgroup_manager"
-
 
 def _bot_call(event):
     """显式指定接收事件的 QQ，保证延时审核和定时任务仍走同一个连接。"""
     return partial(event.bot.api.call_action, self_id=int(event.get_self_id()))
 
 
-@register(NAME, "Q-Feng-Q", "Q群管理工具", "v0.17.0")
+@register(NAME, "Q-Feng-Q", "Q群管理工具", "v0.18.0")
 class QGroupManager(Star):
     def __init__(self, context: Context, config=None):
         super().__init__(context)

@@ -18,6 +18,7 @@ from .notices import DEFAULTS as NOTICE_DEFAULTS
 from .notices import PRESETS, VARIABLES
 from .policy import (
     group_allowed,
+    group_providers,
     group_scopes,
     model_authorized,
     model_provider,
@@ -27,7 +28,7 @@ from .review import hard_join, join_fallback
 from .rule_checks import conflict_hints
 from .rule_templates import Library
 from .runtime_settings import RuntimeSettings
-from .semantics import daily_budget, provider_loaded, trigger_terms
+from .semantics import daily_budget, provider_catalog, provider_loaded, trigger_terms
 from .stats_service import Statistics
 from .template_links import compare
 
@@ -81,9 +82,12 @@ class Panel:
             return "disabled", "群管理已暂停或配置冲突"
         if not model_authorized(config, scope):
             return "disabled", "请在本群「LLM 判断」下点击「授权本群」"
-        provider = model_provider(config)
+        provider = model_provider(config, scope)
         if not provider:
-            return "disabled", "请在「运行设置」中选择文本模型（fallback_provider）"
+            return (
+                "disabled",
+                "请在「运行设置」中选择本群模型或默认文本模型（fallback_provider）",
+            )
         if provider_loaded(getattr(self.plugin, "context", None), provider) is False:
             return "failed", "所选文本模型未加载，请检查 AstrBot 供应商和插件配置"
         if not daily_budget(config, cfg):
@@ -285,6 +289,12 @@ class Panel:
         _, model_invalid = group_scopes(p.config, "semantic_groups")
         _, auto_invalid = group_scopes(p.config, "auto_groups")
         provider = model_provider(p.config)
+        overrides = group_providers(p.config)
+        loaded = (
+            provider_catalog(getattr(p, "context", None))
+            if provider or overrides
+            else None
+        )
         with closing(sqlite3.connect(p.manager.path)) as db, p.store.db() as community:
             catalog = self.library.catalog(community)
             for scope, item in groups.items():
@@ -293,11 +303,20 @@ class Panel:
                 ids = scope.split(":")
                 item["name"] = self.group_names.get(scope, "")
                 policy = resolve(check_config, *ids, "mute")
+                selected = (
+                    overrides.get(scope, provider) if overrides is not None else None
+                )
                 item["checks"] = dict(
                     policy=policy.reason,
                     auto=group_allowed(p.config, scope, "auto_groups"),
                     messages=group_allowed(p.config, scope, "message_groups"),
                     semantic=model_authorized(p.config, scope),
+                    provider=bool(selected),
+                    provider_loaded=(
+                        selected in loaded if selected and loaded is not None else None
+                    ),
+                    custom_provider=overrides is None or scope in overrides,
+                    provider_invalid=selected is None,
                     join_simulated=resolve(check_config, *ids, "join").simulate,
                     message_simulated=policy.simulate,
                 )
@@ -344,7 +363,9 @@ class Panel:
                 invalid=invalid,
                 commands=p.config.get("commands_enabled", True) is True,
                 provider=bool(provider),
-                provider_loaded=provider_loaded(getattr(p, "context", None), provider),
+                provider_loaded=provider in loaded
+                if provider and loaded is not None
+                else None,
                 model_invalid=model_invalid,
                 auto_invalid=auto_invalid,
                 model_writable=callable(getattr(p.config, "save_config", None)),
@@ -389,6 +410,33 @@ class Panel:
                 dict(dest=dest, role=roles.get(dest), last=last.get((kind, abs(dest))))
             )
         return dict(rows=rows)
+
+    async def group_health(self, scope, *, force=False):
+        """按需核对群的入口和实际模型调用结果，不发送消息或执行模型试跑。"""
+        p = self.plugin
+        report = await self.directory.health(scope, force=force)
+        if getattr(p, "worker", True) is None or not group_allowed(
+            p.config, scope, "enabled_groups"
+        ):
+            return {"error": "本群管理已关闭或插件已停用，请刷新面板"}
+        if hasattr(p, "semantic"):
+            with p.store.db() as db:
+                total, rejected, failed, pending, stale = db.execute(
+                    """SELECT count(*),coalesce(sum(result='invalid'),0),
+                       coalesce(sum(result='failed'),0),coalesce(sum(result='pending'),0),
+                       coalesce(sum(result='stale'),0)
+                       FROM model_calls WHERE scope=? AND day=date('now','+8 hours')
+                       AND purpose IN ('message','join','card','title','appeal')""",
+                    (scope,),
+                ).fetchone()
+            report["model_calls"] = dict(
+                total=total,
+                invalid=rejected,
+                failed=failed,
+                pending=pending,
+                stale=stale,
+            )
+        return report
 
     def template_result(self, result):
         states = {}
@@ -461,6 +509,10 @@ class Panel:
             raise ValueError("群不在管理范围")
         if action == "runtime_options":
             return self.runtime.options(scope)
+        if action == "group_health":
+            if scope == "*":
+                return {"error": "请选择一个已开启管理的群"}
+            return await self.group_health(scope, force=body.get("force") is True)
         if action == "runtime_save":
             result = self.runtime.apply(body)
             if "error" not in result:

@@ -5,7 +5,7 @@ import re
 import time
 from pathlib import Path
 
-from .policy import group_scopes
+from .policy import SCOPE, group_scopes
 
 SCOPE_TABLES = {
     "enabled_groups": "scope_history",
@@ -21,6 +21,7 @@ RUNTIME_FIELDS = {
     "model_daily",
     "semantic_triggers",
 }
+GROUP_MODEL_FIELD = "group_providers"
 
 
 def public_name(value):
@@ -43,6 +44,14 @@ def _backup(plugin, changes):
     for field, table in SCOPE_TABLES.items():
         if field in changes:
             snapshots.append((table, group_scopes(config, field)[0]))
+    if GROUP_MODEL_FIELD in changes:
+        before = []
+        for row in config.get(GROUP_MODEL_FIELD, []):
+            if isinstance(row, str):
+                scope, _, provider = row.partition("=")
+                if SCOPE.fullmatch(scope.strip()) and public_name(provider):
+                    before.append(scope.strip() + "=" + public_name(provider))
+        snapshots.append(("group_provider_history", before))
     runtime = {}
     for key in RUNTIME_FIELDS.intersection(changes):
         value = config.get(key)
@@ -71,7 +80,9 @@ def _backup(plugin, changes):
 
 def save_settings(plugin, changes):
     """备份后一次保存，不替换原有配置对象。检查、更新、回读间均不让出事件循环。"""
-    if not changes or changes.keys() - SCOPE_TABLES.keys() - RUNTIME_FIELDS:
+    if not changes or changes.keys() - SCOPE_TABLES.keys() - RUNTIME_FIELDS - {
+        GROUP_MODEL_FIELD
+    }:
         raise ValueError("设置字段无效")
     config = plugin.config
     save = getattr(config, "save_config", None)

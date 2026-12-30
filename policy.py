@@ -40,7 +40,29 @@ def model_authorized(config, scope):
     return group_allowed(config, scope, "semantic_groups")
 
 
-def model_provider(config):
+def group_providers(config):
+    """按完整机器人和群号取独立模型。重复或空值表示异常，禁止静默换用其他模型。"""
+    entries = config.get("group_providers", [])
+    if not isinstance(entries, list):
+        return None
+    result = {}
+    for row in entries:
+        if not isinstance(row, str):
+            continue
+        scope, _, value = row.partition("=")
+        scope = scope.strip()
+        if SCOPE.fullmatch(scope):
+            result[scope] = None if scope in result else value.strip() or None
+    return result
+
+
+def model_provider(config, scope=None):
+    if isinstance(scope, str) and SCOPE.fullmatch(scope):
+        providers = group_providers(config)
+        if providers is None:
+            return ""
+        if scope in providers:
+            return providers[scope] or ""
     provider = config.get("fallback_provider")
     return provider.strip() if isinstance(provider, str) else ""
 

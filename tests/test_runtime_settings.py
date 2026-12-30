@@ -9,10 +9,10 @@ from pathlib import Path
 from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from astrbot_plugin_qgroup_manager.community import Community
+from astrbot_plugin_qgroup_manager.community import Community, resolve_fallback
 from astrbot_plugin_qgroup_manager.manager import Manager
 from astrbot_plugin_qgroup_manager.panel import Panel
-from astrbot_plugin_qgroup_manager.policy import resolve
+from astrbot_plugin_qgroup_manager.policy import model_provider, resolve
 from astrbot_plugin_qgroup_manager.review import Review
 from astrbot_plugin_qgroup_manager.semantics import Semantic, candidate, provider_loaded
 
@@ -253,6 +253,251 @@ class RuntimeTest(unittest.TestCase):
         self.assertFalse(state["simulate"])
         self.assertTrue(state["groups"][A]["checks"]["join_simulated"])
         self.assertFalse(state["groups"][B]["checks"]["message_simulated"])
+
+    def test_independent_provider_works_without_default_and_follows_on_reset(self):
+        info = self.options()
+        a, b = [m["value"] for m in info["models"]]
+        self.assertEqual(info["values"]["group_provider"], "")
+        self.assertNotIn("group_provider", self.options("*")["values"])
+        result = self.apply({"group_provider": b})
+        self.assertFalse(result["global_changed"])
+        state = result["state"]
+        self.assertTrue(state["stop"])
+        self.assertTrue(state["groups"][A]["checks"]["custom_provider"])
+        self.assertTrue(state["groups"][A]["checks"]["provider_loaded"])
+        self.assertFalse(state["groups"][B]["checks"]["provider"])
+        self.assertFalse(state["checks"]["provider"])
+        self.assertEqual(self.cfg.read()["group_providers"], [A + "=local-b"])
+        self.assertEqual(self.options()["values"]["group_provider"], b)
+        self.assertEqual(self.options()["counts"]["custom"], 1)
+        self.assertNotIn("local-b", json.dumps(state))
+        self.assertEqual(self.cfg["semantic_groups"], [A])
+        self.assertEqual(model_provider(self.cfg, A), "local-b")
+        self.assertEqual(model_provider(self.cfg, B), "")
+        self.assertEqual(self.plugin.semantic._provider(A, "verb"), "")
+        self.apply({"provider": a}, scope="*")
+        self.assertEqual(model_provider(self.cfg, A), "local-b")
+        self.assertEqual(model_provider(self.cfg, B), "local-a")
+        self.assertEqual(self.plugin.semantic._provider(A, "join"), "local-b")
+        self.assertEqual(self.plugin.semantic._provider(A, "verb"), "local-a")
+        self.assertEqual(
+            self.plugin.semantic._provider("10001:friend", "friend"), "local-a"
+        )
+        self.apply({"group_provider": ""})
+        self.assertEqual(model_provider(self.cfg, A), "local-a")
+        self.assertFalse(self.cfg.read()["group_providers"])
+        with self.plugin.store.db() as db:
+            old = db.execute(
+                "SELECT scopes FROM group_provider_history ORDER BY rowid DESC LIMIT 1"
+            ).fetchone()
+        self.assertEqual(json.loads(old[0]), [A + "=local-b"])
+
+    def test_default_model_change_keeps_independent_group_cache(self):
+        self.cfg.update(group_providers=[A + "=local-b"], friend_bots=["10001"])
+        self.cfg.save_config()
+        cache = self.plugin.semantic.cache
+        cache[(A, 1)] = cache[(B, 1)] = "old"
+        new = self.options("*")["models"][0]["value"]
+        self.assertNotIn("error", self.apply({"provider": new}, scope="*"))
+        self.assertEqual(list(cache), [(A, 1)])
+        self.assertNotIn(A, self.plugin.semantic._access_versions)
+        self.assertIn(B, self.plugin.semantic._access_versions)
+        self.assertIn("10001:friend", self.plugin.semantic._access_versions)
+        self.assertNotIn(
+            "error", self.apply({"provider": "", "semantic": False}, scope=A)
+        )
+        self.assertFalse(cache)
+        self.assertIn(A, self.plugin.semantic._access_versions)
+
+    def test_group_model_cannot_be_submitted_for_all_groups_or_as_a_raw_id(self):
+        value = self.options()["models"][0]["value"]
+        original = self.cfg.read()
+        for patch, scope in (
+            ({"group_provider": value}, "*"),
+            ({"group_provider": None}, A),
+            ({"group_provider": "local-a"}, A),
+            ({"group_providers": []}, B),
+        ):
+            self.assertIn("error", self.apply(patch, scope))
+        self.assertEqual(original, self.cfg.read())
+        self.assertIn(
+            "error", self.apply({"group_provider": value}, B, options=self.options(A))
+        )
+        self.assertNotIn("error", self.apply({"group_provider": value}, B))
+        self.assertEqual(self.cfg["semantic_groups"], [A])
+        self.assertEqual(self.cfg["auto_groups"], [B])
+        self.assertEqual(self.cfg.read()["group_providers"], [B + "=local-a"])
+        self.assertFalse(self.panel.state()["groups"][B]["checks"]["semantic"])
+
+    def test_missing_model_is_not_silently_replaced_and_does_not_use_quota(self):
+        self.cfg.update(
+            emergency_stop=False,
+            fallback_provider="local-a",
+            group_providers=[A + "=retired", B + "=local-b"],
+        )
+        self.cfg.save_config()
+        self.assertEqual(self.options()["values"]["group_provider"], "missing")
+        self.assertFalse(self.panel.state()["groups"][A]["checks"]["provider_loaded"])
+        result = asyncio.run(
+            self.plugin.semantic.ask(A, 12345, "join", "申请", ["允许：申请"])
+        )
+        self.assertEqual(result, "failed")
+        with self.plugin.store.db() as db:
+            self.assertFalse(db.execute("SELECT 1 FROM model_calls").fetchone())
+        self.apply({"group_provider": ""})
+        self.assertEqual(self.cfg.read()["group_providers"], [B + "=local-b"])
+        self.assertEqual(model_provider(self.cfg, A), "local-a")
+        self.assertEqual(model_provider(self.cfg, B), "local-b")
+
+    def test_malformed_scope_binding_has_no_unintended_fallback(self):
+        self.cfg.update(
+            fallback_provider="local-a",
+            group_providers=[A + "=local-a", A + "=local-b"],
+        )
+        self.cfg.save_config()
+        self.assertEqual(model_provider(self.cfg, A), "")
+        self.assertEqual(model_provider(self.cfg, B), "local-a")
+        self.assertTrue(self.panel.state()["groups"][A]["checks"]["provider_invalid"])
+        self.apply({"group_provider": self.options()["models"][1]["value"]})
+        self.assertEqual(self.cfg.read()["group_providers"], [A + "=local-b"])
+        self.cfg["group_providers"] = A + "=local-a"
+        self.cfg.save_config()
+        self.assertEqual(model_provider(self.cfg, A), "")
+        self.assertIn("error", self.apply({"group_provider": ""}))
+
+    def test_switch_during_request_discards_old_judgment_and_preserves_budget(self):
+        self.cfg.update(
+            emergency_stop=False,
+            fallback_provider="local-a",
+            group_providers=[A + "=local-b"],
+        )
+        self.cfg.save_config()
+        before = self.options()
+        calls = []
+
+        async def finish_after_switch(**kw):
+            calls.append(kw["chat_provider_id"])
+            saved = await self.panel.action(
+                dict(
+                    action="runtime_save",
+                    scope=A,
+                    revision=before["revision"],
+                    confirmed=True,
+                    patch={"group_provider": ""},
+                )
+            )
+            self.assertNotIn("error", saved)
+            return SimpleNamespace(completion_text="1")
+
+        self.plugin.context.llm_generate = finish_after_switch
+        result = asyncio.run(
+            self.plugin.semantic.match_rule(
+                A,
+                12345,
+                "message",
+                "招募",
+                ["拒绝：招募"],
+            )
+        )
+        self.assertEqual(calls, ["local-b"])
+        self.assertEqual(model_provider(self.cfg, A), "local-a")
+        self.assertEqual(result, ("stale", None))
+        self.assertEqual(
+            resolve_fallback(
+                {"message_default": "deny", "message_human": False},
+                "message",
+                result[0],
+            ),
+            "ignore",
+        )
+        self.assertEqual(
+            self.action(action="group_health", scope=A)["model_calls"]["stale"], 1
+        )
+        self.assertFalse(self.plugin.semantic.cache)
+        with self.plugin.store.db() as db:
+            count = db.execute(
+                "SELECT count(*) FROM model_calls WHERE scope=?", (A,)
+            ).fetchone()[0]
+        self.assertEqual(count, 1)
+
+    def test_join_switch_does_not_trigger_default_rejection_or_manual_review(self):
+        self.cfg.update(
+            emergency_stop=False,
+            dry_run=False,
+            auto_groups=[A],
+            fallback_provider="local-a",
+            group_providers=[A + "=local-b"],
+        )
+        self.cfg.save_config()
+        self.plugin.store.save(
+            A,
+            0,
+            dict(
+                join_mode="rules",
+                join_model=True,
+                join_llm_rules=["允许：同意规则"],
+                join_human=False,
+                join_default="deny",
+            ),
+        )
+        self.plugin.review.semantic = self.plugin.semantic
+        before = self.options()
+        calls = []
+        models = []
+
+        async def finish_after_switch(**kw):
+            models.append(kw["chat_provider_id"])
+            await self.panel.action(
+                dict(
+                    action="runtime_save",
+                    scope=A,
+                    revision=before["revision"],
+                    confirmed=True,
+                    patch={"group_provider": ""},
+                )
+            )
+            return SimpleNamespace(completion_text="1")
+
+        async def api(action, **kw):
+            calls.append(action)
+
+        self.plugin.context.llm_generate = finish_after_switch
+        asyncio.run(
+            self.plugin.review.receive(
+                api, 10001, 12345, 12346, "request1", "我接受本群规则"
+            )
+        )
+        self.assertEqual(models, ["local-b"])
+        self.assertEqual(model_provider(self.cfg, A), "local-a")
+        self.assertEqual(calls, [])
+        self.assertFalse(self.plugin.review.pending)
+        self.assertEqual(
+            self.action(action="group_health", scope=A)["model_calls"]["stale"], 1
+        )
+
+    def test_health_counts_only_this_group_today_without_reporting_members(self):
+        with self.plugin.store.db() as db:
+            db.executemany(
+                """INSERT INTO model_calls VALUES(?,date('now','+8 hours'),987654,1,?,?,0)""",
+                [
+                    (A, "join", "invalid"),
+                    (A, "card", "failed"),
+                    (A, "message", "pending"),
+                    (B, "message", "failed"),
+                    (A, "verb", "failed"),
+                ],
+            )
+            db.execute(
+                "INSERT INTO model_calls VALUES(?,'2020-01-01',987654,1,'message','failed',0)",
+                (A,),
+            )
+        result = self.action(action="group_health", scope=A)
+        self.assertEqual(
+            result["model_calls"],
+            dict(total=3, failed=1, invalid=1, pending=1, stale=0),
+        )
+        self.assertNotIn("987654", json.dumps(result))
+        self.assertNotIn("local-a", json.dumps(result))
 
     def test_failure_restores_missing_and_existing_keys(self):
         original = self.cfg.read()

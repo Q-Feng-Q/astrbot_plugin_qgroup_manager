@@ -76,6 +76,7 @@ def exercise(folder):
                     "stats.js",
                     "drafts.js",
                     "runtime.js",
+                    "health.js",
                     "runtime.css",
                     "logo.png",
                 ):
@@ -191,6 +192,16 @@ def exercise(folder):
             assert editor.locator("#dialogTitle").inner_text() == "配置检查"
             assert "全局急停" in editor.locator(".check-list").inner_text()
             editor.locator(".check-body select").select_option(b)
+            editor.locator(".health-box[aria-busy=false]").wait_for()
+            assert editor.locator(".health-cell").count() == 4
+            assert "未发现" in editor.locator(".health-grid").inner_text()
+            cfg["semantic_groups"] = [b]
+            press("重新检查", editor)
+            editor.locator(".health-box[aria-busy=false]").wait_for()
+            editor.locator(".check-list", has_text="已授权 模型判断").wait_for()
+            cfg["semantic_groups"] = []
+            press("重新检查", editor)
+            editor.locator(".check-list", has_text="按需单独授予权限").wait_for()
             sizes("runtime-checks")
             press("设置本群授权", editor)
             assert "23456" in editor.locator(".runtime-target").inner_text()
@@ -702,6 +713,16 @@ def exercise(folder):
             group()
             tab("内容审核")
             page.locator("#field-llm_rules").fill(draft_rule)
+            press("检查本群", page.locator("#groupStatus"))
+            assert editor.locator(".check-body select").input_value() == a
+            editor.locator(".health-box[aria-busy=false]").wait_for()
+            press("重新检查", editor)
+            editor.locator(".health-box[aria-busy=false]").wait_for()
+            press("完成", editor)
+            assert page.locator("#field-llm_rules").input_value() == draft_rule
+            assert page.locator("#groupStatus").inner_text().count("全局急停") == 1
+            page.evaluate("window.scrollTo(0,0)")
+            capture("group-stopped")
             page.locator("#groupStatus button", has_text="全局急停").first.click()
             assert editor.locator("#runtime-stop").is_checked()
             assert not editor.locator("#runtime-auto").is_checked()
@@ -726,6 +747,11 @@ def exercise(folder):
             provider.locator("option").nth(2).wait_for(state="attached")
             assert provider.input_value() == ""
             provider.select_option(label="对话模型 B · 备用文本")
+            group_model = editor.locator("#runtime-group-provider")
+            assert "跟随默认模型" in group_model.locator("option:checked").inner_text()
+            assert "备用文本" in group_model.locator("option:checked").inner_text()
+            group_model.select_option(label="对话模型 A · 本地文本")
+            assert "本群规则使用独立模型" in editor.inner_text()
             editor.locator("#runtime-simulate").check()
             editor.locator("#runtime-limit").fill("45")
             editor.locator("#runtime-auto").check()
@@ -737,6 +763,7 @@ def exercise(folder):
             capture("runtime-settings")
             press("保存运行设置", editor)
             assert "3 个群" in nested.inner_text() and "12345" in nested.inner_text()
+            assert "本群规则指定使用" in nested.inner_text()
             press("回去调整", nested)
             assert cfg["emergency_stop"] and not cfg.get("fallback_provider")
             press("保存运行设置", editor)
@@ -744,6 +771,7 @@ def exercise(folder):
             editor.wait_for(state="hidden")
             assert not cfg["emergency_stop"] and cfg["dry_run"]
             assert cfg["fallback_provider"] == "备用文本" and cfg["model_daily"] == 45
+            assert cfg["group_providers"] == [a + "=本地文本"]
             assert cfg["auto_groups"] == [a] and not cfg.get("message_groups")
             assert cfg["semantic_groups"] == [a] and cfg["enabled_groups"] == [a, b, c]
             assert "模拟运行" in page.locator("#mode").inner_text()
@@ -752,8 +780,10 @@ def exercise(folder):
             assert page.locator("#field-llm_rules").input_value() == draft_rule
             assert store.current(a) == before
             assert access.get_attribute("data-ready") == "true"
+            assert "本群独立模型" in access.inner_text()
             press("更换模型", access)
             assert "备用文本" in provider.locator("option:checked").inner_text()
+            assert "本地文本" in group_model.locator("option:checked").inner_text()
             assert editor.locator("#runtime-save").is_disabled()
             editor.locator("#runtime-live").check()
             editor.locator("#runtime-messages").check()
@@ -768,6 +798,25 @@ def exercise(folder):
             assert store.config(a)["llm_rules"] == [draft_rule]
             page.reload()
             page.locator("#mode", has_text="正式运行").wait_for()
+            group(1)
+            page.locator("#groupStatus button", has_text="模型").first.click()
+            assert group_model.input_value() == ""
+            assert "备用文本" in group_model.locator("option:checked").inner_text()
+            press("取消", editor)
+            group()
+            page.locator("#groupStatus button", has_text="模型").first.click()
+            assert "本地文本" in group_model.locator("option:checked").inner_text()
+            group_model.select_option(value="")
+            press("保存运行设置", editor)
+            assert (
+                "恢复跟随" in nested.inner_text()
+                and "影响所有" not in nested.inner_text()
+            )
+            press("确认保存", nested)
+            editor.wait_for(state="hidden")
+            assert (
+                cfg["group_providers"] == [] and cfg["fallback_provider"] == "备用文本"
+            )
             page.locator("#mode").click()
             assert editor.locator("#runtime-live").is_checked()
             assert "备用文本" in provider.locator("option:checked").inner_text()

@@ -251,7 +251,11 @@ async def check_runtime(ctx, pm, request, account):
     original = dict(plugin.config)
     path = Path(plugin.config.config_path)
     meta = ProviderMeta(id="test/local", model="text-small", type="local")
-    ctx.provider_manager.provider_insts = [SimpleNamespace(meta=lambda: meta)]
+    other = ProviderMeta(id="test/group", model="group-review", type="local")
+    ctx.provider_manager.provider_insts = [
+        SimpleNamespace(meta=lambda: meta),
+        SimpleNamespace(meta=lambda: other),
+    ]
 
     async def options():
         return (await request(dict(action="runtime_options", scope=account)))["data"]
@@ -271,12 +275,19 @@ async def check_runtime(ctx, pm, request, account):
 
     data = await options()
     assert data["writable"] and data["values"]["mode"] == "stop"
-    assert len(data["models"]) == 1 and "text-small" in data["models"][0]["label"]
+    assert len(data["models"]) == 2 and "text-small" in data["models"][0]["label"]
     provider = data["models"][0]["value"]
+    custom = data["models"][1]["value"]
+    assert not data["values"]["group_provider"]
+    if not os.getenv("QGM_TEST_DISCOVERY"):
+        diagnosis = (await request(dict(action="group_health", scope=account)))["data"]
+        assert diagnosis["connection"] == "offline" and diagnosis["plugin"] == "unknown"
+        assert diagnosis["model_calls"]["total"] == 0
     state = await save(
         data,
         mode="simulate",
         provider=provider,
+        group_provider=custom,
         limit=15,
         triggers=["兼职"],
         auto=True,
@@ -288,11 +299,21 @@ async def check_runtime(ctx, pm, request, account):
     )
     assert plugin.config is plugin.semantic.config is plugin.review.config
     assert plugin.config["fallback_provider"] == meta.id
-    assert dict(plugin.config) == json.loads(path.read_text("utf-8-sig"))
+    assert plugin.config["group_providers"] == [account + "=" + other.id]
+    assert plugin.semantic._provider(account, "join") == other.id
+    assert plugin.semantic._provider(account, "verb") == meta.id
+    assert dict(plugin.config) == json.loads(
+        await asyncio.to_thread(path.read_text, "utf-8-sig")
+    )
     worker = plugin.worker
     assert (await pm.reload(NAME))[0] and worker.done()
     fresh = await options()
     assert fresh["values"]["provider"] == provider
+    assert fresh["values"]["group_provider"] == custom
+    assert (
+        ctx.get_registered_star(NAME).star_cls.semantic._provider(account, "message")
+        == other.id
+    )
     assert fresh["values"]["mode"] == "simulate" and fresh["values"]["limit"] == 15
     assert all(fresh["values"][key] for key in ("auto", "messages", "semantic"))
     live = await save(fresh, mode="live")
@@ -303,6 +324,7 @@ async def check_runtime(ctx, pm, request, account):
         await options(),
         mode="stop",
         provider="",
+        group_provider="",
         limit=original["model_daily"],
         triggers=[],
         auto=False,
@@ -311,9 +333,11 @@ async def check_runtime(ctx, pm, request, account):
     )
     assert recovered["stop"] and recovered["simulate"]
     assert dict(ctx.get_registered_star(NAME).star_cls.config) == original
-    assert json.loads(path.read_text("utf-8-sig")) == original
+    assert json.loads(await asyncio.to_thread(path.read_text, "utf-8-sig")) == original
     ctx.provider_manager.provider_insts = []
-    print("运行设置、文本模型、按群授权、磁盘写入和 AstrBot 重载检查通过")
+    print(
+        "运行设置、默认与独立模型、按群授权、配置检查、磁盘写入和 AstrBot 重载检查通过"
+    )
 
 
 async def verify(root):
@@ -332,7 +356,10 @@ async def verify(root):
         asyncio.Queue(), astrbot_config, db_helper, *[MagicMock() for _ in range(8)]
     )
     pm = PluginManager(ctx, astrbot_config)
-    assert Path(pm.plugin_store_path).resolve() == root / "data" / "plugins"
+    assert (
+        await asyncio.to_thread(Path(pm.plugin_store_path).resolve)
+        == root / "data" / "plugins"
+    )
     plugin_pages = PluginPageService(pm, config=astrbot_config)
     app = SimpleNamespace(
         state=SimpleNamespace(core_lifecycle=SimpleNamespace(star_context=ctx))
@@ -399,6 +426,7 @@ async def verify(root):
                         "stats.css",
                         "drafts.js",
                         "runtime.js",
+                        "health.js",
                         "runtime.css",
                     ):
                         assert (plugin_root / "views" / "manager" / asset).is_file()

@@ -8,6 +8,7 @@ import time
 from collections.abc import Mapping
 from functools import partial
 
+from .health import routing_status
 from .onebot import RANK, OneBot
 from .policy import SCOPE, group_scopes, resolve
 from .rules import actor_rule
@@ -42,6 +43,7 @@ def connections(context):
             meta = getattr(adapter, "metadata", None) or adapter.meta()
             if meta.name != "aiocqhttp":
                 continue
+            platform_id = getattr(meta, "id", None)
             getter = getattr(adapter, "get_client", None)
             client = getter() if callable(getter) else adapter.bot
             api = getattr(client, "api", None)
@@ -51,9 +53,9 @@ def connections(context):
             if isinstance(clients, Mapping):
                 for key in list(clients):
                     if NUMBER.fullmatch(str(key)):
-                        yield int(key), partial(call, self_id=int(key))
+                        yield int(key), partial(call, self_id=int(key)), platform_id
             else:
-                yield None, call
+                yield None, call, platform_id
         except (AttributeError, TypeError, RuntimeError, OSError) as exc:
             log.debug("QQ 连接暂不可用 %s", type(exc).__name__)
 
@@ -64,12 +66,13 @@ class Directory:
         self.entries = {}
         self.calls = {}
         self.bot_calls = {}
+        self.platforms = {}
         self._scan = asyncio.Lock()
         self._limit = asyncio.Semaphore(4)
         self._last = None
         self._result = None
 
-    async def _account(self, bot, call):
+    async def _account(self, bot, call, platform_id):
         async with self._limit:
             try:
                 info = await query(call, "get_login_info")
@@ -88,27 +91,30 @@ class Directory:
             groups = await query(call, "get_group_list")
             if not isinstance(groups, list):
                 raise TypeError("无法获取群列表")
-            return bot, call, label(info.get("nickname")), groups
+            return bot, call, label(info.get("nickname")), groups, platform_id
 
     async def discover(self, force=False):
-        started = time.monotonic()
+        previous = self._result
         async with self._scan:
+            # 同一轮并发请求复用结果。显式重新检查不能因系统时钟精度而命中旧缓存。
             if self._last is not None and (
-                self._last >= started or (not force and started - self._last < 30)
+                previous is not self._result
+                or (not force and time.monotonic() - self._last < 30)
             ):
                 return self._result
             context = getattr(self.plugin, "context", None)
             accounts = await asyncio.gather(
-                *(self._account(b, call) for b, call in connections(context)),
+                *(self._account(*connection) for connection in connections(context)),
                 return_exceptions=True,
             )
             entries, calls, bots, bot_calls = {}, {}, {}, {}
+            platforms = {}
             failed = 0
             for account in accounts:
                 if isinstance(account, BaseException):
                     failed += 1
                     continue
-                bot, call, nickname, groups = account
+                bot, call, nickname, groups, platform_id = account
                 bots[str(bot)] = nickname
                 bot_calls[bot] = call
                 for row in groups:
@@ -118,14 +124,46 @@ class Directory:
                     if not NUMBER.fullmatch(gid):
                         continue
                     scope = f"{bot}:{gid}"
+                    platforms.setdefault(scope, set()).add(
+                        platform_id if isinstance(platform_id, str) else None
+                    )
                     if scope not in entries:
                         entries[scope] = label(row.get("group_name"))
                         calls[scope] = call
             self.calls, self.entries = calls, entries
             self.bot_calls = bot_calls
+            self.platforms = platforms
             self._last = time.monotonic()
             self._result = {"entries": entries, "bots": bots, "failed": failed}
             return self._result
+
+    async def health(self, scope, *, force=False):
+        """只核对指定的已管理群。确认群身份后重新检查连接是否仍是同一条。"""
+        bot, gid = scope.split(":")
+        directory = await self.discover(force=force)
+        call = self.calls.get(scope)
+        platforms = self.platforms.get(scope, set())
+        platform_id = None
+        role = "unknown"
+        if call is None:
+            if bot in directory["bots"]:
+                connection = "missing"
+            else:
+                connection = "unavailable" if directory["failed"] else "offline"
+        elif len(platforms) > 1:
+            connection = "ambiguous"
+        else:
+            role = await self.role(scope)
+            if self.calls.get(scope) is call:
+                connection = "connected"
+                platform_id = next(iter(platforms), None)
+            else:
+                connection = "changed"
+                role = "unknown"
+        routing = routing_status(
+            getattr(self.plugin, "context", None), platform_id, gid
+        )
+        return dict(connection=connection, role=role, **routing)
 
     async def role(self, scope):
         return await self.member_role(scope, int(scope.split(":")[0]))

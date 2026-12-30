@@ -217,7 +217,7 @@ class Review:
             hint, number = await self.semantic.match_rule(
                 scope, uid, "join", text, cfg["join_llm_rules"]
             )
-            if not self.current(item):
+            if hint == "stale" or not self.current(item):
                 return
             label = LABELS[hint]
             if number is not None:

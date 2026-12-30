@@ -24,6 +24,7 @@ LABELS = {
     "invalid": "模型返回无效",
     "sensitive": "含敏感信息，已跳过模型",
     "disabled": "未启用模型或无内容",
+    "stale": "运行设置已变化，已忽略旧判定",
 }
 
 
@@ -125,6 +126,29 @@ class Semantic:
             if key[0] == scope:
                 del self.cache[key]
 
+    def _provider(self, scope, purpose):
+        # 管理指令仅发送动词，好友申请使用独立授权，两者沿用默认模型。
+        return model_provider(
+            self.config, None if purpose in ("verb", "friend") else scope
+        )
+
+    def _authorized(self, scope, purpose):
+        if purpose == "verb":
+            return True
+        if purpose == "friend":
+            return scope in {
+                f"{b}:friend" for b in config_list(self.config, "friend_bots")
+            }
+        return model_authorized(self.config, scope)
+
+    def _current(self, scope, purpose, provider, version):
+        return (
+            self.config.get("emergency_stop", True) is False
+            and self._access_versions.get(scope, 0) == version
+            and self._provider(scope, purpose) == provider
+            and self._authorized(scope, purpose)
+        )
+
     async def content(self, scope, actor, scene, text, cfg, *, preview=False):
         from .community import fallback, resolve_fallback
 
@@ -208,18 +232,13 @@ class Semantic:
 
     async def match_rule(self, scope, actor, purpose, text, rules=(), *, preview=False):
         """返回判定和本次匹配的编号，供审核回执使用，不保留模型原文。"""
-        provider = model_provider(self.config)
+        provider = self._provider(scope, purpose)
         if not provider or self.config.get("emergency_stop", True) is not False:
             return ("ignore" if purpose == "verb" else "disabled"), None
         fingerprint = None
         version = self._access_versions.get(scope, 0)
         if purpose != "verb":
-            authorized = model_authorized(self.config, scope)
-            if purpose == "friend":
-                authorized = scope in {
-                    f"{b}:friend" for b in config_list(self.config, "friend_bots")
-                }
-            if not authorized or not text.strip():
+            if not self._authorized(scope, purpose) or not text.strip():
                 return "disabled", None
             if purpose == "message" and not preview:
                 fingerprint = message_key(scope, provider, text, rules)
@@ -249,13 +268,8 @@ class Semantic:
         if fingerprint:
             lock = self._locks.setdefault(fingerprint, asyncio.Lock())
             async with lock:
-                if (
-                    self.config.get("emergency_stop", True) is not False
-                    or model_provider(self.config) != provider
-                    or not model_authorized(self.config, scope)
-                    or self._access_versions.get(scope, 0) != version
-                ):
-                    return "disabled", None
+                if not self._current(scope, purpose, provider, version):
+                    return "stale", None
                 return await self._evaluate(
                     scope,
                     actor,
@@ -323,13 +337,8 @@ class Semantic:
         except Exception:
             pass
         finally:
-            if purpose not in ("verb", "friend") and (
-                self._access_versions.get(scope, 0) != version
-                or not model_authorized(self.config, scope)
-                or model_provider(self.config) != provider
-                or self.config.get("emergency_stop", True) is not False
-            ):
-                result, number = "disabled", None
+            if not self._current(scope, purpose, provider, version):
+                result, number = ("ignore" if purpose == "verb" else "stale"), None
             with self.store.db() as db:
                 db.execute(
                     "UPDATE model_calls SET result=?,tokens=? WHERE rowid=?",

@@ -152,7 +152,7 @@ class Private:
         )
         if not verdict and rules:
             verdict = await semantic.ask(f"{bot}:friend", uid, "friend", text, rules)
-        if not current():
+        if verdict == "stale" or not current():
             return
         if verdict not in ("allow", "deny"):
             if cfg.get("friend_human", True):

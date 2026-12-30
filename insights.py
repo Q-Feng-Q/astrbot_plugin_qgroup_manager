@@ -63,7 +63,7 @@ def candidate_skipped(config, scope, cfg, scene, text):
         cfg[scene + "_model"]
         and rules
         and model_authorized(config, scope)
-        and model_provider(config)
+        and model_provider(config, scope)
         and type(budget) is int
         and budget > 0
         and (scene != "message" or candidate(config, scope, text, cfg["llm_all"]))

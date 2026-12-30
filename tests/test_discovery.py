@@ -8,10 +8,12 @@ import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from astrbot_plugin_qgroup_manager.activities import Activities
 from astrbot_plugin_qgroup_manager.community import Community
+from astrbot_plugin_qgroup_manager.health import PLUGIN_NAME, routing_status
 from astrbot_plugin_qgroup_manager.manager import Manager
 from astrbot_plugin_qgroup_manager.panel import Panel
 from astrbot_plugin_qgroup_manager.review import Entry, Review
@@ -84,6 +86,139 @@ class Discovery(unittest.IsolatedAsyncioTestCase):
         return await self.panel.action(
             {"action": "manage", "scope": scope, "enabled": enabled, "role": role}
         )
+
+    async def health(self, force=False):
+        return await self.panel.action(
+            {"action": "group_health", "scope": self.scope, "force": force}
+        )
+
+    async def test_health_checks_the_actual_platform_and_sends_nothing(self):
+        self.adapters[1].metadata.id = "qq-one"
+        profile = {
+            "plugin_set": [PLUGIN_NAME],
+            "platform_settings": {"id_whitelist": ["qq-one:GroupMessage:12345"]},
+        }
+        origins = []
+
+        def get_config(umo):
+            origins.append(umo)
+            return profile
+
+        self.context.get_config = get_config
+        self.assertIn(
+            "error", await self.panel.action(dict(action="group_health", scope="*"))
+        )
+        with self.assertRaises(ValueError):
+            await self.health()
+        self.assertFalse(self.calls)
+        self.config["enabled_groups"] = [self.scope]
+        self.config.save_config()
+        unchanged = self.config.config_path.read_bytes()
+        first = await self.health()
+        self.assertEqual(origins, ["qq-one:GroupMessage:12345"])
+        self.assertEqual(first["connection"], "connected")
+        self.assertEqual(first["role"], "admin")
+        self.assertEqual(first["plugin"], "allowed")
+        self.assertEqual(first["whitelist"], "included")
+        self.assertNotIn("qq-one", json.dumps(first))
+        self.assertNotIn(PLUGIN_NAME, json.dumps(first))
+        self.role = "member"
+        profile["disabled_plugins"] = [PLUGIN_NAME]
+        profile["platform_settings"]["id_whitelist"] = ["123456"]
+        current = await self.health()
+        self.assertEqual(current["plugin"], "disabled")
+        self.assertEqual(current["role"], "member")
+        self.assertEqual(current["whitelist"], "restricted")
+        self.assertEqual(unchanged, self.config.config_path.read_bytes())
+        self.assertTrue(
+            all(
+                action in ("get_group_member_info", "get_group_list", "get_login_info")
+                for action, _ in self.calls
+            )
+        )
+        self.client._wsr_api_clients.clear()
+        offline = await self.health(force=True)
+        self.assertEqual(offline["connection"], "offline")
+        self.assertEqual(offline["role"], "unknown")
+        self.assertEqual(offline["plugin"], "unknown")
+
+    async def test_check_does_not_guess_between_two_adapters(self):
+        self.config["enabled_groups"] = [self.scope]
+        self.adapters[1].metadata.id = "first"
+        self.adapters.append(
+            SimpleNamespace(
+                metadata=SimpleNamespace(name="aiocqhttp", id="second"),
+                get_client=lambda: self.client,
+            )
+        )
+        info = await self.health()
+        self.assertEqual(info["connection"], "ambiguous")
+        self.assertEqual(info["plugin"], "unknown")
+        self.assertFalse(
+            any(action == "get_group_member_info" for action, _ in self.calls)
+        )
+
+    async def test_explicit_scan_refreshes_even_in_the_same_clock_tick(self):
+        clock = SimpleNamespace(monotonic=lambda: 10.0)
+        with patch("astrbot_plugin_qgroup_manager.discovery.time", clock):
+            first = await self.scan()
+            self.client._wsr_api_clients.clear()
+            cached = await self.scan()
+            self.assertEqual(first["directory"], cached["directory"])
+            self.assertFalse((await self.scan(force=True))["directory"]["entries"])
+
+    async def test_closed_scope_rechecked_after_role_query(self):
+        self.config["enabled_groups"] = [self.scope]
+
+        async def close_during_check(action, **kw):
+            if action == "get_group_member_info":
+                self.config["enabled_groups"] = []
+            return await self.call(action, **kw)
+
+        self.client.api.call_action = close_during_check
+        self.assertIn("error", await self.health())
+
+    def test_astrbot_scope_status_matches_whitelist_and_session_isolation(self):
+        profile = {}
+        context = SimpleNamespace(get_config=lambda umo: profile)
+
+        def status():
+            return routing_status(context, "main", "12345")
+
+        self.assertEqual(status()["plugin"], "allowed")
+        for allowed, expected in (
+            ([], "excluded"),
+            (["*"], "allowed"),
+            (["unrelated"], "excluded"),
+            (PLUGIN_NAME, "unknown"),
+        ):
+            profile["plugin_set"] = allowed
+            self.assertEqual(status()["plugin"], expected)
+        profile["plugin_set"] = ["*"]
+        profile["disabled_plugins"] = ["unrelated"]
+        self.assertEqual(status()["plugin"], "allowed")
+        settings = profile["platform_settings"] = {}
+        for entries, expected in (
+            ([], "off"),
+            (["  "], "off"),
+            ([12345], "included"),
+            (["other:GroupMessage:12345"], "restricted"),
+            ([" main:GroupMessage:12345 "], "included"),
+            ("12345", "unknown"),
+        ):
+            settings["id_whitelist"] = entries
+            self.assertEqual(status()["whitelist"], expected)
+        settings.update(id_whitelist=["67890"], wl_ignore_admin_on_group=True)
+        self.assertEqual(status()["whitelist"], "admin_only")
+        settings["enable_id_white_list"] = False
+        self.assertEqual(status()["whitelist"], "off")
+        settings["unique_session"] = True
+        self.assertTrue(status()["isolated"])
+        self.assertEqual(status()["plugin"], "per_sender")
+        self.assertEqual(status()["whitelist"], "per_sender")
+        self.assertEqual(routing_status(context, None, "12345")["plugin"], "unknown")
+        context.get_config = lambda umo: (_ for _ in ()).throw(RuntimeError("内部错误"))
+        self.assertEqual(status()["plugin"], "unknown")
 
     async def test_discovery_and_switch(self):
         data = await self.scan()

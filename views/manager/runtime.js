@@ -81,28 +81,31 @@ export function createRuntime({$,node,icon,button,dialog,showDialog,decisionDial
   const modeHint=node('p','','runtime-hint')
   body.append(global,choices,modeHint)
 
-  const model=heading('全局文本模型','spark')
+  const model=heading('默认文本模型','spark')
   const reload=button('刷新列表',refreshModels,'link')
   reload.id='runtime-reload';reload.prepend(icon('refresh'));model.append(reload)
   const inputs=node('div','','runtime-inputs'),provider=node('select'),limit=node('input')
-  provider.id='runtime-provider';provider.setAttribute('aria-label','文本模型');provider.onchange=update
+  provider.id='runtime-provider';provider.setAttribute('aria-label','默认文本模型');provider.onchange=update
+  const custom=node('select'),customHint=node('small','','runtime-model-status')
+  custom.id='runtime-group-provider';custom.setAttribute('aria-label','本群规则模型');custom.onchange=update
   limit.id='runtime-limit';limit.type='number';limit.min=0;limit.max=100000;limit.value=base.limit
   limit.setAttribute('aria-label',names.limit);limit.oninput=update
   const cap=node('label','','runtime-limit')
   cap.append('每群每天',limit,'次')
   inputs.append(provider,cap)
   const modelHint=node('p','','runtime-hint')
-  function populate(selection){
-   provider.replaceChildren(new Option('不使用模型',''))
-   if(base.provider==='missing'||(base.provider&&!data.models.some(m=>m.value===base.provider))){
-    const stale=new Option('原模型未加载，保留当前设置',base.provider)
-    stale.disabled=true;provider.add(stale)
+  function populate(select,original,selection){
+   select.replaceChildren(new Option(select===custom?'跟随默认模型':'不设置默认模型',''))
+   if(original&&!data.models.some(m=>m.value===original)){
+    const stale=new Option('原模型未加载，保留当前设置',original)
+    stale.disabled=true;select.add(stale)
    }
-   for(const m of data.models)provider.add(new Option(m.label,m.value))
-   provider.value=selection
-   if(provider.selectedIndex<0)provider.value=base.provider
+   for(const m of data.models)select.add(new Option(m.label,m.value))
+   select.value=selection
+   if(select.selectedIndex<0)select.value=original
   }
-  populate(base.provider)
+  populate(provider,base.provider,base.provider)
+  if(local)populate(custom,base.group_provider,base.group_provider)
   async function refreshModels(){
    if(busy())return
    reload.disabled=true;lock(true);error.textContent=''
@@ -111,10 +114,18 @@ export function createRuntime({$,node,icon,button,dialog,showDialog,decisionDial
     if(!body.isConnected)return
     if(next.error)throw Error(next.error)
     if(next.revision!==data.revision)throw Error('运行设置已变化，请重新打开窗口核对')
-    const selection=provider.value
+    const selection=provider.value,groupSelection=custom.value
     data.models=next.models;data.catalog_available=next.catalog_available
-    populate(selection);update()
-    if(selection!==provider.value)error.textContent='所选模型已下线，请重新选择。'
+    const reloadSelect=(control,key,chosen)=>{
+     const untouched=chosen===base[key]
+     base[key]=next.values[key]
+     populate(control,base[key],untouched?base[key]:chosen)
+     return !untouched&&chosen!==control.value
+    }
+    const lostDefault=reloadSelect(provider,'provider',selection)
+    const lostCustom=local&&reloadSelect(custom,'group_provider',groupSelection)
+    update()
+    if(lostDefault||lostCustom)error.textContent='所选模型已下线，请重新选择。'
    }catch(e){error.textContent=e.message||'模型列表刷新失败'}
    finally{reload.disabled=false;lock(false)}
   }
@@ -141,6 +152,11 @@ export function createRuntime({$,node,icon,button,dialog,showDialog,decisionDial
     const row=node('label','','runtime-permission'),copy=node('div')
     copy.append(node('b',name),node('small',desc))
     row.append(copy,switchFor(key,name));body.append(row)
+     if(key==='semantic'){
+      const line=node('div','','runtime-group-model')
+      const label=node('label','本群规则模型');label.htmlFor=custom.id
+      line.append(label,custom,customHint);body.append(line)
+     }
    }
   }else{
    body.append(node('p',data.groups?'在左侧选中具体群聊后，可分别授权自动操作、模型判断和撤回与精华。':'请到「群聊管理」开启需要管理的群聊。','runtime-empty'))
@@ -148,6 +164,7 @@ export function createRuntime({$,node,icon,button,dialog,showDialog,decisionDial
   function read(){
    const mode=Object.keys(modeInputs).find(k=>modeInputs[k].checked)
    const values={mode,provider:provider.value,limit:limit.valueAsNumber,triggers:termsOf(terms.value)}
+   if(local)values.group_provider=custom.value
    for(const [key,control] of Object.entries(fields))values[key]=control.checked
    return values
   }
@@ -163,15 +180,24 @@ export function createRuntime({$,node,icon,button,dialog,showDialog,decisionDial
     simulate:'解除急停，开启统计和规则判断。模型可能计费，自动处罚与入群审批暂停。',
     live:'解除急停，按各群已保存的权限和规则执行。单独设置的模拟限制仍然优先。'
    }[v.mode]
-   let hint='仅列出 AstrBot 已加载的文本模型。额度为 0 时暂停模型调用。'
+   let hint='供跟随默认的群、指令建议和好友申请使用。每日上限为 0 时暂停全部模型调用。'
    if(!data.catalog_available)hint='无法读取模型目录，请检查 AstrBot 版本或稍后刷新列表。'
    else if(!data.models.length)hint='暂无可选模型。请先到 AstrBot「模型提供商」启用文本模型，再刷新列表。'
    else if(v.provider&&!data.models.some(m=>m.value===v.provider))hint='原模型不可用，请切换到已加载的文本模型。'
-   else if(!v.provider)hint='未选模型时，硬规则和人工复核仍按设置执行。'
    else if(!v.limit)hint='每日上限为 0，已暂停模型调用。'
-   else if(local&&!v.semantic)hint='已选全局模型。群规则判断还需打开下方的「模型判断」授权。'
+   else if(!v.provider)hint=local?'未设默认模型。仍可在下方为单个群选择规则模型，硬规则不受影响。':'未设默认模型。可在具体群聊内单独选择规则模型，硬规则不受影响。'
    else if(v.mode==='stop')hint='可以在急停期间选择模型，恢复运行后才会调用。'
    modelHint.textContent=hint
+   if(local){
+    const current=v.group_provider||v.provider
+    const available=data.models.some(m=>m.value===current)
+    custom.options[0].text='跟随默认模型'+(v.provider?' · '+provider.selectedOptions[0].text:'（未设置）')
+    customHint.classList.toggle('attention',!!current&&!available)
+    customHint.textContent=!current?'尚未选择模型。也可以只给本群选一个。':
+     !available?'指定模型不可用，请重新选择。不会自动换用其他模型。':
+     !v.semantic?'本群还未授权模型判断，保存选项不会自动授权。':
+     v.group_provider?'本群规则使用独立模型，不影响其他群。':'本群规则会跟随默认模型的变化。'
+   }
    termCount.textContent=v.triggers.length?v.triggers.length+' 个':'未设置 · 点击添加常用词'
    status.textContent=!data.writable?'配置只读，请在 AstrBot 插件配置中修改':count?'已更改 '+count+' 项':'保存后立即生效'
    submit.disabled=!data.writable||!count
@@ -191,19 +217,25 @@ export function createRuntime({$,node,icon,button,dialog,showDialog,decisionDial
     if(v.mode==='simulate')lines.push('模拟运行仍可能调用模型并产生费用。')
    }
    if('commands' in patch)lines.push((v.commands?'开启':'关闭')+'所有群的群管理指令入口。')
-   if('provider' in patch)lines.push(v.provider?'文本模型改为「'+provider.selectedOptions[0].text+'」，授权场景可能产生调用费用。':'关闭插件的模型请求。')
+   if('provider' in patch){
+    const customCount=data.counts.custom+Number(!!v.group_provider)-Number(!!base.group_provider)
+    const change=v.provider?'默认模型改为「'+provider.selectedOptions[0].text+'」。':'清空默认模型。'
+    lines.push(change+(customCount?'保存后有 '+customCount+' 个群单独指定规则模型，不跟随默认模型。':'所有群的规则都跟随默认模型。'))
+   }
    if('limit' in patch)lines.push('每群每日模型上限改为 '+v.limit+' 次。')
    if('triggers' in patch)lines.push('将群消息预筛词更新为 '+v.triggers.length+' 个。')
    const grants=Object.keys(permissions).filter(key=>key in patch)
-   if(grants.length){
-    lines.push('以下授权只影响 '+target.trim()+'。')
+   if(grants.length||'group_provider' in patch){
+    lines.push('以下修改只影响 '+target.trim()+'。')
+    if('group_provider' in patch)lines.push(v.group_provider?'本群规则指定使用「'+custom.selectedOptions[0].text+'」。':'本群规则恢复跟随默认模型。')
     for(const key of grants)lines.push((v[key]?'开启':'关闭')+'「'+permissions[key][0]+'」。'+(v[key]?permissions[key][1]:''))
    }
    if(local&&v.auto&&v.mode==='live'&&(patch.auto||patch.mode||patch.messages)){
     const cfg=group(scope).effective
     if(cfg.punish)lines.push('本群已保存自动处罚，命中规则可能触发禁言（基础时长 '+cfg.seconds+' 秒）'+(cfg.recall&&v.messages?'并尝试撤回消息。':'。'))
    }
-   if(local&&v.semantic&&v.provider&&v.mode!=='stop'&&(patch.provider||patch.semantic||patch.mode)){
+   if(local&&v.semantic&&(v.group_provider||v.provider)&&v.mode!=='stop'&&(patch.provider||'group_provider' in patch||patch.semantic||patch.mode)){
+    lines.push('本群规则判断可能发送脱敏片段并产生模型费用。')
     if(group(scope).effective.llm_all)lines.push('本群已开启「检查全部文本」，未命中硬规则的群消息可能进入模型判断。')
     else if(!v.triggers.length)lines.push('当前没有群消息预筛词。普通群消息不会进入模型判断，入群规则不受此限制。')
    }
@@ -232,7 +264,7 @@ export function createRuntime({$,node,icon,button,dialog,showDialog,decisionDial
   }
   actions.append(error,status,button('取消',()=>dialog.close()),submit)
   update();showDialog('运行设置',body,actions)
-  if(focus==='provider')provider.focus()
+  if(focus==='provider')(local?custom:provider).focus()
   if(focus==='triggers'){screening.open=true;terms.focus()}
   if(focus==='access'&&local)fields.auto.focus()
  }

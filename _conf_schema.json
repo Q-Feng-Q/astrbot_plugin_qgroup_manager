@@ -45,10 +45,15 @@
     "default": []
   },
   "fallback_provider": {
-    "description": "全局文本模型，也可在「Q群管理 → 运行设置」选择已加载的模型。留空关闭模型请求。用于指令建议和已授权群的规则判断。",
+    "description": "默认文本模型。供未单独选模型的群、指令建议和好友申请使用。留空时仅明确选择独立模型的已授权群可使用规则判断。",
     "_special": "select_provider",
     "type": "string",
     "default": ""
+  },
+  "group_providers": {
+    "type": "list",
+    "default": [],
+    "description": "本群独立模型。可在运行设置中按群选择。每行填写 机器人QQ:群号=模型供应商ID，未指定的群跟随默认模型。"
   },
   "whole_ban_groups": {
     "description": "额外允许全群禁言与解除审批的范围，机器人QQ:群号，默认全部禁止",

@@ -79,7 +79,7 @@ def fixture(folder):
                         )
                         total += n
                 if day == 0 and scope == A:
-                    for index in range(total):
+                    for _ in range(total):
                         hour = rng.randrange(0, local_time().hour + 1)
                         db.execute(
                             "INSERT INTO speech_hours VALUES(?,?,?,1) ON CONFLICT(scope,day,hour) DO UPDATE SET n=n+1",
@@ -123,6 +123,7 @@ def exercise(folder):
                 "stats.js",
                 "drafts.js",
                 "runtime.js",
+                "health.js",
                 "runtime.css",
                 "logo.png",
             ):

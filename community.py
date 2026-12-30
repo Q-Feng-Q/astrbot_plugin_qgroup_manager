@@ -29,6 +29,9 @@ ISSUES = {
 
 
 def resolve_fallback(cfg, scene, verdict):
+    # 已失效的请求不代表规则未匹配，不能触发默认动作或转交人工。
+    if verdict == "stale":
+        return "ignore"
     issue = ISSUES.get(verdict)
     if issue:
         choice = cfg[issue + "_policy"]
@@ -634,6 +637,8 @@ class Community:
                 if cfg["message_model"]
                 else "disabled"
             )
+            if verdict == "stale":
+                return
             layer = "llm"
             if verdict not in ("allow", "deny"):
                 default = resolve_fallback(cfg, "message", verdict)

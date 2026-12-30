@@ -4,9 +4,22 @@ import hashlib
 import json
 import sqlite3
 
-from .policy import group_allowed, group_scopes, model_provider, resolve
+from .policy import (
+    config_list,
+    group_allowed,
+    group_providers,
+    group_scopes,
+    model_provider,
+    resolve,
+)
 from .semantics import provider_catalog, trigger_terms
-from .settings_store import RUNTIME_FIELDS, SCOPE_TABLES, public_name, save_settings
+from .settings_store import (
+    GROUP_MODEL_FIELD,
+    RUNTIME_FIELDS,
+    SCOPE_TABLES,
+    public_name,
+    save_settings,
+)
 
 GRANTS = {
     "auto": "auto_groups",
@@ -14,7 +27,11 @@ GRANTS = {
     "messages": "message_groups",
 }
 GLOBAL = {"mode", "commands", "provider", "limit", "triggers"}
-REVISION_FIELDS = RUNTIME_FIELDS | SCOPE_TABLES.keys() | {"overrides", "max_seconds"}
+REVISION_FIELDS = (
+    RUNTIME_FIELDS
+    | SCOPE_TABLES.keys()
+    | {"overrides", "max_seconds", GROUP_MODEL_FIELD}
+)
 
 
 def _digest(data):
@@ -55,6 +72,26 @@ def _triggers(terms):
     return list(cleaned)
 
 
+def _group_models(cfg, scope, provider):
+    if scope == "*":
+        raise ValueError("请选择具体群聊后设置独立模型")
+    current = cfg.get(GROUP_MODEL_FIELD, [])
+    if not isinstance(current, list):
+        raise ValueError("独立模型列表格式异常，请在 AstrBot 插件配置中修正")
+    kept = [
+        row
+        for row in current
+        if not isinstance(row, str) or row.partition("=")[0].strip() != scope
+    ]
+    if provider:
+        if not resolve(
+            dict(cfg, emergency_stop=False), *scope.split(":"), "mute"
+        ).enabled:
+            raise ValueError("请先修复管理账号冲突或异常的管理配置")
+        kept.append(f"{scope}={provider}")
+    return kept
+
+
 class RuntimeSettings:
     def __init__(self, plugin):
         self.plugin = plugin
@@ -66,19 +103,26 @@ class RuntimeSettings:
         if scope != "*" and scope not in groups:
             raise ValueError("群不在管理范围")
         available, models = _models(getattr(p, "context", None))
+        bindings = group_providers(cfg)
+        references = {key: ref for ref, (key, _) in models.items()}
         current = model_provider(cfg)
-        selected = next((k for k, (key, _) in models.items() if key == current), None)
         terms = trigger_terms(cfg)
         visible = [term for term in terms if public_name(term)]
         limit = cfg.get("model_daily", 30)
         values = dict(
             mode=_mode(cfg),
-            provider=selected or ("missing" if current else ""),
+            provider=references.get(current, "missing" if current else ""),
             commands=cfg.get("commands_enabled", True) is True,
             limit=max(0, limit) if type(limit) is int else 0,
             triggers=visible,
         )
         counts = {}
+        if scope != "*":
+            custom = bindings.get(scope, "") if bindings is not None else None
+            values["group_provider"] = references.get(
+                custom, "" if custom == "" else "missing"
+            )
+        counts["custom"] = sum(bool((bindings or {}).get(key)) for key in groups)
         for key, field in GRANTS.items():
             allowed = set(group_scopes(cfg, field)[0])
             counts[key] = len(allowed.intersection(groups))
@@ -102,7 +146,7 @@ class RuntimeSettings:
         if (
             not isinstance(patch, dict)
             or not patch
-            or patch.keys() - GLOBAL - GRANTS.keys()
+            or patch.keys() - GLOBAL - GRANTS.keys() - {"group_provider"}
         ):
             raise ValueError("请先选择要更改的运行设置")
         changes = {}
@@ -117,15 +161,19 @@ class RuntimeSettings:
             if type(patch["commands"]) is not bool:
                 raise ValueError("群指令开关无效")
             changes["commands_enabled"] = patch["commands"]
-        if "provider" in patch:
-            key = patch["provider"]
-            if key == "":
-                changes["fallback_provider"] = ""
-            else:
-                _, models = _models(getattr(p, "context", None))
-                if not isinstance(key, str) or key not in models:
+        if "provider" in patch or "group_provider" in patch:
+            _, models = _models(getattr(p, "context", None))
+            for field in ("provider", "group_provider"):
+                if field not in patch:
+                    continue
+                key = patch[field]
+                if not isinstance(key, str) or (key and key not in models):
                     raise ValueError("该文本模型已不可用，请刷新模型列表后重新选择")
-                changes["fallback_provider"] = models[key][0]
+                provider = models[key][0] if key else ""
+                if field == "group_provider":
+                    changes[GROUP_MODEL_FIELD] = _group_models(cfg, scope, provider)
+                else:
+                    changes["fallback_provider"] = provider
         if "limit" in patch:
             limit = patch["limit"]
             if type(limit) is not int or not 0 <= limit <= 100000:
@@ -191,8 +239,26 @@ class RuntimeSettings:
         global_change = bool(changes.keys() & RUNTIME_FIELDS)
         affected = groups if global_change else [scope]
         if semantic := getattr(p, "semantic", None):
+            # 仅更换默认模型时，不中断已独立选模的群规则，也不清空其判定缓存。
+            bindings = group_providers(p.config) or {}
+            default_only = changes.keys() & RUNTIME_FIELDS == {"fallback_provider"}
+            local_change = bool(changes.keys() - RUNTIME_FIELDS)
             for group in affected:
+                if (
+                    default_only
+                    and group in bindings
+                    and not (group == scope and local_change)
+                ):
+                    continue
                 semantic.invalidate(group)
+            if changes.keys() & {
+                "emergency_stop",
+                "dry_run",
+                "fallback_provider",
+                "model_daily",
+            }:
+                for bot in config_list(p.config, "friend_bots"):
+                    semantic.invalidate(f"{bot}:friend")
         result = {"global_changed": global_change}
         try:
             for group in affected:
@@ -205,7 +271,13 @@ class RuntimeSettings:
                     "runtime_settings",
                     0,
                     "fixed",
-                    "update_runtime" if global_change else "update_access",
+                    "update_runtime"
+                    if global_change
+                    else (
+                        "update_group_model"
+                        if GROUP_MODEL_FIELD in changes
+                        else "update_access"
+                    ),
                     "pass",
                     "success",
                     None,
