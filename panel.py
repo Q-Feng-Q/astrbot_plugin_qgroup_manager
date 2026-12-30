@@ -12,7 +12,7 @@ from .notices import DEFAULTS as NOTICE_DEFAULTS
 from .notices import PRESETS, VARIABLES
 from .policy import group_scopes, resolve
 from .review import hard_join, join_fallback
-from .rule_templates import Library, quote
+from .rule_templates import Library
 
 
 class Panel:
@@ -332,17 +332,35 @@ class Panel:
 
             scopes = group_scopes(p.config)[0] if scope == "*" else [scope]
             return await asyncio.to_thread(report, p.store, scopes, body.get("days", 7))
+        if action in ("save_template", "remove_template"):
+            if scope != "*":
+                return {"error": "请在通用模板库中管理模板"}
+            try:
+                if action == "save_template":
+                    return self.library.save(body)
+                return self.library.remove(body.get("template"))
+            except ValueError as error:
+                return {"error": str(error)}
         if action in (
             "create_template",
-            "remove_template",
+            "quote_template",
             "batch_preview",
             "batch_apply",
         ):
+            if scope == "*":
+                return {"error": "请先进入具体群聊的设置"}
             try:
                 if action == "create_template":
                     return self.library.create(scope, body)
-                if action == "remove_template":
-                    return self.library.remove(body.get("template"))
+                if action == "quote_template":
+                    return self.library.preview(scope, body)
+                targets = body.get("targets")
+                if (
+                    not isinstance(targets, dict)
+                    or scope not in targets
+                    or len(targets) < 2
+                ):
+                    return {"error": "批量引用必须包含当前群和至少一个其他群"}
                 managed, invalid = group_scopes(p.config)
                 if invalid:
                     return {"error": "群管理范围有误，请先修正配置"}
@@ -359,23 +377,6 @@ class Panel:
                 return plan
             except ValueError as error:
                 return {"error": str(error)}
-        if action == "quote_template":
-            # 返回表单差异，仍需管理员使用原有保存入口提交。
-            rev = p.store.current(scope)[0]
-            shared_rev, shared = p.store.current("*")
-            if body.get("rev") != rev or body.get("shared_rev") != shared_rev:
-                return {"error": "群设置或默认模板已变化，请刷新后重新引用"}
-            try:
-                return quote(
-                    body.get("template"),
-                    body.get("parts"),
-                    scope,
-                    shared if scope != "*" else {},
-                    body.get("values"),
-                    catalog=self.library.catalog(),
-                )
-            except ValueError as exc:
-                return {"error": str(exc)}
         if action == "fixed_preview":
             # 单条试跑仅判断条件，不使用保存的配置，不触发外部调用。
             row = body["rule"]

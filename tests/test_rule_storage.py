@@ -297,6 +297,108 @@ class Storage(unittest.TestCase):
         self.assertEqual(self.store.join_facts(A, 20), (0, None, 1))
         self.assertEqual(self.store.join_facts(B, 20), (0, None, 0))
 
+    def test_standalone_template_versions_are_isolated_from_groups(self):
+        values = dict(
+            group_rules="友善交流",
+            fixed_rules=fixed("message", "human", "invite"),
+            words=["广告"],
+            llm_rules=["允许：正常提问"],
+            night="23:00-06:00",
+        )
+        request = dict(name="独立模板", values=values)
+        first = self.library.save(request)["template"]
+        self.assertEqual(self.store.current("*"), (0, {}))
+        self.assertEqual(self.store.current(A), (0, {}))
+        self.assertEqual(
+            self.library.catalog()[first]["behavior"]["night"], values["night"]
+        )
+        params = dict(
+            template=first,
+            parts=["public", "message", "words"],
+            shared_rev=0,
+            targets={A: 0, B: 0},
+            confirmed=True,
+        )
+        self.library.batch(params, [A, B], commit=True)
+        self.assertEqual(self.store.config(A)["group_rules"], "友善交流")
+        preview = params | {"targets": {A: 1, B: 1}, "parts": ["llm_rules"]}
+        self.assertEqual(self.library.batch(preview, [A, B])["changed"], 2)
+        updated = self.library.save(
+            request | {"template": first, "values": {"group_rules": "新版"}}
+        )
+        second = updated["template"]
+        self.assertNotIn(first, updated["rule_templates"])
+        self.assertEqual(self.library.catalog()[second]["public"], "新版")
+        with self.assertRaises(ValueError):
+            self.library.batch(preview, [A, B], commit=True)
+        with self.assertRaises(ValueError):
+            self.library.save(request | {"template": first})
+        with self.assertRaises(ValueError):
+            self.library.remove(first)
+        self.library.remove(second)
+        for scope in (A, B):
+            self.assertEqual(self.store.current(scope)[0], 1)
+            self.assertEqual(self.store.config(scope)["group_rules"], "友善交流")
+            self.assertFalse(self.store.config(scope)["llm_rules"])
+            self.assertEqual(
+                self.store.config(scope)["fixed_rules"], values["fixed_rules"]
+            )
+
+    def test_template_preview_merges_repeated_model_conditions_once(self):
+        key = self.library.save(
+            dict(
+                name="讨论组",
+                values={"llm_rules": ["允许：日常讨论", "拒绝: 日常讨论"]},
+            )
+        )["template"]
+        result = self.library.preview(
+            A, dict(template=key, parts=["llm_rules"], rev=0, shared_rev=0, values={})
+        )
+        self.assertEqual(result["patch"]["llm_rules"], ["允许：日常讨论"])
+        self.assertEqual(result["added"], 1)
+        self.assertTrue(result["skipped"])
+        self.assertEqual(self.store.current(A), (0, {}))
+
+    def test_template_fields_names_and_limits(self):
+        values = dict(group_rules="欢迎")
+        for invalid in (
+            {},
+            [],
+            {"fixed_rules": [{}]},
+            {"words": [""]},
+            {"llm_rules": ["不合格式"]},
+            *[
+                values | {k: v}
+                for k, v in dict(
+                    review_group="12345",
+                    review_users=["12345"],
+                    debug_mode=True,
+                    punish=True,
+                    join_allow=["答案"],
+                    welcome="仅限本群",
+                    stats=True,
+                ).items()
+            ],
+        ):
+            with self.assertRaises(ValueError):
+                self.library.save(dict(name="不能保存", values=invalid))
+        for invalid in (
+            dict(name="通用交流群"),
+            dict(template="general"),
+            dict(template=[]),
+        ):
+            with self.assertRaises(ValueError):
+                self.library.save(dict(name="规则", values=values) | invalid)
+        self.assertEqual(set(self.library.catalog()), {"general"})
+        for i in range(30):
+            key = self.library.save(dict(name=f"群规{i}", values=values))["template"]
+        with self.assertRaises(ValueError):
+            self.library.save(dict(name="额外模板", values=values))
+        with self.assertRaises(ValueError):
+            self.library.save(dict(name="群规1", values=values, template=key))
+        self.library.save(dict(name="改名", values=values, template=key))
+        self.assertEqual(len(self.library.catalog()), 31)
+
     def test_library_is_an_independent_copy(self):
         self.store.save(
             A,

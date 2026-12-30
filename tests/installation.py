@@ -258,6 +258,7 @@ async def verify(root):
     with patch("astrbot.core.star.star_manager.Metric.upload", new_callable=AsyncMock):
         try:
             legacy = False
+            old_template = None
             for version in (0, 1):
                 archive = root / "package.zip"
                 build(archive, version)
@@ -309,6 +310,24 @@ async def verify(root):
                     )
                     assert saved["status"] == "ok"
                     assert saved["data"]["groups"]["*"]["rev"] == 1
+                    if not legacy and hasattr(meta.star_cls.panel, "library"):
+                        # 仅在临时实例的内存中选中来源群，升级时仍从未管理群的状态开始。
+                        cfg = meta.star_cls.config
+                        old_groups = cfg["enabled_groups"]
+                        cfg["enabled_groups"] = ["10001:12345"]
+                        try:
+                            snapshot = await request(
+                                dict(
+                                    action="create_template",
+                                    scope="10001:12345",
+                                    name="跨版本群规",
+                                    rev=1,
+                                    shared_rev=1,
+                                )
+                            )
+                            old_template = snapshot["data"]["template"]
+                        finally:
+                            cfg["enabled_groups"] = old_groups
                     worker = meta.star_cls.worker
                 else:
                     assert worker.done()
@@ -322,11 +341,52 @@ async def verify(root):
                     assert (await request(dict(action="reject", scope="*")))[
                         "status"
                     ] == "error"
+            # 在没有任何管理群的情况下，通过已安装插件的接口独立维护模板。
+            if old_template:
+                assert data["rule_templates"][old_template]["words"] == ["保留已有规则"]
+                edited = await request(
+                    dict(
+                        action="save_template",
+                        scope="*",
+                        template=old_template,
+                        name="跨版本群规",
+                        values={"words": ["新版规则"]},
+                    )
+                )
+                new_template = edited["data"]["template"]
+                assert old_template not in edited["data"]["rule_templates"]
+                assert edited["data"]["rule_templates"][new_template]["words"] == [
+                    "新版规则"
+                ]
+                print("旧版自定义模板升级、编辑与原群隔离检查通过")
+            template_result = await request(
+                dict(
+                    action="save_template",
+                    scope="*",
+                    name="公共约定",
+                    values={"group_rules": "共同交流"},
+                )
+            )
+            template_key = template_result["data"]["template"]
+            assert (await request())["data"]["groups"] == data["groups"]
+            wrong_scope = await request(
+                dict(
+                    action="quote_template",
+                    scope="*",
+                    template=template_key,
+                    parts=["public"],
+                )
+            )
+            assert "error" in wrong_scope["data"]
             await check_group_management(ctx, request, legacy)
             worker = meta.star_cls.worker
             assert (await pm.reload(NAME))[0] and worker.done()
             assert len(ctx.registered_web_apis) == 2
-            reloaded = (await request())["data"]["groups"]["10001:12345"]["effective"]
+            state = (await request())["data"]
+            assert state["rule_templates"][template_key]["public"] == "共同交流"
+            if old_template:
+                assert state["rule_templates"][new_template]["words"] == ["新版规则"]
+            reloaded = state["groups"]["10001:12345"]["effective"]
             assert "友善交流" in reloaded["group_rules"]
             assert len(reloaded["fixed_rules"]) == 6
             assert not reloaded["punish"] and not reloaded["recall"]

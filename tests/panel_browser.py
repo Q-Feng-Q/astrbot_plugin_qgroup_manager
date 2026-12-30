@@ -49,7 +49,8 @@ def exercise(folder):
                 page.screenshot(
                     path=Path(destination) / f"{label}.png",
                     animations="disabled",
-                    full_page=label.startswith("v013-"),
+                    full_page=label.startswith("v014-")
+                    and not page.locator("dialog[open]").count(),
                 )
 
         def act(payload):
@@ -112,12 +113,12 @@ def exercise(folder):
                         width,
                     )
                     assert page.evaluate("""() => Array.from(document.querySelectorAll(
-                        '.config-card,.mini-rule,#categories,.segments,.option-row,.template-grid,.heading,#tabs'
+                        '.config-card,.mini-rule,#categories,.segments,.option-row,.catalog-grid,.heading,#tabs,dialog[open],.quote-body,.catalog-title,.pack-editor,.part-row'
                     )).every(el=>el.scrollWidth<=el.clientWidth+1)"""), (
                         label,
                         width,
                         page.evaluate("""() => Array.from(document.querySelectorAll(
-                        '.config-card,.mini-rule,#categories,.segments,.option-row,.template-grid,.heading,#tabs'
+                        '.config-card,.mini-rule,#categories,.segments,.option-row,.catalog-grid,.heading,#tabs,dialog[open],.quote-body,.catalog-title,.pack-editor,.part-row'
                     )).filter(el=>el.scrollWidth>el.clientWidth+1).map(el=>[el.className,el.id,el.scrollWidth,el.clientWidth])"""),
                     )
                     if width in (1440, 385):
@@ -127,14 +128,67 @@ def exercise(folder):
             assert page.locator("#tabs button").count() == 5
             assert page.get_by_text("配置备份与版本恢复").count() == 0
             press("通用模板库", page.locator("#tabs"))
-            assert page.locator("#apply-template").is_disabled()
+            assert page.locator("#scope").is_hidden()
+            assert (
+                page.locator("#apply-template,#library input[type=checkbox]").count()
+                == 0
+            )
+            assert "批量引用" not in page.locator("#library").inner_text()
+            assert "存为模板" not in page.locator("#library").inner_text()
             sizes("catalog-empty")
-            a, b = "10001:12345", "10002:23456"
-            cfg["enabled_groups"] = [a, b]
-            panel.group_names = {a: "方舟交流一群", b: "新手互助群"}
+            press("新建模板")
+            editor = page.locator("#editor")
+            editor.get_by_label("模板名称").fill("学习交流群")
+            editor.get_by_label("公开群规").fill("只讨论项目问题。")
+            press("添加规则", editor)
+            nested = page.locator("dialog:not(#editor)[open]")
+            nested.get_by_label("匹配文本").fill("测试广告")
+            press("添加规则", nested)
+            assert editor.locator(".mini-rule b").inner_text() == "测试广告"
+            sizes("pack-editor")
+            press("保存模板", editor)
+            editor.wait_for(state="hidden")
+            assert "学习交流群" in page.locator(".catalog-title").inner_text()
+            press("编辑", page.locator("#library"))
+            assert editor.locator(".mini-rule b").inner_text() == "测试广告"
+            editor.get_by_label("公开群规").fill("友善讨论学习问题。")
+            press("保存模板", editor)
+            editor.wait_for(state="hidden")
+            assert "友善讨论学习问题" in page.locator(".catalog-detail").inner_text()
+            press("复制为新模板")
+            press("保存模板", editor)
+            editor.wait_for(state="hidden")
+            assert "学习交流群 副本" in page.locator(".catalog-title").inner_text()
+            page.once("dialog", lambda d: d.accept())
+            press("删除", page.locator("#library"))
+            page.locator(".catalog-title", has_text="通用交流群").wait_for()
+            assert len(panel.library.catalog()) == 2
+            assert store.current("*") == (0, {})
+            search = page.get_by_label("搜索名称、规则或示例")
+            search.fill("外部网址")
+            assert page.locator(".catalog-detail code").is_visible()
+            search.fill("入群欢迎")
+            assert "提及" in page.locator(".sample-text").inner_text()
+            search.fill("不存在的规则名称")
+            assert "没有匹配" in page.locator(".catalog-detail").inner_text()
+            search.fill("")
+            a, b, c = "10001:12345", "10002:23456", "10003:39456"
+            cfg["enabled_groups"] = [a, b, c]
+            panel.group_names = {a: "方舟交流一群", b: "新手互助群", c: "活动通知群"}
             page.reload()
             page.locator("#groups button").first.wait_for()
+            for caption in ("内容审核", "规则试跑", "审核通知"):
+                page.locator("#home .line").filter(has_text=caption).click()
+                assert editor.locator(".managed-choices button").count() == 3
+                assert caption in editor.locator("h2").inner_text()
+                press("取消", editor)
+            page.locator("#home .line").filter(has_text="内容审核").click()
+            editor.get_by_role("searchbox").fill("23456")
+            editor.locator(".managed-choices button").click()
+            assert page.locator("#title").inner_text() == "新手互助群"
+            assert page.locator("#fixed-message").is_visible()
             group()
+            tab("入群规则")
             assert page.locator("#title").inner_text() == "方舟交流一群"
             assert page.locator("#categories button").all_text_contents() == [
                 "入群规则",
@@ -178,6 +232,16 @@ def exercise(folder):
                 .endswith("本群 + 1 个 QQ")
             )
             assert page.locator(".unsaved-dot").count() == 2
+            press("通用模板库", page.locator("#tabs"))
+            assert page.locator("#scope").is_hidden()
+            assert page.locator("#groupTools").is_hidden()
+            assert page.locator("#library input[type=checkbox]").count() == 0
+            press("新建模板")
+            editor.get_by_label("模板名称").fill("不保存的模板")
+            press("取消", editor)
+            group(1)
+            assert page.locator("#field-review_users").input_value() == "90125"
+            assert page.locator(".unsaved-dot").count() == 2
             save()
             assert store.current(a) == (0, {})
             assert store.config(b)["review_mode"] == "current"
@@ -195,8 +259,11 @@ def exercise(folder):
             assert "友善交流" in page.locator(".notice-example").first.inner_text()
             page.locator("#templateQuick").click()
             assert page.locator(".part-row input:checked").count() == 1
-            assert not page.get_by_label("入群 LLM 规则", exact=True).is_checked()
-            page.get_by_label("入群 LLM 规则", exact=True).check()
+            assert page.locator("#library").is_hidden()
+            assert "方舟交流一群" in page.locator(".quote-context").inner_text()
+            assert "10001" in page.locator(".quote-context").inner_text()
+            assert not editor.get_by_label("入群 LLM 规则", exact=True).is_checked()
+            editor.get_by_label("入群 LLM 规则", exact=True).check()
             page.locator("#apply-template").click()
             page.locator("#fixed-join .mini-rule").first.wait_for()
             assert page.locator("#fixed-join .mini-rule").count() == 5
@@ -211,7 +278,8 @@ def exercise(folder):
             assert page.locator("#field-warning_notice_enabled").count()
             assert not page.locator("#field-welcome_enabled").count()
             page.locator("#templateQuick").click()
-            sizes("library")
+            sizes("quote")
+            capture("v014-quote")
             page.locator("#apply-template").click()
             page.locator("#fixed-message .mini-rule").first.wait_for()
             assert page.locator("#fixed-message .mini-rule").count() == 6
@@ -271,9 +339,10 @@ def exercise(folder):
             assert store.config(b)["join_mode"] == "off"
             tab("内容审核")
             page.locator("#templateQuick").click()
-            page.get_by_label("搜索模板名称或示例").fill("外部网址")
-            page.locator(".preset-row button").click()
-            press("添加规则", page.locator("#editor"))
+            editor.get_by_label("模板类型").select_option("regex")
+            page.locator("#library-select").select_option("regex:link")
+            assert editor.get_by_label("规则场景").input_value() == "message"
+            page.locator("#apply-template").click()
             page.locator("#fixed-message .mini-rule").wait_for()
             assert (
                 page.locator("#fixed-message .mini-rule b").inner_text() == "外部网址"
@@ -288,21 +357,43 @@ def exercise(folder):
             page.locator("#discard").click()
             assert not page.locator("#field-punish").is_checked()
             assert page.locator("#fixed-message .mini-rule").count() == 0
+            group(2)
+            tab("群管理")
+            page.locator("#field-group_rules").fill("尚未提交的独立群规")
             group()
-            press("通用模板库", page.locator("#tabs"))
-            press("存为模板")
-            page.get_by_label("模板名称", exact=True).fill("只复制规则")
+            tab("内容审核")
+            page.locator("#templateQuick").click()
+            press("本群规则存为模板", editor)
+            page.get_by_label("模板名称", exact=True).fill("项目讨论群守则")
             press("保存模板")
             page.locator("#editor").wait_for(state="hidden")
-            assert (
-                "只复制规则"
-                in page.locator("#library-select option:checked").inner_text()
+            assert page.locator("#settings").is_visible()
+            page.locator("#templateQuick").click()
+            saved = next(
+                k
+                for k, t in panel.library.catalog().items()
+                if t["name"] == "项目讨论群守则"
             )
-            assert not page.get_by_label("入群固定规则", exact=True).is_checked()
+            page.locator("#library-select").select_option(saved)
+            assert not editor.get_by_label("入群固定规则", exact=True).is_checked()
             press("批量引用")
-            page.locator(".batch-targets input").last.check()
+            press("返回", editor)
+            assert page.locator("#library-select").input_value() == saved
+            assert not editor.get_by_label("入群固定规则", exact=True).is_checked()
+            press("批量引用")
+            assert page.locator(".batch-targets input").first.is_checked()
+            assert page.locator(".batch-targets input").first.is_disabled()
+            assert page.locator(".batch-targets input").last.is_disabled()
+            assert "有未保存草稿" in page.locator(".batch-targets").inner_text()
+            assert page.get_by_role("button", name="预览变更").is_disabled()
+            page.locator(".batch-targets input").nth(1).check()
+            sizes("batch-select")
             press("预览变更")
-            page.locator(".batch-card").wait_for()
+            page.locator(".batch-card").first.wait_for()
+            assert page.locator(".batch-card").count() == 2
+            assert "10 秒内达到 8 条" in page.locator(".batch-preview").inner_text()
+            assert "宵禁" not in page.locator(".batch-preview").inner_text()
+            sizes("batch-preview")
             assert store.config(b)["fixed_rules"] == store.config(a)["fixed_rules"][:5]
             press("确认保存")
             page.locator("#editor").wait_for(state="hidden")
@@ -312,7 +403,49 @@ def exercise(folder):
             assert not store.config(b)["welcome"]
             assert store.config(b)["review_mode"] == "current"
             assert store.config(a)["review_mode"] == "custom"
+            assert store.current(c) == (0, {})
+            group(2)
+            tab("群管理")
+            assert (
+                page.locator("#field-group_rules").input_value() == "尚未提交的独立群规"
+            )
+            page.once("dialog", lambda d: d.accept())
+            page.locator("#discard").click()
             assert "history" not in panel.state()["groups"][a]
+            before = store.current(a)
+            group(1)
+            tab("审核通知")
+            page.locator("#templateQuick").click()
+            assert page.locator("#apply-template").is_disabled()
+            assert "新手互助群" in editor.locator(".quote-context").inner_text()
+            editor.get_by_label("模板类型").select_option("notice")
+            page.locator("#library-select").select_option("notice:welcome")
+            assert editor.get_by_text("批量引用", exact=True).is_hidden()
+            sizes("notice-template")
+            page.locator("#apply-template").click()
+            assert page.locator("#field-welcome_enabled").is_visible()
+            assert not page.locator("#field-welcome_enabled").is_checked()
+            assert store.config(b)["welcome"] == ""
+            save()
+            assert not store.config(b)["welcome_enabled"]
+            assert (
+                store.config(b)["welcome"]
+                == panel.state()["notice_templates"]["welcome"]
+            )
+            assert store.current(a) == before
+            tab("群管理")
+            page.locator("#templateQuick").click()
+            assert editor.get_by_label("公开群规", exact=True).is_checked()
+            assert editor.locator(".part-row input:checked").count() == 1
+            press("取消", editor)
+            tab("内容审核")
+            page.locator("#templateQuick").click()
+            page.locator("#library-select").select_option(saved)
+            page.locator("#apply-template").click()
+            editor.locator(".inline-error", has_text="没有需要补充").wait_for()
+            press("取消", editor)
+            assert page.locator("#save").is_hidden()
+            group()
             press("群聊统计", page.locator("#tabs"))
             press("前往发言统计设置")
             assert page.locator("#field-stats").is_visible()
@@ -328,20 +461,29 @@ def exercise(folder):
             if os.getenv("QGM_SCREENSHOTS"):
                 page.set_viewport_size({"width": 1440, "height": 1240})
                 tab("入群规则")
-                capture("v013-join")
+                capture("v014-join")
                 tab("内容审核")
-                capture("v013-content")
+                capture("v014-content")
                 group(1)
                 tab("审核通知")
                 page.set_viewport_size({"width": 1440, "height": 860})
-                capture("v013-routing")
+                capture("v014-routing")
                 press("通用模板库", page.locator("#tabs"))
-                page.locator("#library-select").select_option("general")
+                assert page.locator("#scope").is_hidden()
                 page.set_viewport_size({"width": 1440, "height": 950})
-                capture("v013-library")
+                capture("v014-library")
+                page.locator("html").evaluate("el=>el.dataset.theme='dark'")
+                capture("v014-library-dark")
+                page.locator("html").evaluate("el=>el.dataset.theme='light'")
                 page.set_viewport_size({"width": 385, "height": 880})
                 assert page.locator("#mobileGroups").is_hidden()
-                assert page.locator("#scope").is_visible()
+                assert page.locator("#scope").is_hidden()
+                assert page.locator(".catalog-select").is_visible()
+                capture("v014-mobile")
+                page.locator(".catalog-select").select_option("regex:link")
+                assert page.locator(".catalog-detail code").is_visible()
+                page.locator(".catalog-select").select_option("notice:welcome")
+                assert "提及" in page.locator(".sample-text").inner_text()
                 page.set_viewport_size({"width": 1440, "height": 920})
             assert not errors, errors
 

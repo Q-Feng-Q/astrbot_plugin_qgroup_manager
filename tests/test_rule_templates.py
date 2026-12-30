@@ -168,6 +168,58 @@ class RuleTemplates(unittest.TestCase):
 
 
 class TemplateAPI(unittest.IsolatedAsyncioTestCase):
+    async def test_global_library_and_group_scopes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = Community(Path(tmp) / "community.db")
+            config = {"enabled_groups": []}
+            panel = Panel(SimpleNamespace(store=store, config=config))
+            create = dict(
+                action="save_template",
+                scope="*",
+                name="默认群规",
+                values={"group_rules": "友善"},
+            )
+            key = (await panel.action(create))["template"]
+            config["enabled_groups"] = [GROUP]
+            req = dict(
+                scope="*",
+                template=key,
+                parts=["public"],
+                rev=0,
+                shared_rev=0,
+                values={},
+                targets={GROUP: 0},
+            )
+            for action in (
+                "create_template",
+                "quote_template",
+                "batch_preview",
+                "batch_apply",
+            ):
+                self.assertIn("error", await panel.action(req | {"action": action}))
+            for action in ("save_template", "remove_template"):
+                self.assertIn(
+                    "error",
+                    await panel.action(
+                        create | {"scope": GROUP, "action": action, "template": key}
+                    ),
+                )
+            preview = await panel.action(
+                req | {"action": "quote_template", "scope": GROUP}
+            )
+            self.assertEqual(preview["patch"], {"group_rules": "友善"})
+            self.assertIn(
+                "error",
+                await panel.action(
+                    req | {"action": "batch_preview", "scope": GROUP, "targets": {}}
+                ),
+            )
+            self.assertNotIn(
+                "error", await panel.action(req | {"action": "remove_template"})
+            )
+            self.assertEqual(store.current(GROUP), (0, {}))
+            self.assertEqual(store.current("*"), (0, {}))
+
     async def test_preview_is_read_only_and_rejects_stale_or_unmanaged_groups(self):
         with tempfile.TemporaryDirectory() as tmp:
             store = Community(Path(tmp) / "community.db")

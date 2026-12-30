@@ -57,6 +57,17 @@ PARTS = (
     "join_llm_rules",
 )
 CUSTOM_PARTS = (*PARTS, "words", "appeal")
+BEHAVIOR_FIELDS = ("flood", "window", "night", "duplicate_limit", "behavior_action")
+TEMPLATE_FIELDS = frozenset(
+    (
+        "group_rules",
+        "fixed_rules",
+        "words",
+        "llm_rules",
+        "join_llm_rules",
+        *BEHAVIOR_FIELDS,
+    )
+)
 
 
 def language_condition(rule):
@@ -68,6 +79,8 @@ def quote(name, parts, scope, shared, draft, *, catalog=None):
     """合并到当前表单，不写数据库，也不调用模型或协议端。"""
     if catalog is None:
         catalog = RULE_TEMPLATES
+    if isinstance(name, str) and name.startswith("custom_") and name not in catalog:
+        raise ValueError("模板已更改或删除，请刷新后重新选择")
     if (
         not isinstance(name, str)
         or name not in catalog
@@ -146,9 +159,12 @@ def quote(name, parts, scope, shared, draft, *, catalog=None):
             continue
         label = "群消息" if field == "llm_rules" else "入群"
         existing = {language_condition(rule) for rule in cfg[field]}
-        new = [
-            rule for rule in template[field] if language_condition(rule) not in existing
-        ]
+        new = []
+        for rule in template[field]:
+            description = language_condition(rule)
+            if description not in existing:
+                existing.add(description)
+                new.append(rule)
         duplicates = len(template[field]) - len(new)
         if duplicates:
             skipped.append(f"{label}已有 {duplicates} 条相同描述的模型规则")
@@ -164,7 +180,7 @@ def quote(name, parts, scope, shared, draft, *, catalog=None):
 
 
 def extract(name, cfg):
-    """只从服务端已保存的配置中挑选规则，不复制审核去向、权限和通知。"""
+    """只保留可复用的规则，不复制审核去向、权限和通知。"""
     if (
         not isinstance(name, str)
         or not 1 <= len(name.strip()) <= 32
@@ -185,18 +201,9 @@ def extract(name, cfg):
         ]
     template["behavior"] = {}
     if cfg["flood"] or cfg["duplicate_limit"] or cfg["night"]:
-        template["behavior"] = {
-            field: cfg[field]
-            for field in (
-                "flood",
-                "window",
-                "night",
-                "duplicate_limit",
-                "behavior_action",
-            )
-        }
+        template["behavior"] = {field: cfg[field] for field in BEHAVIOR_FIELDS}
     if not any(template.get(key) for key in CUSTOM_PARTS):
-        raise ValueError("此群还没有可复用的规则，请先保存规则或公开群规")
+        raise ValueError("请先添加至少一条可复用的规则或公开群规")
     return template
 
 
@@ -218,9 +225,26 @@ class Library:
     def checked(self, db, scope, expected):
         rev, data = self.store.current(scope, db)
         if type(expected) is not int or rev != expected:
-            group = "默认模板" if scope == "*" else f"群 {scope}"
-            raise ValueError(f"{group} 的配置已变化，请刷新后重试")
+            group = "全局默认设置" if scope == "*" else f"群 {scope} 的配置"
+            raise ValueError(f"{group}已变化，请刷新后重试")
         return data
+
+    def preview(self, scope, body):
+        """在同一读事务中核对群版本和模板内容，只返回草稿差异。"""
+        if scope == "*":
+            raise ValueError("请先选择具体群")
+        with self.store.db() as db:
+            db.execute("BEGIN")
+            shared = self.checked(db, "*", body.get("shared_rev"))
+            self.checked(db, scope, body.get("rev"))
+            return quote(
+                body.get("template"),
+                body.get("parts"),
+                scope,
+                shared,
+                body.get("values"),
+                catalog=self.catalog(db),
+            )
 
     def create(self, scope, body):
         if scope == "*":
@@ -230,27 +254,51 @@ class Library:
             shared = self.checked(db, "*", body.get("shared_rev"))
             local = self.checked(db, scope, body.get("rev"))
             template = extract(body.get("name"), validate(shared | local))
-            catalog = self.catalog(db)
-            if len(catalog) - len(RULE_TEMPLATES) >= 30:
-                raise ValueError("最多可保存 30 个自定义模板")
-            if any(
-                template["name"].casefold() == item["name"].casefold()
-                for item in catalog.values()
-            ):
-                raise ValueError("此模板名称已存在，请使用其他名称")
-            key = "custom_" + secrets.token_hex(8)
+            return self._write(db, template)
+
+    def save(self, body):
+        """在模板库独立编写，既不读取群设置也不写入群配置。"""
+        values = body.get("values")
+        if not isinstance(values, dict) or not values.keys() <= TEMPLATE_FIELDS:
+            raise ValueError("模板只能保存通用规则和公开群规")
+        template = extract(body.get("name"), validate(values))
+        with self.store.db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            return self._write(db, template, body.get("template"))
+
+    def _write(self, db, template, previous=None):
+        catalog = self.catalog(db)
+        if previous is not None:
+            if not isinstance(previous, str) or previous in RULE_TEMPLATES:
+                raise ValueError("内置模板只读，请复制后编辑")
+            if previous not in catalog:
+                raise ValueError("模板已更改或删除，请刷新后重试")
+        elif len(catalog) - len(RULE_TEMPLATES) >= 30:
+            raise ValueError("最多可保存 30 个自定义模板")
+        name = template["name"]
+        if any(
+            key != previous and name.casefold() == item["name"].casefold()
+            for key, item in catalog.items()
+        ):
+            raise ValueError("此模板名称已存在，请使用其他名称")
+        # 群里只保存规则副本。编辑后换用新 ID，让旧预览无法误用新内容。
+        key = "custom_" + secrets.token_hex(8)
+        data = (key, name, json.dumps(template, ensure_ascii=False))
+        if previous is None:
+            db.execute("INSERT INTO rule_library VALUES(?,?,?)", data)
+        else:
             db.execute(
-                "INSERT INTO rule_library VALUES(?,?,?)",
-                (key, template["name"], json.dumps(template)),
+                "UPDATE rule_library SET id=?,name=?,body=? WHERE id=?",
+                (*data, previous),
             )
-            return dict(template=key, rule_templates=self.catalog(db))
+        return dict(template=key, rule_templates=self.catalog(db))
 
     def remove(self, key):
         if not isinstance(key, str) or key in RULE_TEMPLATES:
             raise ValueError("不能删除内置模板")
         with self.store.db() as db:
             if not db.execute("DELETE FROM rule_library WHERE id=?", (key,)).rowcount:
-                raise ValueError("模板已删除，请刷新")
+                raise ValueError("模板已更改或删除，请刷新后重试")
             return dict(rule_templates=self.catalog(db))
 
     def batch(self, body, allowed, *, commit=False):
