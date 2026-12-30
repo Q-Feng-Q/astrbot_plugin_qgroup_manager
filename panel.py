@@ -10,10 +10,11 @@ from .discovery import Directory
 from .fixed import ACTIONS, TEMPLATES, explain, first
 from .notices import DEFAULTS as NOTICE_DEFAULTS
 from .notices import PRESETS, VARIABLES
-from .policy import group_scopes, resolve
+from .policy import group_scopes, model_authorized, model_provider, resolve
 from .review import hard_join, join_fallback
 from .rule_checks import conflict_hints
 from .rule_templates import Library
+from .semantics import daily_budget, provider_loaded, trigger_terms
 from .template_links import compare
 
 
@@ -55,6 +56,24 @@ class Panel:
             location += "及指定 QQ"
         return f"转 QQ 人工复核 · {location}，实际投递时校验权限"
 
+    def model_issue(self, scope, cfg, operation="mute"):
+        """试跑说明只展示缺少的条件，不回传供应商、预筛词或其他群的授权列表。"""
+        config = self.plugin.config
+        if scope == "*" or not resolve(config, *scope.split(":"), operation).enabled:
+            return "disabled", "群管理已暂停或配置冲突"
+        if not model_authorized(config, scope):
+            return "disabled", "请在本群「LLM 判断」下点击「授权本群」"
+        provider = model_provider(config)
+        if not provider:
+            return "disabled", "请在插件配置中选择模型供应商（fallback_provider）"
+        if provider_loaded(getattr(self.plugin, "context", None), provider) is False:
+            return "failed", "所选文本模型未加载，请检查 AstrBot 供应商和插件配置"
+        if not daily_budget(config, cfg):
+            return "limited", "每日模型额度已关闭，请检查插件配置和本群额度"
+        if not daily_budget(config, self.plugin.store.config(scope)):
+            return "limited", "本群已保存的模型额度为 0，请先保存新的额度"
+        return "disabled", ""
+
     async def join_preview(self, scope, cfg, uid, text, use_model):
         from .semantics import LABELS
 
@@ -92,14 +111,15 @@ class Panel:
         choice = {"pass": "allow", "reject": "deny"}.get(rule.decision)
         hint = "disabled"
         if not choice and not rule.forced:
+            status, issue = self.model_issue(scope, cfg, "join")
             if not cfg["join_model"]:
                 data["model"] = "本群已关闭入群模型判断"
             elif not cfg["join_llm_rules"]:
                 data["model"] = LABELS["empty"]
-            elif scope not in p.config.get("semantic_groups", []) or not p.config.get(
-                "fallback_provider"
-            ):
-                data["model"] = "模型未授权"
+                hint = "empty"
+            elif issue:
+                data["model"] = issue
+                hint = status
             elif not use_model:
                 data["model"] = "符合模型判断条件，本次未调用"
                 data["human"] = "未匹配时 · " + self.review_preview(
@@ -227,6 +247,14 @@ class Panel:
                 pair,
             )
 
+    @staticmethod
+    def recent_audit(db, ids):
+        return db.execute(
+            """SELECT created,actor,target,operation,rule_id,result
+            FROM audit WHERE bot=? AND gid=? ORDER BY id DESC LIMIT 50""",
+            ids,
+        ).fetchall()
+
     def state(self):
         p = self.plugin
         p.review.expire()
@@ -235,7 +263,8 @@ class Panel:
         # 急停期间也能发现配置冲突。只读计算，不向外暴露供应商或配置原文。
         check_config = {**p.config, "emergency_stop": False}
         daily = p.config.get("model_daily", 30)
-        provider = p.config.get("fallback_provider", "")
+        _, model_invalid = group_scopes(p.config, "semantic_groups")
+        provider = model_provider(p.config)
         with closing(sqlite3.connect(p.manager.path)) as db, p.store.db() as community:
             catalog = self.library.catalog(community)
             for scope, item in groups.items():
@@ -247,15 +276,11 @@ class Panel:
                 item["checks"] = dict(
                     policy=policy.reason,
                     auto=scope in (p.config.get("auto_groups") or []),
-                    semantic=scope in (p.config.get("semantic_groups") or []),
+                    semantic=model_authorized(p.config, scope),
                     join_simulated=resolve(check_config, *ids, "join").simulate,
                     message_simulated=policy.simulate,
                 )
-                item["audit"] = db.execute(
-                    """SELECT created,actor,target,operation,rule_id,result
-                    FROM audit WHERE bot=? AND gid=? ORDER BY id DESC LIMIT 50""",
-                    ids,
-                ).fetchall()
+                item["audit"] = self.recent_audit(db, ids)
                 item["usage"] = db.execute(
                     """SELECT hit_layer,count(*) FROM audit WHERE bot=? AND gid=?
                     AND result NOT IN ('pending','fallback') GROUP BY hit_layer""",
@@ -297,12 +322,12 @@ class Panel:
             checks=dict(
                 invalid=invalid,
                 commands=p.config.get("commands_enabled", True) is True,
-                provider=isinstance(provider, str) and bool(provider.strip()),
+                provider=bool(provider),
+                provider_loaded=provider_loaded(getattr(p, "context", None), provider),
+                model_invalid=model_invalid,
+                model_writable=callable(getattr(p.config, "save_config", None)),
                 budget=daily if type(daily) is int and daily > 0 else 0,
-                triggers=any(
-                    isinstance(word, str) and word.strip()
-                    for word in (p.config.get("semantic_triggers") or [])
-                ),
+                triggers=bool(trigger_terms(p.config)),
             ),
         )
 
@@ -358,6 +383,32 @@ class Panel:
         p = self.plugin
         scope = body["scope"]
         action = body["action"]
+        if action == "model_access":
+            enabled = body.get("enabled")
+            error = self.directory.model_access(scope, enabled, body.get("expected"))
+            if error:
+                return {"error": error}
+            bot, gid = map(int, scope.split(":"))
+            result = {"semantic": model_authorized(p.config, scope)}
+            try:
+                p.manager.record(
+                    bot,
+                    gid,
+                    -1,
+                    bot,
+                    "model_access",
+                    0,
+                    "fixed",
+                    "grant_model" if enabled else "revoke_model",
+                    "pass",
+                    "success",
+                    None,
+                )
+                with closing(sqlite3.connect(p.manager.path)) as db:
+                    result["audit"] = self.recent_audit(db, (bot, gid))
+            except sqlite3.Error:
+                result["warning"] = "授权状态已更新，但操作审计暂时不可用"
+            return result
         if action == "manage":
             enabled = body["enabled"]
             error = await self.directory.manage(scope, enabled, body.get("role"))
@@ -366,6 +417,8 @@ class Panel:
             bot, gid = map(int, scope.split(":"))
             if not enabled:
                 self._deactivate(bot, gid)
+                if semantic := getattr(p, "semantic", None):
+                    semantic.invalidate(scope)
             p.manager.record(
                 bot,
                 gid,
@@ -399,7 +452,10 @@ class Panel:
                 validate(body.get("values"), partial=True)
                 return dict(
                     issues=conflict_hints(
-                        validate((p.store.current("*")[1] if scope!="*" else {}) | body["values"])
+                        validate(
+                            (p.store.current("*")[1] if scope != "*" else {})
+                            | body["values"]
+                        )
                     )
                 )
             except ValueError as error:
@@ -502,12 +558,8 @@ class Panel:
                 return await self.join_preview(
                     scope, cfg, int(actor), text, body.get("use_model") is True
                 )
-            authorized = (
-                scope != "*"
-                and resolve(p.config, *scope.split(":"), "mute").enabled
-                and scope in p.config.get("semantic_groups", [])
-                and bool(p.config.get("fallback_provider"))
-            )
+            status, issue = self.model_issue(scope, cfg)
+            authorized = not issue
             rule = check(
                 cfg,
                 actor,
@@ -563,10 +615,12 @@ class Panel:
                         scope, int(actor), kind, text, cfg, preview=True
                     )
                 else:
-                    decision, layer = resolve_fallback(cfg, kind, "disabled"), "default"
+                    decision, layer = resolve_fallback(cfg, kind, status), "default"
                 return dict(
                     rule="clear",
-                    model=LABELS[decision] if layer == "llm" else "未使用或未匹配",
+                    model=LABELS[decision]
+                    if layer == "llm"
+                    else issue or "未使用或未匹配",
                     human={
                         "human": self.review_preview(scope, kind, cfg),
                         "allow": "内容放行，保留必要确认",
@@ -578,7 +632,7 @@ class Panel:
                 p.config, scope, text, cfg["llm_all"]
             )
             model = (
-                "未进入预筛范围，跳过模型"
+                issue or "未进入预筛范围，请检查预筛词或「检查全部文本」"
                 if rule == "clear"
                 else "硬规则已判定，跳过模型"
             )
@@ -590,8 +644,10 @@ class Panel:
                     model = "本群关闭了此场景的 LLM 判断"
                 elif not cfg["llm_rules"]:
                     model = LABELS["empty"]
+                    answer = "empty"
                 elif not authorized:
-                    model = "模型未授权或群管理已暂停"
+                    model = issue
+                    answer = status
                 elif body.get("use_model") is True:
                     answer = await p.semantic.ask(
                         scope,

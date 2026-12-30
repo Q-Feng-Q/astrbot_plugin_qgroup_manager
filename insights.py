@@ -7,7 +7,7 @@ from datetime import datetime, timedelta, timezone
 
 from .discipline import BEHAVIOR
 from .fixed import TEMPLATES
-from .policy import resolve
+from .policy import model_authorized, model_provider, resolve
 
 TZ = timezone(timedelta(hours=8))
 log = logging.getLogger(__name__)
@@ -59,13 +59,11 @@ def candidate_skipped(config, scope, cfg, scene, text):
 
     rules = cfg["llm_rules" if scene == "message" else scene + "_llm_rules"]
     budget = daily_budget(config, cfg)
-    provider = config.get("fallback_provider")
     return bool(
         cfg[scene + "_model"]
         and rules
-        and scope in config.get("semantic_groups", [])
-        and isinstance(provider, str)
-        and provider.strip()
+        and model_authorized(config, scope)
+        and model_provider(config)
         and type(budget) is int
         and budget > 0
         and (scene != "message" or candidate(config, scope, text, cfg["llm_all"]))

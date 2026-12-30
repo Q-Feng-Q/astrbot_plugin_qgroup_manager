@@ -45,7 +45,8 @@
     "default": []
   },
   "fallback_provider": {
-    "description": "模型供应商 ID，空值关闭。未识别动词可建议标准命令，另行启用 semantic_groups 后按群内 LLM 规则匹配内容",
+    "description": "模型供应商。留空关闭模型请求。用于指令建议和已授权群的规则判断。",
+    "_special": "select_provider",
     "type": "string",
     "default": ""
   },
@@ -92,7 +93,7 @@
   "semantic_groups": {
     "type": "list",
     "default": [],
-    "description": "可选 AI 辅助群，机器人QQ:群号。仅硬规则未命中才匹配 LLM 规则，命中后按规则放行或拒绝，未匹配交给 QQ 或默认处理。"
+    "description": "本群模型授权。可直接在群设置的「LLM 判断」处授权或撤销，也可每行填写 机器人QQ:群号。硬规则未判定时才进入模型判断。"
   },
   "model_daily": {
     "type": "int",

@@ -74,7 +74,7 @@ const modeOptions={current:'本群',custom:'指定群',none:'不发群聊'}
 choices.review_mode={...modeOptions,auto:'自动判断'}
 const hints={fuse_limit:'同群一分钟内最多 1 至 3 次消息处罚。超出后暂停消息撤回和禁言，并通知审核会话。',fuse_minutes:'1 至 60 分钟，到期自动恢复。',card_default:'放行只允许本次名片修改，仍须通过权限校验。',title_default:'放行只通过内容检查，不代替高风险审批。',appeal_default:'放行表示受理后转交管理员，不自动解禁。',command_default:'放行仅提示标准命令，不直接执行。',message_default:'拒绝会按处罚设置处理。',join_default:'放行会尝试同意申请，请谨慎设置。',llm_all:'关闭时仅检查含预筛词的群消息。开启后检查所有未命中硬规则的文本，可能增加模型费用与审核通知。',llm_rules:'每行一条，最多 12 条。允许则放行，拒绝按消息防护设置处理。',join_llm_rules:'仅规则优先模式生效。允许仍需满足等级门槛，拒绝将直接拒绝申请。',review_group:'请输入一个独立的管理群号，机器人需要加入该群。',review_users:'每行一个 QQ 号，最多 20 人。仅向原群群主和管理员私发。',builtin:'识别常见的引流与刷单广告',words:'每行一个，命中任意一项触发',exempt:'每行一个 QQ 号，跳过消息检查',flood:'窗口内达到此数量判定刷屏，0 关闭',window:'刷屏计数的时间范围，单位秒',night:'北京时间，支持跨日。留空关闭',punish:'需同时开放本群自动操作权限',join_mode:'优先匹配拒绝词，再核对通过回答',report_at:'北京时间，留空不推送',recall:'需单独开放消息管理权限'}
 const names={paused:'处罚暂停中',tripped:'已触发熔断',repeated:'重复发言',confirmed:'已确认',content:'内容规则',default:'默认方式',selected:'已选择',unmatched:'规则未匹配',allow:'放行',deny:'拒绝',dismissed:'判定正常',notify:'审核通知',review_group:'审核群',review_user:'审核私聊',unconfigured:'未配置接收人',fixed:'硬规则',llm:'模型判断',human:'人工审批',mute:'禁言',release:'解禁',join:'入群审核',member:'查询成员',card:'修改名片',lock:'全群禁言',unlock:'解除全群禁言',kick:'踢出成员',blacklist:'拉黑',promote:'设管理员',demote:'取消管理员',notice:'发公告',everyone:'提醒全体',title:'设置头衔',query:'信息查询',review:'人工复核',authorized:'权限通过',hierarchy:'权限不足',verb:'指令识别',message:'消息分析',join_review:'入群审核',simulation:'模拟运行',waiting:'待审批',success:'已完成',simulated:'模拟通过',pending:'执行中',unconfirmed:'待核实',failed:'失败',ignored:'已忽略',expired:'已过期',skipped:'已跳过',blocked:'已拦截',rejected:'已拒绝',suggested:'已建议',observed:'仅记录',word:'命中违禁词',flood:'触发刷屏限制',clear:'未命中',night:'宵禁时段',builtin:'命中广告词',manual:'转人工审核',pass:'通过',reject:'拒绝',exempt:'免检',ignore:'忽略',limited:'已限流',counting:'累计中',protected:'受保护',semantic:'语义判断',no_match:'未匹配',invalid:'参数无效',disabled:'未启用',emergency:'急停',ambiguous:'成员重名',rename:'修改群名',upload:'上传群文件',cleanup:'清理成员',recall:'批量撤回',like:'点赞',poke:'戳一戳',unknown:'待核实'}
-Object.assign(names,{management:'群聊管理',enable:'开启管理',disable:'关闭管理'})
+Object.assign(names,{model_access:'本群模型授权',grant_model:'授权本群',revoke_model:'撤销授权',management:'群聊管理',enable:'开启管理',disable:'关闭管理'})
 Object.assign(hints,{
  points_enabled:'开启后用积分决定是否处罚，替代一分钟内的触发次数。自动处罚、限流和熔断仍生效。',
  points_hours:'1 至 720 小时，仅累计有效期内未纠正的违规。',
@@ -446,8 +446,8 @@ function showChecks(initial){
    paused?'请先修复管理范围或授权配置。':!global.commands?'commands_enabled 已关闭，统计与自动规则独立运行。':'实际执行仍需对应操作授权和 QQ 群权限。',paused?'red':!global.commands?'gray':c.message_simulated?'amber':'green')
   const total=v.fixed_rules.filter(r=>r.enabled).length
   add('固定规则',total+' 条启用','优先检查已有硬规则，再按列表顺序匹配首条启用的规则。',total?'green':'gray','固定规则')
-  const model=!v.message_model?'本群关闭了消息模型判断。':!c.semantic?'本群未加入 semantic_groups。':!global.provider?'尚未设置 fallback_provider。':!dailyLimit(v)?'每日模型额度已关闭。':!v.llm_rules.length?'尚未填写群消息 LLM 规则。':!global.triggers&&!v.llm_all?'请设置 semantic_triggers，或按需开启检查全部文本。':''
-  add('群消息 LLM',model?'未启用':paused?'已暂停':'已配置',model||'每天最多 '+dailyLimit(v)+' 次。模拟模式下也可能消耗额度。',model?'gray':paused?'amber':'green','消息风控')
+  const issues=modelProblems(k,v,'message')
+  add('群消息 LLM',issues[0]?.name||'已配置',issues.map(i=>i.reason).join(' ')||'每天最多 '+dailyLimit(v)+' 次。模拟模式下也可能消耗额度。',issues.length?'amber':'green','消息风控')
   const pending=paused||!c.auto||c.join_simulated
   add('入群审核',v.join_mode==='off'?'关闭':pending?'不执行':v.join_mode==='rules'?'规则优先':'人工审核',
     v.join_mode==='off'?'申请保留在 QQ 处理。':!c.auto?'本群缺少自动操作授权。':pending?'当前不会自动通过、拒绝或投递入群申请。':'入群申请仍受本群等级和次数限制。',v.join_mode==='off'?'gray':pending?'amber':'green','入群规则')
@@ -780,6 +780,7 @@ function put(key,value){
  const original=state.groups[scope].values
  if(!Object.hasOwn(original,key)&&JSON.stringify(defaults()[key])===JSON.stringify(value))delete draft[key]
  else draft[key]=value
+ if(key==='join_mode'||key==='llm_all'||key==='model_limit'||key.endsWith('_enabled')||key.endsWith('_model')||key.endsWith('llm_rules'))refreshModelAccess()
  changes()
 }
 function changes(){
@@ -982,17 +983,133 @@ function flag(key,title,description,items){
  wrap.append(control,body)
  return wrap
 }
+function modelProblems(k,v,scene){
+ const g=state.groups[k],c=g.checks,checks=state.checks,issues=[]
+ const add=(name,reason)=>issues.push({name,reason})
+ if(!c.semantic)add('未授权','在「LLM 判断」下点击「授权本群」，核对机器人和群号后确认。')
+ if(!checks.provider)add('未选模型','在 AstrBot 的本插件配置中选择「模型供应商」（fallback_provider）。')
+ else if(checks.provider_loaded===false)add('模型未加载','在 AstrBot 中启用所选的文本模型，或重新选择插件的模型供应商。')
+ if(!checks.budget)add('全局额度为 0','插件配置中的每日模型上限（model_daily）须大于 0。')
+ else if(!dailyLimit(v))add('本群额度为 0','到「群管理」调整本群每日请求次数，保存后生效。')
+ else if(usedToday(g)>=dailyLimit(v))add('今日额度用尽','模型额度按北京时间每日零点重置。')
+ if(state.stop)add('全局急停','插件处于急停状态，所有群都暂停调用。')
+ if(c.policy!=='enabled')add('管理范围异常','请核对管理范围，确保本群只由一个机器人管理。')
+ if(!scene){
+  const selected=Object.keys(fixedScenes).filter(s=>{
+   if(s==='join'&&v.join_mode!=='rules')return false
+   if(!['message','join'].includes(s)&&!v[s+'_enabled'])return false
+   return v[s+'_model']&&v[s==='message'?'llm_rules':s+'_llm_rules'].length
+  })
+  if(!selected.length)add('未配置场景','请在「入群规则」或「内容审核」中启用相应场景，并填写模型规则。')
+  else if(selected.every(s=>s==='join'&&(!c.auto||c.join_simulated)||s==='message'&&!checks.triggers&&!v.llm_all)){
+   add('场景未就绪','已设置的场景暂不满足调用条件，请在对应的「LLM 判断」下查看原因。')
+  }
+ }else{
+  if(scene==='join'){
+   if(v.join_mode!=='rules')add('未使用入群规则','入群审核选择「规则优先」才会判断入群回答。')
+   if(!c.auto)add('入群操作未授权','入群处理还需单独配置自动操作授权（auto_groups）。')
+   if(c.join_simulated)add('入群模拟中','模拟模式下不处理真实入群申请。')
+  }else if(scene==='message'){
+   if(!checks.triggers&&!v.llm_all)add('未设置预筛词','请在插件配置中设置预筛词（semantic_triggers），或按需开启「检查全部文本」。')
+  }else if(!v[scene+'_enabled'])add('场景已关闭','请先启用本场景的内容检查。')
+  if(!v[scene+'_model'])add('模型判断已关闭','此场景已关闭 LLM 判断。')
+  const key=scene==='message'?'llm_rules':scene+'_llm_rules'
+  if(!v[key].length)add('缺少模型规则','请填写至少一条模型规则，或从「引用模板」中选取。')
+ }
+ return issues
+}
+function accessBlocker(k){
+ const c=state.groups[k].checks,checks=state.checks
+ if(!checks.model_writable)return '当前配置只读，请在插件配置的 semantic_groups 中设置。'
+ if(c.semantic)return ''
+ const invalid=checks.model_invalid||[]
+ if(invalid.length){
+  const where=invalid[0]?'第 '+invalid.slice(0,5).join('、')+' 行':'列表'
+  return '请先修正插件配置 semantic_groups 的'+where+'，每行填写 机器人QQ:群号。'
+ }
+ return c.policy==='enabled'?'':'管理范围异常，请先核对本群的机器人。'
+}
+function changeAccess(current,scene){
+ if(busy||current!==scope||page!=='settings'||accessBlocker(current))return
+ const g=state.groups[current],expected=g.checks.semantic,enabled=!expected,[bot,gid]=current.split(':')
+ const body=node('div','','rule-body access-body'),actions=node('div','','dialog-actions')
+ const error=node('small','','inline-error')
+ error.setAttribute('role','alert')
+ const group=node('div','','access-target')
+ group.append(glyph('users'),pair(groupName(current),'群号 '+gid+' · 机器人 '+bot))
+ body.append(group)
+ if(enabled){
+  body.append(node('p','仅限当前机器人和本群。群消息、入群回答、群名片、头衔和申诉共用授权，各场景保留自己的开关。'),
+   node('p','硬规则未判定时，可能向模型供应商发送脱敏片段和规则。模拟模式下也可能产生费用。'))
+  if(g.effective.llm_all)body.append(node('p','本群已开启「检查全部文本」，所有未被硬规则处理的群消息都可能进入模型判断或人工复核。','access-caution'))
+  const reasons=modelProblems(current,g.effective,scene).slice(1)
+  if(reasons.length){
+   const box=node('div','','access-summary')
+   box.append(node('b','授权后仍需检查已保存的设置'))
+   for(const issue of reasons)box.append(node('p',issue.reason))
+   body.append(box)
+  }
+ }else{
+  body.append(node('p','立即停止该机器人在本群的模型规则判断，清除本群缓存。普通群消息的模型预筛和后续人工转交也会停止。'),
+   node('p','硬规则仍会执行，规则和额度设置保留。其他群和独立的管理指令建议不受影响。已发出的请求无法撤回。'))
+ }
+ body.append(node('small',dirty?'确认后立即生效。当前草稿会保留，需另点「保存本群」。':'确认后立即生效，不改变自动操作授权或处罚设置。'),error)
+ const cancel=button('取消',()=>dialog.close())
+ const confirm=button(enabled?'确认授权':'确认撤销',async()=>{
+  if(busy||scope!==current||!dialog.open)return
+  busy=true;dialog.inert=true;lockGroupTools(true)
+  error.textContent=''
+  try{
+   const out=await api.apiPost('action',{action:'model_access',scope:current,enabled,expected})
+   if(out.error||out.semantic!==enabled)throw Error(out.error||'未确认授权状态，请刷新后核对。')
+   g.checks.semantic=out.semantic
+   if(out.audit)g.audit=out.audit
+   dialog.close()
+   refreshModelAccess();overview()
+   note(out.warning||groupName(current)+(enabled?' · 已授权本群使用模型':' · 已撤销模型授权'))
+  }catch(e){
+   error.textContent=e.message||'未能确认授权状态，请刷新后核对。'
+   error.scrollIntoView({block:'nearest'})
+  }finally{busy=false;dialog.inert=false;lockGroupTools(false)}
+ },enabled?'primary':'danger')
+ actions.append(cancel,confirm)
+ showDialog(enabled?'授权本群使用模型':'撤销本群模型授权',body,actions)
+}
+function modelAccess(scene=''){
+ const current=scope,area=node('div','','model-access')
+ area.dataset.scene=scene
+ const line=node('div','','access-line'),label=node('b'),action=button('',()=>changeAccess(current,scene),'link')
+ const desc=node('p'),more=node('details','','access-more'),summary=node('summary'),list=node('ul')
+ line.append(label,action);more.append(summary,list);area.append(line,desc,more)
+ area.refresh=()=>{
+  const allowed=state.groups[current].checks.semantic,blocker=accessBlocker(current)
+  const reasons=modelProblems(current,config(),scene)
+  if(!allowed)reasons.shift()
+  area.dataset.authorized=String(allowed)
+  area.dataset.ready=String(allowed&&!reasons.length)
+  label.textContent=allowed?'本群已授权'+(reasons.length?' · 暂不调用':' · 已配置'):'本群未授权'
+  action.textContent=allowed?'撤销授权':'授权本群'
+  action.hidden=!!blocker
+  desc.textContent=blocker||(!allowed?'授权前，群规则判断不会发送内容给模型。':reasons.shift()?.reason||
+   (scene?'硬规则未判定时，按当前规则和额度调用。':'各场景共用授权，具体规则和开关按场景设置。'))
+  more.hidden=!reasons.length
+  summary.textContent=(allowed?'其他调用条件':'授权后仍需检查')+'（'+reasons.length+'）'
+  list.replaceChildren(...reasons.map(r=>node('li',r.reason)))
+ }
+ area.refresh()
+ return area
+}
+function refreshModelAccess(){
+ for(const item of $('fields').querySelectorAll('.model-access'))item.refresh()
+}
 function fallbackFields(scene){
  const area=node('div','','fallbacks'),key=scene==='message'?'llm_rules':scene+'_llm_rules'
- const global=state.checks,c=state.groups[scope].checks
- const why=!c.semantic?'本群未获得模型授权':!global.provider?'尚未选择模型':!dailyLimit(config())?'模型额度已关闭':''
  const title=scene==='command'?'模型辅助识别':'LLM 判断'
  if(scene==='command')area.append(field('command_model',title,'只建议标准禁言或解禁写法，不代替权限检查。'))
  else{
-  const items=[field(key,'模型规则','每行以「允许：」或「拒绝：」开头，最多 12 条。')]
+  const items=[modelAccess(scene),field(key,'模型规则','每行以「允许：」或「拒绝：」开头，最多 12 条。')]
   if(scene==='message')area.append(field('llm_all','检查全部文本','关闭时只有命中预筛词的候选消息继续判断。开启可能增加模型调用和人工复核。'))
-  const reason=why?why+'，暂不调用。':scene==='message'?'优先使用固定规则，剩余候选消息才交给模型。':'固定规则未判定时使用，未填写模型规则则跳过。'
-  area.append(flag(scene+'_model',title,reason,items))
+  area.append(flag(scene+'_model',title,'硬规则未判定时，再按本场景的模型规则判断。',items))
  }
  area.append(field(scene+'_human','转人工复核','仍无法判断时，按「审核通知」中的去向推送。'),
   field(scene+'_default','默认处理',hints[scene+'_default']||'未转人工且没有判定时生效。'))
@@ -1138,10 +1255,8 @@ function overview(){
  const live=(simulate)=>global||(simulate?'模拟':!c.auto?'未授权':'')
  const content=v.words.length||v.builtin||v.flood||v.duplicate_limit||v.night||v.fixed_rules.some(r=>r.enabled&&r.scene==='message')
  const eligible=v.message_model&&v.llm_rules.length&&(v.llm_all||state.checks.triggers)
- const anyModel=eligible||(v.join_mode==='rules'&&v.join_model&&v.join_llm_rules.length)||
-    ['card','title','appeal'].some(k=>v[k+'_enabled']&&v[k+'_model']&&v[k+'_llm_rules'].length)
  const used=usedToday(g),cap=dailyLimit(v),delivering=routeLabel(v)
- const model=!anyModel?'未配置':global||(!c.semantic?'未授权':!state.checks.provider?'未选模型':!cap?'已关闭':used>=cap?'额度用尽':used+' / '+cap+' 次')
+ const model=modelProblems(scope,v,'')[0]?.name||used+' / '+cap+' 次'
  const pause=global||(!c.auto?'未授权':c.message_simulated?'模拟':'')
  const join=v.join_mode==='off'?'关闭':live(c.join_simulated)||(v.join_mode==='manual'?'人工审核':'规则优先')
  const controls=!(content||eligible)?'未配置':global||(g.paused_until>Date.now()/1000?'处罚暂停':c.message_simulated?'模拟':!c.auto?'自动操作未授权':v.punish?'可处罚':'不自动处罚')
@@ -1186,7 +1301,7 @@ function modelSettings(){
  }
  sync()
  top.append(text,node('small','今日复用 '+(g.cache_hits||0)+' 次'),meter)
- return card('模型额度与缓存','spark',top,
+ return card('模型授权与额度','spark',modelAccess(),top,
   hint('全局上限为每群每天 '+ceiling+' 次，按北京时间重置。各场景共用额度。'),
   line,number,field('model_cache_seconds','重复消息复用（秒）','仅复用本群相同消息的明确判定。0 关闭，最长 600 秒。'))
 }

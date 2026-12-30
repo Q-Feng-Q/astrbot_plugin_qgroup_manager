@@ -6,7 +6,7 @@ import time
 from datetime import datetime, timedelta, timezone
 
 from .delivery import same_rules
-from .policy import group_scopes
+from .policy import group_scopes, model_authorized
 
 log = logging.getLogger(__name__)
 TASKS = {
@@ -134,7 +134,7 @@ class Monitor:
                 if (
                     item[4] is not None
                     and same_rules(cfg, item[5])
-                    and (item[7] or scope in self.p.config.get("semantic_groups", []))
+                    and (item[7] or model_authorized(self.p.config, scope))
                 ):
                     return "mute"
             elif same_rules(cfg, item[7]):

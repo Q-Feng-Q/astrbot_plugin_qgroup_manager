@@ -113,12 +113,12 @@ def exercise(folder):
                         width,
                     )
                     assert page.evaluate("""() => Array.from(document.querySelectorAll(
-                        '.config-card,.mini-rule,#categories,.segments,.option-row,.catalog-grid,.heading,#tabs,dialog[open],.quote-body,.catalog-title,.pack-editor,.part-row'
+                        '.config-card,.mini-rule,#categories,.segments,.option-row,.catalog-grid,.heading,#tabs,dialog[open],.quote-body,.catalog-title,.pack-editor,.part-row,.model-access,.access-target,.access-body'
                     )).every(el=>el.scrollWidth<=el.clientWidth+1)"""), (
                         label,
                         width,
                         page.evaluate("""() => Array.from(document.querySelectorAll(
-                        '.config-card,.mini-rule,#categories,.segments,.option-row,.catalog-grid,.heading,#tabs,dialog[open],.quote-body,.catalog-title,.pack-editor,.part-row'
+                        '.config-card,.mini-rule,#categories,.segments,.option-row,.catalog-grid,.heading,#tabs,dialog[open],.quote-body,.catalog-title,.pack-editor,.part-row,.model-access,.access-target,.access-body'
                     )).filter(el=>el.scrollWidth>el.clientWidth+1).map(el=>[el.className,el.id,el.scrollWidth,el.clientWidth])"""),
                     )
                     if width in (1440, 385):
@@ -537,6 +537,72 @@ def exercise(folder):
             assert store.current(a) == before
             group()
             tab("内容审核")
+            # 实际提交授权与规则草稿分离，取消、跨群切换和撤销都不能写入草稿。
+            access = page.locator(".model-access[data-scene=message]")
+            assert "本群未授权" in access.inner_text()
+            assert "本群未获得模型授权" not in page.locator("#fields").inner_text()
+            draft_rule = "拒绝：明确诱导私下转账"
+            page.locator("#field-llm_rules").fill(draft_rule)
+            access.evaluate("el=>el.scrollIntoView({block:'center'})")
+            capture("model-access")
+            press("授权本群", access)
+            assert "10001" in editor.inner_text() and "12345" in editor.inner_text()
+            assert "模拟模式" in editor.inner_text()
+            assert "当前草稿会保留" in editor.inner_text()
+            sizes("model-confirm")
+            press("取消", editor)
+            assert not cfg.get("semantic_groups")
+            press("授权本群", access)
+            press("确认授权", editor)
+            editor.wait_for(state="hidden")
+            assert cfg["semantic_groups"] == [a]
+            assert "本群已授权" in access.inner_text()
+            assert "暂不调用" in access.inner_text()
+            assert "fallback_provider" in access.inner_text()
+            assert page.locator("#field-llm_rules").input_value() == draft_rule
+            assert store.current(a) == before
+            access.locator("summary").click()
+            assert "semantic_triggers" in access.inner_text()
+            access.evaluate("el=>el.scrollIntoView({block:'center'})")
+            capture("model-active")
+            page.locator("#field-llm_all").check()
+            assert "semantic_triggers" not in access.inner_text()
+            group(1)
+            tab("群管理")
+            assert "本群未授权" in page.locator(".model-access").inner_text()
+            group()
+            tab("入群规则")
+            join_access = page.locator(".model-access[data-scene=join]")
+            assert "本群已授权" in join_access.inner_text()
+            press("撤销授权", join_access)
+            press("取消", editor)
+            assert cfg["semantic_groups"] == [a]
+            tab("群管理")
+            press("撤销授权", page.locator(".model-access"))
+            press("确认撤销", editor)
+            editor.wait_for(state="hidden")
+            assert cfg["semantic_groups"] == []
+            assert cfg["enabled_groups"] == [a, b, c]
+            press("操作审计", page.locator("#tabs"))
+            assert "撤销授权" in page.locator("#audit .records").inner_text()
+            group()
+            tab("内容审核")
+            assert "本群未授权" in access.inner_text()
+            assert page.locator("#field-llm_rules").input_value() == draft_rule
+            assert store.current(a) == before
+            page.once("dialog", lambda d: d.accept())
+            page.locator("#discard").click()
+            tab("入群规则")
+            join_access.evaluate("el=>el.scrollIntoView({block:'center'})")
+            capture("model-join")
+            page.set_viewport_size({"width": 385, "height": 844})
+            join_access.evaluate("el=>el.scrollIntoView({block:'center'})")
+            capture("model-mobile")
+            page.locator("html").evaluate("el=>el.dataset.theme='dark'")
+            capture("model-mobile-dark")
+            page.locator("html").evaluate("el=>el.dataset.theme='light'")
+            page.set_viewport_size({"width": 1440, "height": 920})
+            tab("内容审核")
             if os.getenv("QGM_SCREENSHOTS"):
                 page.set_viewport_size({"width": 1440, "height": 1240})
                 tab("入群规则")
@@ -566,6 +632,37 @@ def exercise(folder):
                 page.set_viewport_size({"width": 1440, "height": 920})
             assert not errors, errors
 
+            # 使用临时配置检查状态提示，不执行模型或 QQ 请求。
+            previous_cfg = dict(cfg)
+            cfg.update(
+                emergency_stop=False,
+                dry_run=True,
+                semantic_groups=[a],
+                semantic_triggers=["交易"],
+                fallback_provider="local-provider",
+            )
+            page.reload()
+            page.locator("#groups button").first.wait_for()
+            group()
+            tab("内容审核")
+            assert "本群已授权 · 已配置" in access.inner_text()
+            assert access.get_attribute("data-ready") == "true"
+            page.locator("#field-llm_rules").fill("")
+            assert "至少一条模型规则" in access.inner_text()
+            assert access.get_attribute("data-ready") == "false"
+            page.once("dialog", lambda d: d.accept())
+            page.locator("#discard").click()
+            assert access.get_attribute("data-ready") == "true"
+            # 另一个窗口刚撤销授权。旧窗口不能盲目提交，错误留在确认框中。
+            cfg["semantic_groups"] = [b]
+            press("撤销授权", access)
+            press("确认撤销", editor)
+            editor.locator(".inline-error", has_text="已变化").wait_for()
+            press("取消", editor)
+            assert cfg["semantic_groups"] == [b]
+            cfg.clear()
+            cfg.update(previous_cfg)
+            assert not errors, errors
             if os.getenv("QGM_TEST_DISCOVERY"):
                 # 同群多机器人、无预填群号、角色失败与旧群恢复。
                 async def call(action, self_id, **kw):

@@ -7,9 +7,9 @@ from .operations import OTHER, READ, RISK
 SCOPE = re.compile(r"[1-9][0-9]{0,11}:[1-9][0-9]{0,11}")
 
 
-def group_scopes(config):
+def group_scopes(config, field="enabled_groups"):
     """保留可展示的群和错误行号，避免把配置原文发到面板。"""
-    entries = config.get("enabled_groups", [])
+    entries = config.get(field, [])
     if not isinstance(entries, list):
         return [], [0]
     groups, invalid = {}, []
@@ -19,6 +19,22 @@ def group_scopes(config):
         else:
             groups[entry] = None
     return list(groups), invalid
+
+
+def model_authorized(config, scope):
+    """只接受完整的机器人和群号组合，字符串配置不能按子串授权。"""
+    entries = config.get("semantic_groups", [])
+    return (
+        isinstance(entries, list)
+        and isinstance(scope, str)
+        and bool(SCOPE.fullmatch(scope))
+        and scope in entries
+    )
+
+
+def model_provider(config):
+    provider = config.get("fallback_provider")
+    return provider.strip() if isinstance(provider, str) else ""
 
 
 @dataclass(frozen=True)

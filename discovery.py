@@ -225,34 +225,76 @@ class Directory:
             return "保存失败，请检查配置文件权限或重新加载最新配置"
         return None
 
-    def _save(self, config, original, updated):
+    def model_access(self, scope, enabled, expected):
+        """只变更当前管理账号与本群的模型授权，不改场景、供应商或自动操作范围。"""
+        if (
+            not isinstance(scope, str)
+            or not SCOPE.fullmatch(scope)
+            or type(enabled) is not bool
+            or type(expected) is not bool
+            or expected == enabled
+        ):
+            return "请选择具体群并确认授权变更"
+        if getattr(self.plugin, "worker", True) is None:
+            return "插件已停用"
+        config = self.plugin.config
+        if scope not in group_scopes(config)[0]:
+            return "本群已关闭管理，请刷新"
+        allowed, invalid = group_scopes(config, "semantic_groups")
+        if (scope in allowed) != expected:
+            return "模型授权已变化，请刷新后重试"
+        if enabled:
+            if invalid:
+                return "请先到插件配置修正 semantic_groups，格式为 机器人QQ:群号"
+            check = dict(config, emergency_stop=False)
+            if not resolve(check, *scope.split(":"), "mute").enabled:
+                return "管理范围存在冲突或配置异常，请先核对本群的机器人"
+        original = config.get("semantic_groups", [])
+        updated = [*original, scope] if enabled else [s for s in original if s != scope]
+        try:
+            self._save(config, original, updated, field="semantic_groups")
+        except Exception as exc:
+            log.warning("本群模型授权保存失败 %s", type(exc).__name__)
+            return "模型授权未保存，请刷新并检查插件配置及文件权限"
+        if semantic := getattr(self.plugin, "semantic", None):
+            semantic.invalidate(scope)
+        return None
+
+    def _save(self, config, original, updated, *, field="enabled_groups"):
+        table = {
+            "enabled_groups": "scope_history",
+            "semantic_groups": "model_scope_history",
+        }[field]
         save = getattr(config, "save_config", None)
         if not callable(save):
             raise TypeError("缺少 AstrBot 配置保存接口")
         path = getattr(config, "config_path", None)
         if path and json.loads(Path(path).read_text("utf-8-sig")) != dict(config):
             raise ValueError("磁盘配置已变化")
-        # 仅备份管理范围，避免复制其他配置值。保留最近 20 次切换前的快照。
+        # 每个范围独立保留最近 20 次快照，仅记录有效的 QQ 和群号组合。
         with self.plugin.store.db() as db:
+            db.execute(f"CREATE TABLE IF NOT EXISTS {table}(t INTEGER, scopes TEXT)")
             db.execute(
-                "CREATE TABLE IF NOT EXISTS scope_history(t INTEGER, scopes TEXT)"
+                f"INSERT INTO {table} VALUES(?,?)",
+                (int(time.time()), json.dumps(group_scopes(config, field)[0])),
             )
             db.execute(
-                "INSERT INTO scope_history VALUES(?,?)",
-                (int(time.time()), json.dumps(group_scopes(config)[0])),
+                f"""DELETE FROM {table} WHERE rowid NOT IN
+                (SELECT rowid FROM {table} ORDER BY rowid DESC LIMIT 20)"""
             )
-            db.execute(
-                """DELETE FROM scope_history WHERE rowid NOT IN
-                (SELECT rowid FROM scope_history ORDER BY rowid DESC LIMIT 20)"""
-            )
-        existed = "enabled_groups" in config
-        config["enabled_groups"] = updated
+        existed = field in config
+        config[field] = updated
         try:
             if save() is False:
                 raise OSError
+            if (
+                path
+                and json.loads(Path(path).read_text("utf-8-sig")).get(field) != updated
+            ):
+                raise OSError("写入后的授权范围与预期不一致")
         except Exception:
             if existed:
-                config["enabled_groups"] = original
+                config[field] = original
             else:
-                config.pop("enabled_groups", None)
+                config.pop(field, None)
             raise

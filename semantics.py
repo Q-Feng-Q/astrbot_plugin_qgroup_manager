@@ -12,6 +12,7 @@ from weakref import WeakValueDictionary
 from . import insights
 from .community import DEFAULT, TZ
 from .fixed import clean_text, first, match_word
+from .policy import model_authorized, model_provider
 
 LABELS = {
     "allow": "命中 LLM 允许规则",
@@ -35,11 +36,32 @@ def excerpt(text):
     return re.sub(r"\d{5,}", "（数字）", text[:240])
 
 
+def trigger_terms(config):
+    terms = config.get("semantic_triggers", [])
+    if not isinstance(terms, list):
+        return []
+    return [w for w in terms if isinstance(w, str) and clean_text(w).strip()]
+
+
+def provider_loaded(context, provider):
+    """只读 AstrBot 已加载的文本模型目录。无法读取时保持未知，不做连通性测试。"""
+    getter = getattr(context, "get_all_providers", None)
+    if not provider or not callable(getter):
+        return None
+    try:
+        entries = getter()
+        if not isinstance(entries, (tuple, list)):
+            return None
+        return any(item.meta().id == provider for item in entries)
+    except Exception:
+        return None
+
+
 def candidate(config, scope, text, all_text=False):
     return (
-        scope in config.get("semantic_groups", [])
+        model_authorized(config, scope)
         and bool(clean_text(text).strip())
-        and bool(all_text or match_word(config.get("semantic_triggers", []), text))
+        and bool(all_text or match_word(trigger_terms(config), text))
     )
 
 
@@ -74,12 +96,20 @@ class Semantic:
         self.config = config
         self.cache = OrderedDict()
         self._locks = WeakValueDictionary()
+        self._access_versions = {}
         with store.db() as db:
             db.execute("""CREATE TABLE IF NOT EXISTS model_calls(
               scope TEXT,day TEXT,actor INTEGER,t INTEGER,purpose TEXT,result TEXT,tokens INTEGER)""")
             db.execute("CREATE INDEX IF NOT EXISTS model_day ON model_calls(scope,day)")
             db.execute("""CREATE TABLE IF NOT EXISTS model_reuse(
               scope TEXT, day TEXT, hits INTEGER, PRIMARY KEY(scope,day))""")
+
+    def invalidate(self, scope):
+        """授权变更后，丢弃本群旧判定，同时标记仍在等待的请求。"""
+        self._access_versions[scope] = self._access_versions.get(scope, 0) + 1
+        for key in list(self.cache):
+            if key[0] == scope:
+                del self.cache[key]
 
     async def content(self, scope, actor, scene, text, cfg, *, preview=False):
         from .community import fallback, resolve_fallback
@@ -164,12 +194,13 @@ class Semantic:
 
     async def match_rule(self, scope, actor, purpose, text, rules=(), *, preview=False):
         """返回判定和本次匹配的编号，供审核回执使用，不保留模型原文。"""
-        provider = self.config.get("fallback_provider")
+        provider = model_provider(self.config)
         if not provider or self.config.get("emergency_stop", True) is not False:
             return ("ignore" if purpose == "verb" else "disabled"), None
         fingerprint = None
+        version = self._access_versions.get(scope, 0)
         if purpose != "verb":
-            authorized = scope in self.config.get("semantic_groups", [])
+            authorized = model_authorized(self.config, scope)
             if purpose == "friend":
                 authorized = scope in {
                     f"{b}:friend" for b in self.config.get("friend_bots", [])
@@ -199,13 +230,16 @@ class Semantic:
             instruction += "\n".join(
                 f"{i}. {excerpt(rule)}" for i, rule in enumerate(rules, 1)
             )
+        if provider_loaded(self.context, provider) is False:
+            return ("ignore" if purpose == "verb" else "failed"), None
         if fingerprint:
             lock = self._locks.setdefault(fingerprint, asyncio.Lock())
             async with lock:
                 if (
                     self.config.get("emergency_stop", True) is not False
-                    or self.config.get("fallback_provider") != provider
-                    or scope not in self.config.get("semantic_groups", [])
+                    or model_provider(self.config) != provider
+                    or not model_authorized(self.config, scope)
+                    or self._access_versions.get(scope, 0) != version
                 ):
                     return "disabled", None
                 return await self._evaluate(
@@ -244,6 +278,7 @@ class Semantic:
             return cached
         if not rid:
             return "limited", None
+        version = self._access_versions.get(scope, 0)
         result = "failed"
         number = None
         tokens = None
@@ -274,6 +309,13 @@ class Semantic:
         except Exception:
             pass
         finally:
+            if purpose not in ("verb", "friend") and (
+                self._access_versions.get(scope, 0) != version
+                or not model_authorized(self.config, scope)
+                or model_provider(self.config) != provider
+                or self.config.get("emergency_stop", True) is not False
+            ):
+                result, number = "disabled", None
             with self.store.db() as db:
                 db.execute(
                     "UPDATE model_calls SET result=?,tokens=? WHERE rowid=?",

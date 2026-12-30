@@ -386,6 +386,16 @@ async def verify(root):
             )
             assert "error" in wrong_scope["data"]
             await check_group_management(ctx, request, legacy)
+            account = "10001:12345"
+            cfg = meta.star_cls.config
+            original = dict(cfg)
+            access = dict(
+                action="model_access", scope=account, enabled=True, expected=False
+            )
+            grant = (await request(access))["data"]
+            assert grant["semantic"] is True and grant["audit"][0][4] == "grant_model"
+            assert dict(cfg) == original | {"semantic_groups": [account]}
+            assert "error" in (await request(access))["data"]
             worker = meta.star_cls.worker
             assert (await pm.reload(NAME))[0] and worker.done()
             assert len(ctx.registered_web_apis) == 2
@@ -397,6 +407,15 @@ async def verify(root):
             assert "友善交流" in reloaded["group_rules"]
             assert len(reloaded["fixed_rules"]) == 6
             assert not reloaded["punish"] and not reloaded["recall"]
+            assert state["groups"][account]["checks"]["semantic"]
+            revoked = await request(dict(access, enabled=False, expected=True))
+            assert revoked["data"]["semantic"] is False
+            assert revoked["data"]["audit"][0][4] == "revoke_model"
+            assert dict(ctx.get_registered_star(NAME).star_cls.config) == original
+            assert not (await request())["data"]["groups"][account]["checks"][
+                "semantic"
+            ]
+            print("分群模型授权、重复提交保护、重载与撤销检查通过")
             if not os.getenv("QGM_TEST_DISCOVERY"):
                 assert reloaded["debug_mode"] and reloaded["review_mode"] == "current"
                 assert reloaded["review_users"] == []

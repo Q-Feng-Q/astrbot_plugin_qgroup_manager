@@ -9,7 +9,7 @@ from . import insights
 from .community import resolve_fallback
 from .fixed import first, match_word
 from .onebot import OneBot
-from .policy import resolve
+from .policy import model_authorized, resolve
 from .rules import actor_rule
 from .semantics import LABELS, excerpt
 
@@ -226,7 +226,7 @@ class Review:
                 )
             item.basis = label
             if hint in ("allow", "deny"):
-                if scope not in self.config.get("semantic_groups", []):
+                if not model_authorized(self.config, scope):
                     return
                 item.layer = "llm"
                 decision = "pass" if hint == "allow" else "reject"
@@ -274,7 +274,7 @@ class Review:
                     self.store.unchanged(scope, cfg)
                     and (
                         item.layer != "llm"
-                        or scope in self.config.get("semantic_groups", [])
+                        or model_authorized(self.config, scope)
                     )
                 ),
             )

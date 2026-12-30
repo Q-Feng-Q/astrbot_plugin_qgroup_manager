@@ -9,7 +9,7 @@ from .delivery import destinations
 from .monitor import ReminderLog
 from .onebot import OneBot
 from .operations import safe
-from .policy import resolve
+from .policy import model_authorized, resolve
 from .rules import actor_rule
 
 DECISIONS = {
@@ -343,7 +343,7 @@ class Router:
                 and time.time() < now + 900
                 and self.store.unchanged(scope, cfg)
                 and scope in self.p.config.get("auto_groups", [])
-                and (behavior or scope in self.p.config.get("semantic_groups", []))
+                and (behavior or model_authorized(self.p.config, scope))
             ),
         )
 
@@ -360,7 +360,7 @@ class Router:
                 and time.time() < created + 900
                 and actor != uid
                 and scope in self.p.config.get("auto_groups", [])
-                and (behavior or scope in self.p.config.get("semantic_groups", []))
+                and (behavior or model_authorized(self.p.config, scope))
                 and self.store.unchanged(scope, cfg)
                 and resolve(self.p.config, bot, gid, "mute") == state
                 and self.permitted(bot, gid, "mute")

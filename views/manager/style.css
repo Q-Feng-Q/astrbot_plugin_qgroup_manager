@@ -684,6 +684,36 @@ input[role=switch]:checked::before{transform:translateX(15px)}
 .budget-usage progress::-webkit-progress-value{background:var(--blue)}
 .quota-toggle{display:flex;align-items:center;justify-content:space-between;padding:12px 0;border-top:1px solid var(--line)}
 .config-head .link{margin-left:auto}
+.model-access{padding:12px 14px;margin:2px 0 12px;border:1px solid var(--line);border-radius:11px;background:var(--panel,#f7f9fd);text-align:left;overflow-wrap:anywhere}
+.access-line,.access-target{display:flex;gap:10px;align-items:center}
+.access-line{justify-content:space-between;flex-wrap:wrap;gap:5px}
+.access-line b{display:flex;align-items:center;gap:7px;color:var(--ink);font-size:13px;font-weight:600}
+.access-line b:before{content:'';width:7px;height:7px;border-radius:50%;background:#ec9c30;flex:none}
+.model-access[data-ready=true] .access-line b:before{background:#0eaa7a}
+.access-line .link{white-space:nowrap;font-weight:500;padding:4px 0;min-height:26px}
+.model-access[data-authorized=false] .link{padding:6px 11px;color:#fff;background:#245ce3;border-radius:8px}
+.model-access[data-authorized=false] .link:hover{background:#194bc5}
+.model-access[data-authorized=true] .link{color:var(--mute);font-size:12px}
+.model-access[data-authorized=true] .link:hover{color:var(--blue)}
+.model-access p,.access-more{font-size:12px;line-height:1.65;margin:5px 0 0;color:var(--mute)}
+.access-more summary{color:var(--blue);cursor:pointer;font-weight:500}
+.access-more ul{margin:6px 0 0;padding-left:17px}
+.access-more li+li{margin-top:4px}
+.access-body{grid-template-columns:minmax(0,1fr);gap:14px;font-size:14px;line-height:1.7;overflow-wrap:anywhere}
+.access-target{color:var(--ink)}
+.access-target .icon{flex:none}
+.access-body>p,.access-summary p{margin:0;line-height:1.7;color:var(--ink)}
+.access-caution{padding-left:10px;border-left:3px solid #e6992a}
+.access-summary{background:var(--panel,#f4f7fc);border-radius:10px;padding:12px 15px;font-size:13px}
+.access-summary p{margin-top:5px;color:var(--mute)}
+.access-body small{font-size:13px;line-height:1.6}
+.access-body .inline-error:empty{display:none}
+.access-body+.dialog-actions .danger{background:#c63347;color:#fff;border-color:transparent}
+@media(max-width:480px){
+ .model-access{padding:9px 11px}
+ .access-line button.link{min-height:32px}
+ .access-body{gap:10px}
+}
 .recipient-row,.source-link{display:flex;align-items:center;gap:8px;border-top:1px solid var(--line);padding:12px 0;justify-content:space-between;overflow-wrap:anywhere;flex-wrap:wrap}
 .recipient-row b{font-size:13px}
 #editor .source-link{display:flex;text-align:left;background:transparent;color:var(--ink);border:0;flex-wrap:nowrap;width:100%;font-size:13px;gap:4px}
