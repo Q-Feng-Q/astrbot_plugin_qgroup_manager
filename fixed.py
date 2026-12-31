@@ -3,6 +3,8 @@
 import re
 import unicodedata
 
+from .risk_templates import RISK_TEMPLATES, compact
+
 TEMPLATES = {
     "link": (
         "外部网址",
@@ -74,6 +76,7 @@ TEMPLATES = {
         r"[\s,，、:：!！-]{0,4}(?:私聊|私信|加我|联系我)(?:注册|领取|拿链接|开户)?[!！。.\s]*$",
         "博彩平台新人开户送彩金，私信领取",
     ),
+    **RISK_TEMPLATES,
 }
 PATTERNS = {k: re.compile(v[1], re.I) for k, v in TEMPLATES.items()}
 SCOPES = ("message", "join", "card", "title", "appeal")
@@ -147,12 +150,18 @@ def matches(cfg, scene, text):
     if not cfg.get("fixed_rules"):
         return
     normalized = normalize(text).strip()
+    condensed = None
     for i, row in enumerate(cfg.get("fixed_rules", ()), 1):
         if not row["enabled"] or row["scene"] != scene:
             continue
         mode, value = row["mode"], row["value"]
         if mode == "template":
-            hit = PATTERNS[value].search(normalized)
+            if value in RISK_TEMPLATES:
+                if condensed is None:
+                    condensed = compact(normalized)
+                hit = PATTERNS[value].search(condensed)
+            else:
+                hit = PATTERNS[value].search(normalized)
         else:
             term = normalize(value).strip()
             hit = term == normalized if mode == "exact" else term in normalized
@@ -162,6 +171,14 @@ def matches(cfg, scene, text):
 
 def first(cfg, scene, text):
     return next(matches(cfg, scene, text), None)
+
+
+def review_label(index, row):
+    """仅展示内置名称，不把自定义关键词或精确回答发到群里。"""
+    label = f"固定规则第 {index} 条"
+    if row["mode"] == "template":
+        label += f"「{TEMPLATES[row['value']][0]}」"
+    return label
 
 
 def explain(cfg, scene, text):

@@ -28,8 +28,8 @@ class RuleTemplates(unittest.TestCase):
     def test_safe_baseline_and_normal_messages(self):
         cfg = validate(apply()["patch"])
         self.assertEqual(cfg["group_rules"], GENERAL["public"])
-        self.assertEqual(len(cfg["fixed_rules"]), 15)
-        self.assertEqual(len(cfg["llm_rules"]), 5)
+        self.assertEqual(len(cfg["fixed_rules"]), 27)
+        self.assertEqual(len(cfg["llm_rules"]), 6)
         self.assertTrue(all(excerpt(r) for r in cfg["llm_rules"]))
         self.assertFalse(cfg["join_llm_rules"])
         self.assertEqual(cfg["join_mode"], "off")
@@ -83,7 +83,7 @@ class RuleTemplates(unittest.TestCase):
         self.assertEqual(set(result["patch"]), {"fixed_rules", "llm_rules"})
         merged = draft | result["patch"]
         self.assertEqual(merged["fixed_rules"][:2], before["fixed_rules"])
-        self.assertEqual(len(merged["llm_rules"]), 5)
+        self.assertEqual(len(merged["llm_rules"]), len(GENERAL["llm_rules"]))
         self.assertEqual(merged["llm_rules"][0], draft["llm_rules"][0])
         self.assertFalse(first(merged, "message", TEMPLATES["task_offer"][2]))
         self.assertEqual(

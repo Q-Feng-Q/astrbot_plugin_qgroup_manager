@@ -714,6 +714,10 @@ const fixedRows=()=>draft.fixed_rules??defaults().fixed_rules??[]
 const fixedScenes={message:'群消息',join:'入群申请',card:'群名片',title:'头衔',appeal:'申诉'}
 const fixedModes={template:'正则模板',contains:'包含关键词',exact:'精确匹配'}
 const fixedActions={human:'人工复核',allow:'放行',deny:'拒绝'}
+const riskHint='同时检查风险话题和招揽、交易或联系意图，识别常见繁体、谐写和插入的符号。'
+const lureHint='固定规则默认转人工复核，可展开逐条选择。模型规则单独勾选，明确命中拒绝规则时会按本群设置处理。'
+const isRisk=id=>state.risk_templates.includes(id)
+const builtinPack=id=>state.builtin_templates.includes(id)
 function fixedError(rows){
  if(!Array.isArray(rows)||rows.length>48)return '最多 48 条固定规则'
  const seen=new Map()
@@ -767,22 +771,39 @@ function ruleDialog(rows,index,update,lockedScene){
  top.append(label('匹配方式',mode),label('命中后',action))
  const library=node('div','','library'),tiles=node('div','','tiles'),example=node('div','','sample-box')
  const details=node('details'),pattern=node('code')
+ const search=node('input'),tip=node('small',riskHint,'risk-hint')
+ search.type='search';search.placeholder='搜索模板或示例，例如 赌博、跑分'
+ search.setAttribute('aria-label','搜索正则模板')
+ const empty=node('small','没有匹配的模板，请更换关键词。')
+ const hint=node('p'),error=node('div','','fixed-error')
+ empty.hidden=true
  details.append(node('summary','查看正则表达式'),pattern)
- library.append(node('h3','选择模板'),tiles,example,details)
+ library.append(search,tiles,empty,example,tip,details)
  let chosen=original?.mode==='template'?original.value:Object.keys(state.templates)[0]
  function select(id){
   chosen=id
   for(const b of tiles.children)b.setAttribute('aria-pressed',String(b.dataset.id===id))
-  pattern.textContent=state.templates[id][1]
-  example.replaceChildren(node('span','匹配示例'),node('b',state.templates[id][2]))
+  const [name,regex,sample]=state.templates[id]
+  const hidden=tiles.querySelector('[aria-pressed=true]').hidden
+  example.hidden=details.hidden=hidden;tip.hidden=hidden||!isRisk(id)
+  error.textContent='';pattern.textContent=regex;details.open=false
+  example.replaceChildren(node('span',name),node('b',sample))
  }
  for(const [id,[name]] of Object.entries(state.templates)){
   const b=button(name,()=>select(id),'tile')
   b.dataset.id=id;b.prepend(icon(({link:'link',short:'link',invite:'users',group:'users',phone:'chat',wechat:'chat',email:'chat',spam:'rules'})[id]||'shield'))
   tiles.append(b)
  }
+ search.oninput=()=>{
+  const term=search.value.trim().toLowerCase()
+  for(const b of tiles.children){
+   const [name,,sample]=state.templates[b.dataset.id]
+   b.hidden=!(name+' '+sample).toLowerCase().includes(term)
+  }
+  empty.hidden=!!tiles.querySelector('button:not([hidden])')
+  tiles.scrollTop=0;select(chosen)
+ }
  select(chosen)
- const hint=node('p'),error=node('div','','fixed-error')
  error.setAttribute('role','alert')
  function updateForm(){
   library.hidden=mode.value!=='template';value.hidden=!library.hidden
@@ -795,6 +816,9 @@ function ruleDialog(rows,index,update,lockedScene){
  const toggle=node('label','启用此规则','toggle-row')
  toggle.append(active)
  actions.append(toggle,button('取消',()=>host.close()),button(original?'应用修改':'添加规则',()=>{
+  if(mode.value==='template'&&example.hidden){
+   error.textContent='请点选搜索结果中的模板，或清空搜索。';return
+  }
   const r={scene:scene.value,mode:mode.value,action:action.value,value:mode.value==='template'?chosen:value.value.trim(),enabled:active.checked}
   if(!r.value){error.textContent='请填写匹配文本';value.focus();return}
   const next=original?rows.map((v,j)=>j===index?r:v):[...rows,r]
@@ -803,6 +827,7 @@ function ruleDialog(rows,index,update,lockedScene){
   host.close();update(next,original?index:next.length-1)
  },'primary'))
  showDialog((lockedScene?fixedScenes[lockedScene]+' · ':'')+(original?'编辑固定规则':'添加固定规则'),body,actions,host)
+ if(!library.hidden)tiles.querySelector('[aria-pressed=true]').scrollIntoView({block:'nearest'})
 }
 function ruleName(r){return r.mode==='template'?state.templates[r.value]?.[0]||r.value:r.value}
 function appendRuleRows(root,rules,indexes,scene,update,commit){
@@ -839,6 +864,12 @@ function fixedEditor(scene){
   const head=node('div','','option-head'),tools=node('div','','actions')
   const add=button('添加规则',()=>ruleDialog(rules,-1,update,scene),'link')
   add.prepend(icon('plus'));add.disabled=rules.length>=48
+  const known=new Set(indexes.filter(i=>rules[i].mode==='template').map(i=>rules[i].value))
+  if(['message','join'].includes(scene)&&!add.disabled&&state.risk_templates.some(id=>!known.has(id))){
+   const risk=button('防赌与反引流',()=>openQuote(scene,false,'anti_lure'),'link')
+   risk.title='引用防赌博与违法引流模板'
+   tools.append(risk)
+  }
   if(!['message','join'].includes(scene)&&indexes.length)tools.append(button('引用模板',()=>openQuote(scene),'link'))
   tools.append(add)
   const title=node('b','固定规则')
@@ -1790,7 +1821,7 @@ function templateParts(tpl){
 function catalogEntries(){
  const entries=[]
  for(const [id,tpl] of Object.entries(state.rule_templates)){
-  const parts=templateParts(tpl),tag=id==='general'?'内置':'自定义'
+  const parts=templateParts(tpl),tag=builtinPack(id)?'内置':'自定义'
   entries.push({key:id,id,kind:'pack',name:tpl.name,tag,desc:parts.length+' 项',
    search:parts.flatMap(k=>[partTitles[k],...templateLines(k,tpl[k])]).join(' ')})
  }
@@ -1818,8 +1849,12 @@ function previewPreset(item){
  const wrap=node('div','','preset-detail')
  if(item.kind==='regex'){
   const [,pattern,example]=state.templates[item.id]
-  wrap.append(node('b','匹配示例'),node('p',example,'sample-text'),
-   node('b','正则表达式'),node('code',pattern))
+  wrap.append(node('b','匹配示例'),node('p',example,'sample-text'))
+  if(isRisk(item.id)){
+   const details=node('details')
+   details.append(node('summary','查看正则表达式'),node('code',pattern))
+   wrap.append(hint(riskHint),details)
+  }else wrap.append(node('b','正则表达式'),node('code',pattern))
  }else{
   wrap.append(node('p',noticeKinds[item.id][1]),node('p',state.notice_templates[item.id],'sample-text'),
    node('b','可用变量'),node('p',state.notice_variables[item.id].map(name=>'{'+name+'}').join('　')))
@@ -1873,10 +1908,11 @@ function drawLibrary(){
   header.append(title);detail.append(header)
   if(item.kind!=='pack'){detail.append(previewPreset(item));return}
   const tpl=state.rule_templates[key],parts=templateParts(tpl),tools=node('div','','actions')
-  if(key!=='general')tools.append(button('编辑',()=>editTemplate(key),'primary'))
+  if(!builtinPack(key))tools.append(button('编辑',()=>editTemplate(key),'primary'))
   tools.append(button('复制为新模板',()=>editTemplate(key,true)))
-  if(key!=='general')tools.append(button('删除',()=>removeTemplate(key),'delete-template'))
+  if(!builtinPack(key))tools.append(button('删除',()=>removeTemplate(key),'delete-template'))
   header.append(tools)
+  if(key==='anti_lure')detail.append(hint(riskHint+'在各群的「入群规则」或「内容审核」中引用。'))
   const all=button('全部展开',()=>{
    const expand=all.textContent==='全部展开'
    for(const d of detail.querySelectorAll('details'))d.open=expand
@@ -2016,7 +2052,7 @@ function editTemplate(key,copy=false){
  name.focus();name.select()
 }
 // 所有引用入口都从已打开的群设置进入，模板选择与全局目录互不影响。
-function openQuote(scene='',expandSources=false){
+function openQuote(scene='',expandSources=false,initialPack='general'){
  if(busy||scope==='*'||page!=='settings')return
  const current=scope,[bot,gid]=current.split(':'),entries=catalogEntries()
  const body=node('div','','rule-body quote-body'),actions=node('div','','dialog-actions quote-actions')
@@ -2039,7 +2075,7 @@ function openQuote(scene='',expandSources=false){
  const kindSelect=picker('模板类型',templateKinds,'pack')
  function chooseType(){
   const items=entries.filter(v=>v.kind===kindSelect.value)
-  const first=items.find(v=>v.kind==='notice'&&sectionFor(v.id)===section)||items[0]
+  const first=items.find(v=>(v.kind==='pack'&&v.id===initialPack)||(v.kind==='notice'&&sectionFor(v.id)===section))||items[0]
   select.replaceChildren(...items.map(v=>new Option(v.name+(v.kind==='pack'?' · '+v.tag:''),v.key)))
   select.value=first.key
   draw()
@@ -2137,11 +2173,12 @@ function openQuote(scene='',expandSources=false){
      if(tpl[key].some(r=>r.scene===subScene))partList.append(selectable(tpl,key,scene===subScene,subScene))
     }
    }else{
-    const selected=key!=='join_llm_rules'&&(key!=='join'||id==='general')&&!!preferred?.includes(key)
+    const selected=key!=='join_llm_rules'&&(key!=='join'||builtinPack(id))&&
+     !(id==='anti_lure'&&key==='llm_rules')&&!!preferred?.includes(key)
     partList.append(selectable(tpl,key,selected))
    }
   }
-  content.append(hint('展开可逐条勾选。只补充缺少的内容，保存本群后生效。'),bar,partList)
+  content.append(hint(id==='anti_lure'?lureHint:'展开可逐条勾选。只补充缺少的内容，保存本群后生效。'),bar,partList)
   sync()
  }
  async function add(){
@@ -2362,10 +2399,22 @@ $('save').onclick=run(async()=>{
  }finally{busy=false;$('settings').inert=false;lockGroupTools(false);changes()}
 })
 $('back').onclick=()=>change(scope,'settings')
-function testForm(){
+function testForm(event){
+ if(!event||event.target===$('scenario')){
+  const select=$('trialSample')
+  const rules=fixedRows().filter(r=>r.enabled&&r.scene===$('scenario').value&&r.mode==='template')
+  select.closest('label').hidden=!rules.length
+  select.replaceChildren(new Option('选一条示例填入下方，仍可编辑',''),...rules.map(r=>new Option(ruleName(r),r.value)))
+ }
  for(const id of ['count','clock','streak'])$(id).closest('label').hidden=$('scenario').value!=='message'
  $('back').textContent=dirty?'返回本群 · 未保存':'返回本群'
  trialId++;$('result').replaceChildren()
+}
+$('trialSample').onchange=()=>{
+ const sample=state.templates[$('trialSample').value]
+ if(!sample)return
+ $('text').value=sample[2];$('useModel').checked=false
+ $('trialSample').value='';$('text').focus()
 }
 $('test').addEventListener('input',testForm)
 $('run').onclick=run(async()=>{

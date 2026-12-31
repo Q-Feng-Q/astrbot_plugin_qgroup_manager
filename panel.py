@@ -27,8 +27,9 @@ from .policy import (
 )
 from .review import hard_join, join_fallback
 from .review_queue import ReviewQueue
+from .risk_templates import RISK_TEMPLATES
 from .rule_checks import conflict_hints
-from .rule_templates import Library
+from .rule_templates import RULE_TEMPLATES, Library
 from .runtime_settings import RuntimeSettings
 from .semantics import daily_budget, provider_catalog, provider_loaded, trigger_terms
 from .stats_service import Statistics
@@ -360,6 +361,8 @@ class Panel:
             defaults=DEFAULT,
             notice_fields=list(NOTICE_DEFAULTS),
             templates=TEMPLATES,
+            risk_templates=list(RISK_TEMPLATES),
+            builtin_templates=list(RULE_TEMPLATES),
             rule_templates=catalog,
             notice_templates=PRESETS,
             notice_variables=VARIABLES,

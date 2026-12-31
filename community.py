@@ -13,7 +13,7 @@ from typing import NamedTuple
 from . import discipline, group_admins, insights, review_queue, review_texts
 from .delivery import has_review, message_change, same_rules
 from .discipline import BEHAVIOR
-from .fixed import first, match_word, normalize, validate_rules
+from .fixed import first, match_word, normalize, review_label, validate_rules
 from .notices import DEFAULTS as NOTICE_DEFAULTS
 from .notices import Notices, active
 from .onebot import OneBot
@@ -604,7 +604,8 @@ class Community:
                 reason = "clear"
                 eligible = False
             elif action == "human":
-                human_label = f"固定规则第 {number} 条"
+                index = int(number)
+                human_label = review_label(index, cfg["fixed_rules"][index - 1])
         elif reason in BEHAVIOR:
             if cfg["behavior_action"] == "observe":
                 with self.db() as db:

@@ -67,6 +67,8 @@ dialog:has(>.runtime-body){width:min(706px,95vw);max-height:94dvh;overscroll-beh
 [data-theme=dark] .runtime-error{color:#ffadbc}
 [data-theme=dark] .runtime-banner button{color:var(--tone)}
 @media(max-width:590px){
+ .runtime-term-tools{flex-wrap:wrap}
+ .runtime-term-tools small{flex-basis:100%}
  #mode{gap:5px;padding:6px 9px;font-size:12px}
  .runtime-now{padding-right:7px}
  .runtime-body{padding:0 15px 4px}

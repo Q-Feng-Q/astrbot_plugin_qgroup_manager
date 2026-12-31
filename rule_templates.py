@@ -5,6 +5,7 @@ import secrets
 
 from .community import validate
 from .fixed import TEMPLATES, condition, normalize
+from .risk_templates import RISK_TEMPLATES
 from .rule_checks import SCENES, action_text, conflict_hints, language_condition
 from .template_links import BEHAVIOR_FIELDS, attach, choose, receipt, update_plan
 
@@ -15,6 +16,17 @@ def fixed(scene, action, *names, mode="template"):
         for name in names
     ]
 
+
+COMMON_RISKS = (
+    "gambling_lure",
+    "bet_leads",
+    "illegal_recruit",
+    "money_mule",
+    "card_trade",
+    "income_lure",
+)
+RECRUITMENT_RULE = "拒绝：以暗语、谐音或拆字明确招揽赌博、洗钱或其他违法活动，诱导加好友、看主页或转群参与，排除提醒和求助"
+JOIN_RECRUITMENT_RULE = "拒绝：申请者明确表示来拉人参赌、参与跑分洗钱、租售银行卡或买卖实名账号，排除举报、求助和正常讨论"
 
 GENERAL = {
     "name": "通用交流群",
@@ -28,9 +40,11 @@ GENERAL = {
     ),
     "message": [
         *fixed("message", "deny", "task_offer", "bet_offer"),
-        *fixed("message", "human", "invite", "group", "trade", "loan"),
+        *fixed("message", "human", "invite", "group", "trade", "loan", *COMMON_RISKS),
     ],
-    "join": fixed("join", "human", "rebate", "bet", "loan", "invite", "group"),
+    "join": fixed(
+        "join", "human", "rebate", "bet", "loan", "invite", "group", *COMMON_RISKS
+    ),
     "identity": [
         *fixed("card", "human", "官方客服", "群主助理", mode="contains"),
         *fixed("title", "human", "官方客服", "群主助理", mode="contains"),
@@ -42,13 +56,33 @@ GENERAL = {
         "拒绝：以兼职、奖励或高收益为诱饵，明确招揽刷单、博彩、垫资或私下汇款",
         "拒绝：冒充群主、群管或客服，要求成员转账或提供账号登录凭据",
         "拒绝：明确针对具体成员进行人身侮辱、威胁或恶意公开其个人隐私，排除引用举报",
+        RECRUITMENT_RULE,
     ],
     "join_llm_rules": [
         "拒绝：申请者明确说明进群目的是招募刷单、推广博彩、诈骗或批量拉人，排除求助和举报",
         "拒绝：申请者明确表示要冒充管理员向成员收费或收集成员的个人登录凭据",
+        JOIN_RECRUITMENT_RULE,
     ],
 }
-RULE_TEMPLATES = {"general": GENERAL}
+ANTI_LURE = {
+    "name": "防赌博与违法引流",
+    "message": fixed("message", "human", *RISK_TEMPLATES),
+    "join": fixed("join", "human", *RISK_TEMPLATES),
+    "llm_rules": [
+        GENERAL["llm_rules"][0],
+        RECRUITMENT_RULE,
+        "拒绝：以游戏、赛事预测、带单或翻本为名，明确引诱他人到站外充值、下注或参赌，排除正常游戏交流和反赌提醒",
+        "拒绝：打着兼职、日结或轻松赚钱的旗号，招人代收转账、垫资刷单、租售银行卡或实名账号，排除举报和咨询风险",
+        "拒绝：以高薪出境或发展下线返佣为诱饵，明确拉人参与诈骗、传销，排除正规招聘、提醒和求助",
+        "拒绝：明确招揽他人参与诈骗、买卖个人信息、违禁品或假证，诱导私聊接单或付费入群，排除求助和提醒",
+        "拒绝：冒充客服或追损团队，诱导受害者私聊、先交费用或共享屏幕来退款、找回损失，排除举报和求助",
+    ],
+    "join_llm_rules": [
+        JOIN_RECRUITMENT_RULE,
+        "拒绝：明确自称入群是为了招募诈骗人员、拉人垫资刷单、售卖违禁品或他人隐私，排除受害者求助和防骗宣传",
+    ],
+}
+RULE_TEMPLATES = {"general": GENERAL, "anti_lure": ANTI_LURE}
 PARTS = (
     "public",
     "message",

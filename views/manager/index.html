@@ -23,7 +23,7 @@
   <div class="caption groupcap">已开启管理<button id="sync" aria-label="发现群聊" title="发现群聊"></button></div>
   <div class="search"><input id="search" placeholder="搜索群名或群号" aria-label="搜索群名或群号"></div>
   <div id="groups"></div>
-  <div class="sidefoot">AstrBot <span>v0.23.0</span></div>
+  <div class="sidefoot">AstrBot <span>v0.24.0</span></div>
 </aside>
 <main>
   <div class="heading"><div><h1 id="title">群管概览</h1><p id="sub">正在连接 AstrBot…</p></div><div id="groupTools"></div><select id="scope" aria-label="切换管理范围"></select></div>
@@ -57,6 +57,7 @@
       <label class="full">校验场景<select id="scenario"><option value="message">群消息</option><option value="join">入群回答</option><option value="card">群名片</option><option value="title">头衔</option><option value="appeal">申诉</option></select></label>
       <label>发言人 QQ<input id="actor" value="123456"></label><label>窗口内消息数<input type="number" value="1" min="1" id="count"></label><label>北京时间<input type="time" value="12:00" id="clock"></label>
       <label>连续相同消息数<input type="number" id="streak" value="1" min="1"></label>
+      <label class="full" hidden>本群规则示例<select id="trialSample"></select></label>
       <label class="full">待检查内容<textarea id="text" placeholder="输入要检测的内容"></textarea></label>
       <div class="full"><label style="display:block"><input type="checkbox" id="useModel"> 实际调用 LLM · 仅在需要时发送脱敏片段和群规，计入模型额度</label></div>
       <button id="run" class="primary">试跑</button>

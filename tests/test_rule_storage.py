@@ -384,12 +384,14 @@ class Storage(unittest.TestCase):
                 self.library.save(dict(name="不能保存", values=invalid))
         for invalid in (
             dict(name="通用交流群"),
+            dict(name="防赌博与违法引流"),
             dict(template="general"),
+            dict(template="anti_lure"),
             dict(template=[]),
         ):
             with self.assertRaises(ValueError):
                 self.library.save(dict(name="规则", values=values) | invalid)
-        self.assertEqual(set(self.library.catalog()), {"general"})
+        self.assertEqual(set(self.library.catalog()), {"general", "anti_lure"})
         for i in range(30):
             key = self.library.save(dict(name=f"群规{i}", values=values))["template"]
         with self.assertRaises(ValueError):
@@ -397,7 +399,9 @@ class Storage(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.library.save(dict(name="群规1", values=values, template=key))
         self.library.save(dict(name="改名", values=values, template=key))
-        self.assertEqual(len(self.library.catalog()), 31)
+        self.assertEqual(len(self.library.catalog()), 32)
+        with self.assertRaises(ValueError):
+            self.library.remove("anti_lure")
 
     def test_library_is_an_independent_copy(self):
         self.store.save(

@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 
 from . import insights, review_texts
 from .community import resolve_fallback
-from .fixed import first, match_word
+from .fixed import first, match_word, review_label
 from .onebot import OneBot, event_time
 from .policy import group_allowed, model_authorized, resolve
 from .review_queue import Refusal, fingerprint, unavailable
@@ -104,7 +104,7 @@ def hard_join(cfg, uid, text, attempts, left):
         action = row["action"]
         result = JoinRule(
             {"allow": "pass", "deny": "reject", "human": "manual"}[action],
-            f"固定规则第 {index} 条",
+            review_label(index, row),
             forced=action == "human",
             index=index,
         )

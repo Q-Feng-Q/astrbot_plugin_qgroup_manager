@@ -96,7 +96,10 @@ class Rules(unittest.TestCase):
         self.assertIn("放行", out["conflicts"][0])
         self.assertIn("停用", out["conflicts"][1])
         self.assertEqual(out["patch"]["fixed_rules"][:2], group["fixed_rules"])
-        self.assertEqual(out["receipt"]["items"], [f"message:{i}" for i in range(2, 6)])
+        self.assertEqual(
+            out["receipt"]["items"],
+            [f"message:{i}" for i in range(2, len(GENERAL["message"]))],
+        )
 
     def test_individual_picks_are_checked_and_keep_order(self):
         out = quote(
@@ -113,7 +116,7 @@ class Rules(unittest.TestCase):
         )
         self.assertEqual(out["patch"]["fixed_rules"][0], GENERAL["message"][0])
         self.assertEqual(out["patch"]["llm_rules"], [GENERAL["llm_rules"][1]])
-        for bad in ([], [True], [1.0], [0, 0], [-1], [6], ["0"]):
+        for bad in ([], [True], [1.0], [0, 0], [-1], [len(GENERAL["message"])], ["0"]):
             with self.assertRaises(ValueError):
                 quote("general", ["message"], A, {}, {}, picks={"message": bad})
         for picks in ({"words": [0]}, {"public": [0]}, []):

@@ -167,6 +167,12 @@ async def check_group_management(ctx, request, legacy):
     assert plugin.store.current("*")[0] == result["data"]["groups"]["*"]["rev"]
     assert plugin.store.config("*")["welcome"] == ""
     preset = result["data"]["rule_templates"]["general"]
+    catalog = result["data"]["rule_templates"]
+    assert set(result["data"]["builtin_templates"]) == {"general", "anti_lure"}
+    assert (
+        len(catalog["anti_lure"]["message"]) == len(catalog["anti_lure"]["join"]) == 15
+    )
+    assert len(preset["message"]) == 12 and len(preset["join"]) == 11
     quoted = await request(
         dict(
             action="quote_template",
@@ -181,9 +187,24 @@ async def check_group_management(ctx, request, legacy):
     assert quoted["status"] == "ok"
     updates = quoted["data"]["patch"]
     assert updates["group_rules"] == preset["public"]
-    assert (
-        len(updates["fixed_rules"]) == 6 and not plugin.store.config(a)["group_rules"]
+    assert updates["fixed_rules"] == preset["message"]
+    assert not plugin.store.config(a)["group_rules"]
+    trial = await request(
+        dict(
+            action="test",
+            scope=a,
+            kind="message",
+            actor="71111",
+            text="➕我，帶你玩網🎲賭",
+            count=1,
+            clock="12:00",
+            values=current["values"] | updates,
+        )
     )
+    assert trial["data"]["rule"] == "人工复核"
+    assert "赌博邀约与引流" in trial["data"]["hits"][0]
+    assert trial["data"]["model"] == "跳过"
+    print("已通过防赌博模板、分群草稿和免模型试跑检查")
     assert not plugin.store.config(b)["group_rules"]
     per_group = await request(
         dict(
@@ -198,7 +219,7 @@ async def check_group_management(ctx, request, legacy):
     assert per_group["status"] == "ok"
     source = per_group["data"]["groups"][a]["sources"][0]
     assert source["template"] == "general" and source["updates"] == 0
-    assert len(source["fixed"]) == 6
+    assert len(source["fixed"]) == len(preset["message"])
     assert per_group["data"]["groups"][a]["effective"]["model_limit"] == -1
     assert per_group["data"]["groups"][a]["cache_hits"] == 0
     if not legacy:
@@ -286,6 +307,62 @@ async def check_group_management(ctx, request, legacy):
         payload[9:], validate=True
     ).startswith(b"\x89PNG")
     print("已通过统计指令从群消息到 OneBot 原群单张图片的完整检查")
+
+    # 同一条 OneBot 消息的文字可被表情分段。按真实转换结果送审，不能提前撤回。
+    async def group_message(uid, mid, parts):
+        raw = Event(
+            dict(
+                post_type="message",
+                message_type="group",
+                self_id=10001,
+                group_id=12345,
+                user_id=uid,
+                message_id=mid,
+                sender=dict(user_id=uid, card="联调成员"),
+                message=parts,
+            )
+        )
+        event = adapter.create_event(await adapter.convert_message(raw))
+        return [response async for response in plugin.assistant(event)]
+
+    with patch.dict(
+        plugin.config, dict(emergency_stop=False, dry_run=False, auto_groups=[a])
+    ):
+        parts = [
+            dict(type="text", data={"text": "加 我，帶你玩網"}),
+            dict(type="face", data={"id": "14"}),
+            dict(type="text", data={"text": "賭"}),
+        ]
+        assert not await group_message(71112, -402, parts)
+        assert len(sent) == 3 and sent[-1]["group_id"] == 12345
+        notification = sent[-1]["message"]
+        assert notification[0] == dict(type="reply", data=dict(id="-402"))
+        assert [p["data"]["qq"] for p in notification if p["type"] == "at"] == ["71112"]
+        assert len(plugin.router.flags) == 1
+        key = next(iter(plugin.router.flags))
+        assert not await group_message(71112, -402, parts)
+        assert len(sent) == 3
+        replies = await group_message(
+            71111,
+            403,
+            [
+                dict(type="at", data={"qq": "10001"}),
+                dict(type="text", data={"text": " 正常 " + key}),
+            ],
+        )
+        assert replies and "保留原消息" in replies[0].chain[0].text
+        assert plugin.router.queue.get(key, 10001, 12345, "message")[0] == "done"
+        repeated = await group_message(
+            71111,
+            404,
+            [
+                dict(type="at", data={"qq": "10001"}),
+                dict(type="text", data={"text": " 违规 " + key}),
+            ],
+        )
+        assert "请勿重复审核" in repeated[0].chain[0].text
+        assert len(sent) == 3
+    print("已通过 QQ 表情分段、原群引用、去重和正常放行检查")
     other = await request(dict(action="manage", scope=b, enabled=True, role="member"))
     assert "error" in other["data"]
     adapter.bot._wsr_api_clients.clear()
@@ -544,6 +621,8 @@ async def verify(root):
             preserved = None
             previous_message = None
             prior_admin = None
+            previous_rules = None
+            rules_scope = "10002:45678"
 
             async def inspect_member(action, **params):
                 assert params["group_id"] == 12345
@@ -592,6 +671,33 @@ async def verify(root):
                 result = await request()
                 assert result["status"] == "ok"
                 data = result["data"]
+                if version and previous_rules:
+                    plugin = meta.star_cls
+                    assert plugin.store.current(rules_scope) == (1, previous_rules)
+                    params = dict(
+                        action="template_diff",
+                        family="general",
+                        values=previous_rules,
+                        rev=1,
+                        shared_rev=1,
+                    )
+                    delta = plugin.panel.library.preview(rules_scope, params)
+                    additions = [r for r in delta["rows"] if r["status"] == "新增"]
+                    assert len(additions) == 12 and delta["local"] == 1
+                    picked = next(
+                        r["ref"]
+                        for r in additions
+                        if r["part"] == "群消息" and "赌博邀约" in r["latest"]
+                    )
+                    preview = plugin.panel.library.preview(
+                        rules_scope, dict(params, template="general", items=[picked])
+                    )
+                    merged = preview["patch"]["fixed_rules"]
+                    assert merged[:-1] == previous_rules["fixed_rules"]
+                    assert merged[-1]["value"] == "gambling_lure"
+                    assert merged[-1]["action"] == "human"
+                    assert plugin.store.current(rules_scope) == (1, previous_rules)
+                    print("已通过旧群规则不变、模板差异和逐条引入新增项检查")
                 if version and preserved:
                     # 升级时沿用旧版的实际配置，读到旧值之后才还原本测试的空群基线。
                     cfg = meta.star_cls.config
@@ -688,6 +794,29 @@ async def verify(root):
                     )
                     assert saved["status"] == "ok"
                     assert saved["data"]["groups"]["*"]["rev"] == 1
+                    if meta.version == "v0.23.0":
+                        # 用上一版自己的规则和来源记录，验证升级时只提示新增项。
+                        plugin = meta.star_cls
+                        prior = plugin.panel.library.preview(
+                            rules_scope,
+                            dict(
+                                action="quote_template",
+                                template="general",
+                                parts=["message", "join"],
+                                rev=0,
+                                shared_rev=1,
+                                values={},
+                            ),
+                        )
+                        previous_rules = prior["patch"]
+                        previous_rules["fixed_rules"][0]["enabled"] = False
+                        plugin.store.save(
+                            rules_scope,
+                            0,
+                            previous_rules,
+                            sources=[prior["receipt"]],
+                            shared_rev=1,
+                        )
                     if not legacy and hasattr(meta.star_cls.panel, "library"):
                         # 仅在临时实例的内存中选中来源群，升级时仍从未管理群的状态开始。
                         cfg = meta.star_cls.config
@@ -906,10 +1035,15 @@ async def verify(root):
             total = await request(
                 dict(action="stats_view", scope="10001:12345", period="总")
             )
-            assert total["data"]["data"]["total"] == 13
+            # 协议联调另含一条复核后放行的发言，重复事件和管理回执都不重复计数。
+            assert total["data"]["data"]["total"] == 13 + bool(
+                os.getenv("QGM_TEST_DISCOVERY")
+            )
             assert total["data"]["data"]["start"] == "2020-02-29"
             assert "友善交流" in reloaded["group_rules"]
-            assert len(reloaded["fixed_rules"]) == 6
+            assert (
+                reloaded["fixed_rules"] == state["rule_templates"]["general"]["message"]
+            )
             assert not reloaded["punish"] and not reloaded["recall"]
             assert state["groups"][account]["checks"]["semantic"]
             revoked = await request(dict(access, enabled=False, expected=True))

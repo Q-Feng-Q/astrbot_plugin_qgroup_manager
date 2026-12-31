@@ -16,9 +16,13 @@ from astrbot_plugin_qgroup_manager.community import Community
 from astrbot_plugin_qgroup_manager.manager import Manager
 from astrbot_plugin_qgroup_manager.panel import Panel
 from astrbot_plugin_qgroup_manager.review import Review
+from astrbot_plugin_qgroup_manager.rule_templates import GENERAL
 
 
 def exercise(folder):
+    join_count = len(GENERAL["join"])
+    message_count = len(GENERAL["message"])
+    combined = join_count + message_count + 1
     store = Community(folder / "community.db")
     manager = Manager(folder / "audit.db")
 
@@ -277,9 +281,20 @@ def exercise(folder):
             page.once("dialog", lambda d: d.accept())
             press("删除", page.locator("#library"))
             page.locator(".catalog-title", has_text="通用交流群").wait_for()
-            assert len(panel.library.catalog()) == 2
+            assert len(panel.library.catalog()) == 3
             assert store.current("*") == (0, {})
             search = page.get_by_label("搜索名称、规则或示例")
+            search.fill("防赌博与违法引流")
+            assert "内置" in page.locator(".catalog-title").inner_text()
+            assert "赌博邀约与引流" in page.locator(".catalog-detail").inner_text()
+            assert page.locator(".catalog-title button").count() == 1
+            page.locator("#status").wait_for(state="hidden", timeout=8000)
+            sizes("risk-library")
+            search.fill("开盒查档")
+            page.locator('[data-key="regex:data_trade"]').click()
+            assert "有偿查户籍" in page.locator(".sample-text").inner_text()
+            page.locator(".preset-detail summary").click()
+            assert page.locator(".preset-detail code").is_visible()
             search.fill("外部网址")
             assert page.locator(".catalog-detail code").is_visible()
             search.fill("入群欢迎")
@@ -459,7 +474,7 @@ def exercise(folder):
             editor.get_by_label("入群 LLM 规则", exact=True).check()
             page.locator("#apply-template").click()
             page.locator("#fixed-join .mini-rule").first.wait_for()
-            assert page.locator("#fixed-join .mini-rule").count() == 5
+            assert page.locator("#fixed-join .mini-rule").count() == join_count
             assert (
                 page.locator("#field-join_llm_rules").input_value().startswith("拒绝")
             )
@@ -475,7 +490,7 @@ def exercise(folder):
             capture("v015-quote")
             page.locator("#apply-template").click()
             page.locator("#fixed-message .mini-rule").first.wait_for()
-            assert page.locator("#fixed-message .mini-rule").count() == 6
+            assert page.locator("#fixed-message .mini-rule").count() == message_count
             first = page.locator("#fixed-message .mini-rule").first
             label = first.locator("b").inner_text()
             first.locator(".down").click()
@@ -484,15 +499,17 @@ def exercise(folder):
             press("添加规则", page.locator("#fixed-message"))
             page.get_by_label("匹配文本").fill("额外关键字")
             press("添加规则", page.locator("#editor"))
-            assert page.locator("#fixed-message .mini-rule").count() == 7
+            assert (
+                page.locator("#fixed-message .mini-rule").count() == message_count + 1
+            )
             page.evaluate("window.scrollTo(0,0)")
             sizes("content")
             page.locator("html").evaluate("el=>el.dataset.theme='dark'")
             capture("content-dark")
             page.locator("html").evaluate("el=>el.dataset.theme='light'")
             save()
-            assert len(store.config(a)["fixed_rules"]) == 12
-            assert not store.config(a)["fixed_rules"][5]["enabled"]
+            assert len(store.config(a)["fixed_rules"]) == combined
+            assert not store.config(a)["fixed_rules"][join_count]["enabled"]
             assert store.config(b)["fixed_rules"] == []
 
             async def group_members(action, **params):
@@ -579,9 +596,14 @@ def exercise(folder):
             page.set_viewport_size({"width": 1440, "height": 920})
             group(1)
             tab("入群规则")
+            press("防赌与反引流", page.locator("#fixed-join"))
+            assert page.locator("#library-select").input_value() == "anti_lure"
+            assert editor.get_by_label("入群固定规则", exact=True).is_checked()
+            assert editor.locator(".part-row>input:checked").count() == 1
+            press("取消", editor)
             page.locator("#fixed-join .empty-rules").click()
             page.locator("#fixed-join .mini-rule").first.wait_for()
-            assert page.locator("#fixed-join .mini-rule").count() == 5
+            assert page.locator("#fixed-join .mini-rule").count() == join_count
             assert page.locator("#field-join_llm_rules").input_value() == ""
             assert page.locator(".segments [aria-pressed=true]").inner_text() == "关闭"
             assert store.config(b)["fixed_rules"] == []
@@ -593,7 +615,7 @@ def exercise(folder):
             press("本群")
             save()
             assert store.config(b)["review_mode"] == "current"
-            assert len(store.config(b)["fixed_rules"]) == 5
+            assert len(store.config(b)["fixed_rules"]) == join_count
             assert not store.config(b)["debug_mode"]
             assert store.config(b)["join_mode"] == "off"
             tab("内容审核")
@@ -616,6 +638,47 @@ def exercise(folder):
             page.locator("#discard").click()
             assert not page.locator("#field-punish").is_checked()
             assert page.locator("#fixed-message .mini-rule").count() == 0
+            press("防赌与反引流", page.locator("#fixed-message"))
+            assert page.locator("#library-select").input_value() == "anti_lure"
+            assert editor.get_by_label("群消息固定规则", exact=True).is_checked()
+            for label in ("群消息 LLM 规则", "入群固定规则", "入群 LLM 规则"):
+                assert not editor.get_by_label(label, exact=True).is_checked()
+            editor.locator(".part-row summary").first.click()
+            sizes("risk-quote")
+            page.locator("#apply-template").click()
+            page.locator("#fixed-message .mini-rule").first.wait_for()
+            assert page.locator("#fixed-message .mini-rule").count() == 15
+            assert not page.locator("#field-llm_rules").input_value()
+            page.locator("#trial").click()
+            page.locator("#useModel").check()
+            page.locator("#trialSample").select_option("gambling_lure")
+            assert "网赌" in page.locator("#text").input_value()
+            assert not page.locator("#useModel").is_checked()
+            page.locator("#text").fill("加我，帶你玩網🎲賭")
+            page.locator("#run").click()
+            page.locator("#result", has_text="赌博邀约与引流").wait_for()
+            assert "人工复核" in page.locator("#result").inner_text()
+            assert "跳过" in page.locator("#result").inner_text()
+            sizes("risk-trial")
+            page.locator("#back").click()
+            assert len(store.config(b)["fixed_rules"]) == join_count
+            page.once("dialog", lambda d: d.accept())
+            page.locator("#discard").click()
+            press("添加规则", page.locator("#fixed-message"))
+            editor.get_by_label("匹配方式").select_option("template")
+            editor.get_by_label("搜索正则模板").fill("跑分")
+            assert editor.locator(".sample-box").is_hidden()
+            press("添加规则", editor)
+            assert "请点选" in editor.locator(".fixed-error").inner_text()
+            press("跑分洗钱与代收转账", editor)
+            assert editor.locator(".fixed-error").is_hidden()
+            assert "按笔提成" in editor.locator(".sample-box").inner_text()
+            sizes("risk-search")
+            press("添加规则", editor)
+            assert "跑分洗钱" in page.locator("#fixed-message .mini-rule").inner_text()
+            page.once("dialog", lambda d: d.accept())
+            page.locator("#discard").click()
+            assert not page.locator("#fixed-message .mini-rule").count()
             group(2)
             tab("群管理")
             page.locator("#field-group_rules").fill("尚未提交的独立群规")
@@ -653,10 +716,13 @@ def exercise(folder):
             assert "10 秒内达到 8 条" in page.locator(".batch-preview").inner_text()
             assert "宵禁" not in page.locator(".batch-preview").inner_text()
             sizes("batch-preview")
-            assert store.config(b)["fixed_rules"] == store.config(a)["fixed_rules"][:5]
+            assert (
+                store.config(b)["fixed_rules"]
+                == store.config(a)["fixed_rules"][:join_count]
+            )
             press("确认保存")
             page.locator("#editor").wait_for(state="hidden")
-            assert len(store.config(b)["fixed_rules"]) == 12
+            assert len(store.config(b)["fixed_rules"]) == combined
             assert not store.config(b)["debug_mode"]
             assert not store.config(b)["review_users"]
             assert not store.config(b)["welcome"]
@@ -1005,8 +1071,13 @@ def exercise(folder):
             editor.locator("#runtime-limit").fill("45")
             editor.locator("#runtime-auto").check()
             editor.locator(".runtime-terms summary").click()
+            editor.locator("#runtime-triggers").fill("交易")
             press("添加常用词", editor)
             assert "兼职" in editor.locator("#runtime-triggers").input_value()
+            press("添加反引流词", editor)
+            press("添加反引流词", editor)
+            terms = editor.locator("#runtime-triggers").input_value().splitlines()
+            assert terms.count("赌博") == 1 and "兼职" in terms and "交易" in terms
             editor.locator(".runtime-terms summary").click()
             editor.evaluate("el=>el.scrollTop=0")
             capture("runtime-settings")
@@ -1020,6 +1091,7 @@ def exercise(folder):
             editor.wait_for(state="hidden")
             assert not cfg["emergency_stop"] and cfg["dry_run"]
             assert cfg["fallback_provider"] == "备用文本" and cfg["model_daily"] == 45
+            assert cfg["semantic_triggers"] == terms
             assert cfg["group_providers"] == [a + "=本地文本"]
             assert cfg["auto_groups"] == [a] and not cfg.get("message_groups")
             assert cfg["semantic_groups"] == [a] and cfg["enabled_groups"] == [a, b, c]

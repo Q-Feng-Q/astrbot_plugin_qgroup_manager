@@ -11,6 +11,7 @@ const permissions={
 }
 const names={mode:'运行模式',provider:'文本模型',commands:'群管理指令',limit:'每群每日模型上限',triggers:'消息预筛词'}
 const preset=['兼职','返利','刷单','扫码','私聊','低价代充','引流','加群','推广','优惠券']
+const riskTerms=['赌博','网赌','博彩','下注','带单','翻本','跑分日结','洗钱','代收款','租卡','实名号','灰产','偏门','赚快钱','躺赚','日入','垫资','追损','荐股','套现','开盒','违禁品','假证','加我','看主页','私信']
 const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b)
 const termsOf=text=>[...new Set(text.split(/\n/).map(x=>x.trim()).filter(Boolean))]
 
@@ -134,13 +135,14 @@ export function createRuntime({$,node,icon,button,dialog,showDialog,decisionDial
   terms.setAttribute('aria-label',names.triggers);terms.placeholder='每行一个词，例如 兼职';terms.oninput=update
   const termTitle=node('b','群消息预筛词'),termCount=node('span')
   summary.append(termTitle,termCount)
-  const add=button('添加常用词',()=>{
-   terms.value=[...new Set([...termsOf(terms.value),...preset])].join('\n');update();terms.focus()
+  const addTerms=(title,items)=>button(title,()=>{
+   terms.value=[...new Set([...termsOf(terms.value),...items])].join('\n');update();terms.focus()
   },'link')
+  const add=addTerms('添加常用词',preset),risk=addTerms('添加反引流词',riskTerms)
   add.id='runtime-preset'
   const details=node('div','','runtime-term-tools')
-  details.append(node('small','硬规则未判定的群消息，命中任一词才交给模型。已开启「检查全部文本」的群例外。'),add)
-  terms.disabled=add.disabled=data.hidden_terms
+  details.append(node('small','全局生效。硬规则未判定时，这些词决定哪些消息可能交给模型。已开启「检查全部文本」的群例外。'),add,risk)
+  terms.disabled=add.disabled=risk.disabled=data.hidden_terms
   screening.append(summary,details,terms)
   if(data.hidden_terms)screening.append(node('small','部分预筛词已隐藏，请在 AstrBot 插件配置中编辑。'))
   body.append(model,inputs,modelHint,screening)
