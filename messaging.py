@@ -14,7 +14,7 @@ from .operations import safe
 from .policy import config_list, group_allowed, resolve
 from .resources import asset
 from .review_queue import fingerprint, unavailable
-from .rules import actor_rule
+from .rules import action_denied, actor_rule
 
 QUOTED = {
     "撤回": "delete_msg",
@@ -47,12 +47,14 @@ async def moderate(manager, api, config, bot, actor, admin, request, op, mid):
             state.enabled
             and state == resolve(config, bot, gid, op)
             and group_allowed(config, scope, "message_groups")
+            and api.grants_current()
+            and not action_denied(config, bot, gid, actor, op)
             and not actor_rule(config, bot, gid, actor)
         )
 
     if not allowed():
         return "本群未授权消息管理"
-    role = await api.rank(actor)
+    role = await api.management_rank(actor)
     if role < 2 and not admin:
         return "需要群管理权限"
     data = await api.call_private("get_msg", message_id=mid)

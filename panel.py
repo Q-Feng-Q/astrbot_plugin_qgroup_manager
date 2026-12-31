@@ -3,7 +3,7 @@ import re
 import sqlite3
 from contextlib import closing
 
-from . import review_texts
+from . import group_admins, review_texts
 from .community import (
     DEFAULT,
     SettingsChanged,
@@ -516,6 +516,10 @@ class Panel:
             return await self.directory.roles(body["scopes"])
         if scope != "*" and scope not in group_scopes(p.config)[0]:
             raise ValueError("群不在管理范围")
+        if action in ("plugin_admins", "plugin_admin_search", "plugin_admin_change"):
+            if scope == "*":
+                return {"error": "请先选择一个已开启管理的群"}
+            return await group_admins.panel_action(p, self.directory, scope, body)
         if action in (
             "review_templates",
             "review_template_preview",

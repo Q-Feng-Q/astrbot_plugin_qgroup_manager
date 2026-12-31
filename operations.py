@@ -67,8 +67,12 @@ async def summary(api, op):
     return READ[op] + "（前十条）\n" + ("\n".join(lines) or "暂无记录")
 
 
-async def authorized(api, op, actor, bot, target, reviewer=None, superuser=False, routed=False):
-    actor_rank = await api.rank(actor)
+async def authorized(
+    api, op, actor, bot, target, reviewer=None, superuser=False, routed=False
+):
+    # 插件授权不能任免 QQ 官方管理员，包括审批环节。
+    rank_for = api.rank if op in ("promote", "demote") else api.management_rank
+    actor_rank = await rank_for(actor)
     robot = await api.rank(bot)
     if op == "ask_title":
         if robot != 3 or target != actor or actor == bot:
@@ -76,14 +80,14 @@ async def authorized(api, op, actor, bot, target, reviewer=None, superuser=False
         if reviewer is None:
             return True
         return reviewer not in (bot, actor) and (
-            superuser is True or (routed and await api.rank(reviewer) >= 2)
+            superuser is True or (routed and await rank_for(reviewer) >= 2)
         )
     if actor_rank < 2 or robot < 2:
         return False
     if reviewer is not None:
         if reviewer in (actor, target, bot):
             return False
-        if superuser is not True and await api.rank(reviewer) < (2 if routed else 3):
+        if superuser is not True and await rank_for(reviewer) < (2 if routed else 3):
             return False
     if op in MEMBER:
         if target in (actor, bot):
@@ -102,7 +106,9 @@ async def apply(api, op, target, value):
             "set_group_kick", user_id=target, reject_add_request=op == "blacklist"
         )
     if op in ("promote", "demote"):
-        return await api.request("set_group_admin", user_id=target, enable=op == "promote")
+        return await api.request(
+            "set_group_admin", user_id=target, enable=op == "promote"
+        )
     if op in ("title", "ask_title"):
         return await api.request(
             "set_group_special_title", user_id=target, special_title=value, duration=-1

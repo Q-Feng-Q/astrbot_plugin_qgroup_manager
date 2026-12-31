@@ -524,6 +524,7 @@ async def verify(root):
                         "runtime.js",
                         "health.js",
                         "runtime.css",
+                        "admins.js",
                         "review-texts.js",
                         "review-texts.css",
                     ):
@@ -764,8 +765,42 @@ async def verify(root):
                 "山茶" in sample["parts"][0]["text"]
                 and "无法自主判断" in sample["parts"][0]["text"]
             )
+
+            async def inspect_member(action, **params):
+                assert params["group_id"] == 12345
+                info = dict(group_id=12345, user_id=71111, role="member", card="小林")
+                if action == "get_group_member_list":
+                    return [info]
+                assert action == "get_group_member_info" and params["user_id"] == 71111
+                return info
+
+            directory = meta.star_cls.panel.directory
+            directory.calls[account] = inspect_member
+            directory.platforms[account] = {"test"}
+            roster = dict(action="plugin_admins", scope=account)
+            empty = (await request(roster))["data"]
+            assert not empty["members"]
+            admin_change = dict(
+                action="plugin_admin_change",
+                scope=account,
+                enabled=True,
+                confirmed=True,
+                qq="71111",
+                rev=empty["rev"],
+            )
+            saved_admins = (await request(admin_change))["data"]
+            assert saved_admins["members"][0]["qq"] == "71111"
+            assert (await request(roster))["data"]["members"][0]["name"] == "小林"
+            assert "error" in (await request(admin_change))["data"]
+            assert "error" in (await request(dict(admin_change, scope="*")))["data"]
             worker = meta.star_cls.worker
             assert (await pm.reload(NAME))[0] and worker.done()
+            reloaded_admins = (await request(roster))["data"]
+            assert reloaded_admins["members"][0]["qq"] == "71111"
+            assert reloaded_admins["rev"] == saved_admins["rev"]
+            revoke = dict(admin_change, enabled=False, rev=reloaded_admins["rev"])
+            assert not (await request(revoke))["data"]["members"]
+            print("插件管理员授权、重载、并发保护、撤销和群范围检查通过")
             restored = (await request(review_options))["data"]["items"]
             assert (
                 next(x["layout"] for x in restored if x["kind"] == "message") == "card"

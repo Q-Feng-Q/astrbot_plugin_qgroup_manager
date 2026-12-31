@@ -24,7 +24,7 @@ from .panel import Panel
 from .policy import config_list, group_allowed, group_scopes, resolve
 from .review import Review
 from .routing import Router, receipt
-from .rules import actor_rule
+from .rules import action_denied, actor_rule
 from .semantics import Semantic
 from .stats_periods import STAT_COMMANDS, STAT_SWITCHES, USAGE, parse_period
 from .stats_service import speaker_name
@@ -38,7 +38,7 @@ def _bot_call(event):
     return call
 
 
-@register(NAME, "Q-Feng-Q", "Q群管理工具", "v0.21.0")
+@register(NAME, "Q-Feng-Q", "Q群管理工具", "v0.22.0")
 class QGroupManager(Star):
     def __init__(self, context: Context, config=None):
         super().__init__(context)
@@ -155,21 +155,44 @@ class QGroupManager(Star):
             int(raw["group_id"]),
             int(raw["user_id"]),
         )
-        if bot == uid or (raw.get("self_id") and int(raw["self_id"]) != bot):
+        if raw.get("self_id") and int(raw["self_id"]) != bot:
             return
         scope = f"{bot}:{gid}"
+        notice = raw.get("notice_type") if raw.get("post_type") == "notice" else None
+        if notice in ("group_decrease", "group_increase"):
+            try:
+                self.store.admins.membership_changed(
+                    self.manager,
+                    bot,
+                    gid,
+                    uid,
+                    raw.get("time"),
+                    arrived=notice == "group_increase",
+                )
+            except Exception as exc:
+                logger.warning(f"成员授权清理失败 {type(exc).__name__}")
+        if bot == uid:
+            return
         if not group_allowed(self.config, scope, "enabled_groups"):
             return
         try:
             call = _bot_call(event)
             if raw.get("request_type") == "group" and raw.get("sub_type") == "add":
                 await self.review.receive(
-                    call, bot, gid, uid, raw.get("flag"), raw.get("comment") or ""
+                    call,
+                    bot,
+                    gid,
+                    uid,
+                    raw.get("flag"),
+                    raw.get("comment") or "",
+                    stamp=raw.get("time"),
                 )
                 return
             else:
+                if notice == "group_increase":
+                    self.review.joined(bot, gid, uid, raw)
                 field = {"group_increase": "welcome", "group_decrease": "farewell"}.get(
-                    raw.get("notice_type")
+                    notice
                 )
                 if not field or not group_allowed(self.config, scope, "auto_groups"):
                     return
@@ -318,6 +341,7 @@ class QGroupManager(Star):
             not group_allowed(self.config, scope, "tool_groups")
             or not resolve(self.config, bot, gid, "stats").enabled
             or actor_rule(self.config, bot, gid, actor)
+            or action_denied(self.config, bot, gid, actor, "stats")
         ):
             return "未授权"
         if debugging(self.store, bot, gid):
@@ -451,6 +475,7 @@ class QGroupManager(Star):
                     and self.config.get("commands_enabled", True) is True
                     and resolve(self.config, bot, gid, "stats").enabled
                     and not actor_rule(self.config, bot, gid, actor)
+                    and not action_denied(self.config, bot, gid, actor, "stats")
                 )
 
             if not stats_allowed():
@@ -462,13 +487,17 @@ class QGroupManager(Star):
 
                 call = _bot_call(event)
                 try:
-                    rank = await OneBot(call, gid).rank(actor)
+                    admin_api = OneBot(call, gid, self.store, bot)
+                    rank = await admin_api.management_rank(actor)
                 except Exception:
                     rank = 0
                 if not stats_allowed():
                     return
                 if rank < 2:
-                    yield self.reply(event, "仅本群群主或管理员可查看或设置群聊统计")
+                    yield self.reply(
+                        event,
+                        "仅本群群主或管理员可查看或设置群聊统计，包括本群插件管理员",
+                    )
                     return
                 action = STAT_SWITCHES.get(args[0])
                 if args[0] in STAT_SWITCHES and len(args) > 1:
@@ -507,7 +536,11 @@ class QGroupManager(Star):
                     result = event.chain_result([Image.fromBytes(png)])
                 except Exception:
                     result = event.plain_result(summary(data))
-                if stats_allowed() and self.store.config(scope)["stats"]:
+                if (
+                    stats_allowed()
+                    and admin_api.grants_current()
+                    and self.store.config(scope)["stats"]
+                ):
                     yield self.tagged(event, result)
                 return
             if self.store.config(scope)["stats"]:

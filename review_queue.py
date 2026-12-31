@@ -160,7 +160,7 @@ class ReviewQueue:
             )
 
     def release_lookup(self, ticket):
-        """仅身份查询失败且尚未发出写请求时，可归还原任务，保留原时限。"""
+        """仅身份预检阶段且尚未发出写请求时，可归还原任务，保留原时限。"""
         with self.store.db() as db:
             return (
                 db.execute(
@@ -217,6 +217,10 @@ class ReviewQueue:
 
 
 def unavailable(state):
+    if state == "joined":
+        return Refusal(
+            "申请人已入群", "QQ 已通知该成员入群，待办已关闭，无需再次审核。", "joined"
+        )
     if state == "running":
         return Refusal(
             "已认领，结果待核实",

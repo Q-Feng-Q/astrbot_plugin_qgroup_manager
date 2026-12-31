@@ -141,7 +141,10 @@ class Framework(unittest.IsolatedAsyncioTestCase):
     async def test_astrbot_admin_can_quote_violation_on_own_group_message(self):
         await self._quoted_review(astrbot_admin=True)
 
-    async def _quoted_review(self, *, astrbot_admin):
+    async def test_plugin_admin_can_quote_while_qq_member(self):
+        await self._quoted_review(astrbot_admin=False, plugin_admin=True)
+
+    async def _quoted_review(self, *, astrbot_admin, plugin_admin=False):
         scope = "10001:12345"
         self.cfg.update(dry_run=False, auto_groups=[scope], message_groups=[scope])
         self.plugin.store.save(
@@ -172,7 +175,12 @@ class Framework(unittest.IsolatedAsyncioTestCase):
             if action == "delete_msg":
                 deleted.append(params)
                 return {}
-            role = "member" if params["user_id"] == 10003 else "admin"
+            role = (
+                "member"
+                if params["user_id"] == 10003
+                or (plugin_admin and params["user_id"] == 10002)
+                else "admin"
+            )
             return {"data": dict(params, role=role)}
 
         async def quoted_message(action, **params):
@@ -243,7 +251,23 @@ class Framework(unittest.IsolatedAsyncioTestCase):
         failure = [r async for r in self.plugin.assistant(unprivileged)]
         self.assertIn("普通成员", failure[0].chain[0].text)
         self.assertFalse(deleted)
+        if plugin_admin:
+            self.plugin.panel.directory.calls[scope] = send
+            self.plugin.panel.directory.platforms[scope] = {"local"}
+            changed = await self.plugin.panel.action(
+                dict(
+                    action="plugin_admin_change",
+                    scope=scope,
+                    confirmed=True,
+                    rev=0,
+                    qq="10002",
+                    enabled=True,
+                )
+            )
+            self.assertEqual(changed["members"][0]["qq"], "10002")
         admin = await incoming(10003 if astrbot_admin else 10002, 527, parts)
+        if plugin_admin:
+            self.assertFalse(admin.is_admin())
         if astrbot_admin:
             # 同一 QQ 在群里仅是普通成员，由 AstrBot 的事件身份赋予审核权。
             admin.role = "admin"
@@ -349,6 +373,78 @@ class Framework(unittest.IsolatedAsyncioTestCase):
         for value in ("新朋友", "29 级", "交流游戏技巧", "无法自主判断"):
             self.assertIn(value, sent[0]["message"])
         self.assertNotIn("private-request", sent[0]["message"])
+        self.ctx.llm_generate.assert_not_called()
+        ticket = next(iter(self.plugin.review.pending))
+        joined = Event(
+            dict(
+                post_type="notice",
+                notice_type="group_increase",
+                sub_type="approve",
+                self_id=10001,
+                group_id=12345,
+                user_id=10003,
+                operator_id=10004,
+            )
+        )
+        await self.plugin.notices(
+            adapter.create_event(await adapter.convert_message(joined))
+        )
+        self.assertFalse(self.plugin.review.pending)
+        self.assertEqual(
+            self.plugin.router.queue.get(ticket, 10001, 12345, "join")[0], "joined"
+        )
+        self.assertEqual(len(sent), 1)
+
+    async def test_group_owner_grant_manage_and_leave_via_adapter(self):
+        scope = "10001:12345"
+        self.cfg.update(dry_run=False)
+
+        async def member_info(action, **kw):
+            self.assertEqual(action, "get_group_member_info")
+            self.assertEqual(kw["self_id"], 10001)
+            return dict(kw, role={10002: "owner", 10003: "member"}[kw["user_id"]])
+
+        self.api.side_effect = member_info
+
+        async def command(actor, mid, word, mention=False):
+            parts = [
+                dict(type="at", data={"qq": "10001"}),
+                dict(type="text", data={"text": " " + word + " "}),
+            ]
+            if mention:
+                parts.append(dict(type="at", data={"qq": "10003"}))
+            ev = self.event(parts)
+            ev.message_obj.sender.user_id = str(actor)
+            ev.message_obj.message_id = str(mid)
+            replies = [r async for r in self.plugin.assistant(ev)]
+            self.assertTrue(ev.is_stopped())
+            return replies[0].chain[0].text
+
+        self.assertIn("已添加", await command(10002, 500, "添加插件管理员", True))
+        self.assertIn("已开启", await command(10003, 501, "开启群聊统计"))
+        self.cfg["action_deny"] = [scope + ":10003:stats_switch"]
+        self.assertIn("无法设置", await command(10003, 502, "关闭群聊统计"))
+        self.cfg["action_deny"] = []
+        adapter = object.__new__(AiocqhttpAdapter)
+        adapter.metadata = SimpleNamespace(name="aiocqhttp", id="local")
+        adapter.bot = SimpleNamespace(api=SimpleNamespace(call_action=self.api))
+        left = Event(
+            dict(
+                post_type="notice",
+                notice_type="group_decrease",
+                sub_type="leave",
+                self_id=10001,
+                group_id=12345,
+                user_id=10003,
+                operator_id=10003,
+            )
+        )
+        await self.plugin.notices(
+            adapter.create_event(await adapter.convert_message(left))
+        )
+        self.assertFalse(self.plugin.store.admins.grant(scope, 10003))
+        self.assertIn("仅本群", await command(10003, 503, "关闭群聊统计"))
+        self.assertTrue(self.plugin.store.config(scope)["stats"])
         self.ctx.llm_generate.assert_not_called()
 
     async def test_quote_from_review_group(self):

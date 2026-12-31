@@ -266,6 +266,78 @@ class Recovery(flow.ReviewFixture):
             self.assertIsNone(self.task(join))
             self.assertIsNone(self.task(key))
 
+    async def test_join_notice_closes_only_matching_pending_request_once(self):
+        now = int(time.time())
+        await self.review.receive(self.call, BOT, GROUP, USER, "first", "", stamp=now)
+        key = next(iter(self.review.pending))
+        self.reload()
+        for bot, gid, uid, stamp in (
+            (BOT + 7, GROUP, USER, now),
+            (BOT, GROUP + 8, USER, now),
+            (BOT, GROUP, USER + 9, now),
+            (BOT, GROUP, USER, now - 1),
+        ):
+            self.review.joined(bot, gid, uid, dict(time=stamp))
+        self.assertIn(key, self.review.pending)
+        self.assertEqual(self.task(key)[0], "waiting")
+        msg = dict(time=now + 7, operator_id=ADMIN, sub_type="approve")
+        for _ in range(2):
+            self.review.joined(BOT, GROUP, USER, msg)
+        self.assertNotIn(key, self.review.pending)
+        self.assertEqual(self.task(key)[0], "joined")
+        self.assertIsNone(self.task(key)[2])
+        self.assertEqual(
+            [r[:4] for r in self.audit() if r[-1] == "joined"],
+            [(ADMIN, USER, "join", "QQ 通知同意入群，关闭待办")],
+        )
+        self.reload()
+        self.assertIn("已通知该成员入群", await self.handle(key, "通过"))
+        self.assertNotIn(key, self.review.pending)
+        self.assertFalse(self.actions("set_group_add_request"))
+        with patch("time.time", return_value=now + 901):
+            self.router.expire()
+            self.review.expire()
+            self.assertFalse([r for r in self.audit() if r[-1] == "expired"])
+        await self.join(id="next")
+        second = next(iter(self.review.pending))
+        self.assertNotEqual(key, second)
+        self.review.joined(BOT, GROUP, USER, dict(operator_id=USER, sub_type="invite"))
+        self.assertEqual(
+            self.audit()[-1][:4], (0, USER, "join", "QQ 通知邀请入群，关闭待办")
+        )
+
+    async def test_join_during_profile_or_automatic_role_check_prevents_writes(self):
+        for step in ("get_stranger_info", "get_group_member_info"):
+            with self.subTest(step=step):
+                self.configure(join_mode="rules", join_allow=["同意"], join_level=8)
+                self.calls.clear()
+
+                async def notify(action, expected=step, **params):
+                    if action == expected:
+                        self.review.joined(BOT, GROUP, USER, {})
+                    return await self.call(action, **params)
+
+                await self.review.receive(notify, BOT, GROUP, USER, step, "同意")
+                self.assertTrue(self.actions(step))
+                self.assertFalse(self.writes())
+                self.assertFalse(self.review.pending or self.review.evaluating)
+                self.assertEqual(self.audit()[-1][-1], "joined")
+
+    async def test_join_during_manual_role_check_stops_approval(self):
+        await self.join()
+        key = next(iter(self.review.pending))
+        old = self.call
+
+        async def notify(action, **params):
+            if action == "get_group_member_info" and params["user_id"] == BOT:
+                self.review.joined(BOT, GROUP, USER, {})
+            return await old(action, **params)
+
+        self.call = notify
+        self.assertIn("已通知该成员入群", await self.handle(key, "通过"))
+        self.assertFalse(self.actions("set_group_add_request"))
+        self.assertEqual(self.task(key)[0], "joined")
+
     async def test_superseded_join_cannot_be_restored(self):
         await self.join(id="one")
         first = next(iter(self.review.pending))

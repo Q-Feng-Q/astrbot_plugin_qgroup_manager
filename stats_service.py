@@ -2,6 +2,7 @@
 
 import asyncio
 import base64
+import contextlib
 import secrets
 import sqlite3
 import time
@@ -106,8 +107,8 @@ class Statistics:
             return tuple(self.p.store.current(k, db)[0] for k in ("*", scope))
 
     def toggle(self, scope, actor, enabled, *, rank):
-        """入口已核实当前群的真实群主/管理员。使用与群设置相同的版本化保存。"""
-        from .rules import actor_rule
+        """入口已核实当前群的管理身份。使用与群设置相同的版本化保存。"""
+        from .rules import action_denied, actor_rule
 
         bot, gid = map(int, scope.split(":"))
         state = resolve(self.p.config, bot, gid, "stats")
@@ -118,6 +119,7 @@ class Statistics:
             or getattr(self.p, "worker", True) is None
             or self.p.config.get("commands_enabled", True) is not True
             or actor_rule(self.p.config, bot, gid, actor)
+            or action_denied(self.p.config, bot, gid, actor, "stats", "stats_switch")
         ):
             return "当前无法设置本群统计。"
         if state.simulate:
@@ -136,7 +138,7 @@ class Statistics:
         except (ValueError, sqlite3.Error):
             return "设置未保存，请检查最新群配置后重试。"
         self.clear(scope)
-        try:
+        with contextlib.suppress(sqlite3.Error):
             self.p.manager.record(
                 bot,
                 gid,
@@ -150,8 +152,6 @@ class Statistics:
                 "success",
                 None,
             )
-        except sqlite3.Error:
-            pass
         if enabled:
             return "本群已开启发言统计。可 @机器人 群聊统计 本周 查看图片，也支持日、月、年和总榜。"
         return "本群已关闭发言统计，停止记录和榜单推送，历史数据保留。"
@@ -354,7 +354,7 @@ class Statistics:
                 ok = isinstance(response, dict) and bool(response.get("message_id"))
             except Exception:
                 ok = False
-            try:
+            with contextlib.suppress(sqlite3.Error):
                 self.p.manager.record(
                     bot,
                     gid,
@@ -368,8 +368,6 @@ class Statistics:
                     "success" if ok else "unconfirmed",
                     None,
                 )
-            except sqlite3.Error:
-                pass
             if not ok:
                 return {"error": "未收到发送确认，请在 QQ 中核实。系统不会自动重发。"}
             return {"sent": True}

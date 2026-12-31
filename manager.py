@@ -4,8 +4,8 @@ import sqlite3
 import time
 from contextlib import closing
 
+from . import group_admins, resources, review_texts
 from . import operations as ops
-from . import resources, review_texts
 from .approvals import DECISIONS, LABELS, Approvals
 from .names import Choices, matches
 from .onebot import OneBot
@@ -16,6 +16,7 @@ HELP = (
     "先在群里 @我，再说指令。@群友 可换成 QQ 号、昵称或群名片，重名时回复“选 序号”。\n"
     "状态｜群规｜查成员 @群友｜改名片 @群友 新名片｜改自己名片 名片｜申请头衔 头衔\n"
     "禁言 @群友 10分钟｜禁言 10分钟 @群友｜解禁 @群友\n"
+    "群主可用：添加插件管理员 @群友｜移除插件管理员 @群友｜插件管理员列表\n"
     "全群禁言 维护｜解除全群禁言 恢复（理由也可选刷屏、活动）\n"
     "群消息复核：违规 编号｜正常 编号｜忽略 编号\n其他审核：批准 编号｜拒绝 编号｜忽略 编号\n踢出、拉黑、设管理员、取消管理员 + 成员 + 理由｜设置头衔 成员 头衔\n改群名｜发公告｜提醒全体｜群信息｜群文件｜群公告｜群精华\n点赞｜戳一戳｜自禁 时长｜发言榜｜我的统计\n群聊统计 总/日/周/月/年｜开启群聊统计｜关闭群聊统计（群主或管理员）\n引用原消息：撤回、设精华、取消精华｜批量撤回 群友 条数\n投票禁言｜赞同｜反对｜申诉｜管理日报｜不活跃成员｜清理不活跃\n上传群文件｜删除群文件｜改群头像｜发图片公告"
 )
@@ -210,6 +211,7 @@ class Manager:
             return finish(denied, "reject", "blocked", "当前账号不可使用管理操作")
         scope = (bot, gid, actor)
         chosen = None
+        selected = None
         if args == ["取消选择"]:
             self.choices.items.pop(scope, None)
             return finish("cancel_choice", "ignore", "cancelled", "已清除待选操作")
@@ -264,12 +266,23 @@ class Manager:
                     "missing", "reject", "blocked", "审批不存在、已过期或已处理"
                 )
             requester, op, payload = task
+            if actor == requester:
+                return finish(
+                    "self_review",
+                    "reject",
+                    "blocked",
+                    "不能审批自己的申请。高风险操作需要另一位有权限的管理员确认。",
+                )
             layer = "human"
 
         def denied_action():
             blocked = config.get("action_deny", [])
-            return not isinstance(blocked, list) or any(
-                f"{bot}:{gid}:{user}:{op}" in blocked for user in (actor, requester)
+            return (
+                not api.grants_current()
+                or not isinstance(blocked, list)
+                or any(
+                    f"{bot}:{gid}:{user}:{op}" in blocked for user in (actor, requester)
+                )
             )
 
         def delegated():
@@ -291,6 +304,22 @@ class Manager:
                 "blocked",
                 "本群管理操作已关闭",
             )
+        if op in group_admins.WORDS.values():
+            if not getattr(api.store, "admins", None):
+                return "插件管理员服务尚未就绪"
+            return await group_admins.command(
+                self,
+                api,
+                config,
+                bot,
+                actor,
+                args,
+                op,
+                request_id,
+                state,
+                chosen,
+                selected,
+            )
         card = ""
 
         def risk_enabled():
@@ -300,7 +329,11 @@ class Manager:
             if len(args) != 1:
                 return finish("syntax", "reject", "blocked", HELP)
             try:
-                if await api.rank(actor) < 2 and not superuser and not delegated():
+                if (
+                    await api.management_rank(actor) < 2
+                    and not superuser
+                    and not delegated()
+                ):
                     return finish("role", "reject", "blocked", "需要群管理权限")
                 data = await ops.summary(api, op)
             except Exception:
@@ -343,23 +376,22 @@ class Manager:
                 return finish(
                     "reason", "reject", "blocked", "请选择理由：刷屏、维护、活动、恢复"
                 )
-            if decision and actor == requester:
-                return finish("self_review", "reject", "blocked", "不能审批自己的申请")
             try:
                 # AstrBot 管理员可以作为第二位审核人，发起人的群权限仍须核验。
                 if decision and superuser is True:
                     allowed = True
                 else:
-                    role = await api.rank(actor)
+                    role = await api.management_rank(actor)
                     allowed = role >= 2 if review_guard or not decision else role == 3
                 if not decision or decision == "approve":
                     allowed = allowed and await api.rank(bot) >= 2
                     if decision:
-                        allowed = allowed and await api.rank(requester) >= 2
+                        allowed = allowed and await api.management_rank(requester) >= 2
             except Exception:
                 return finish("lookup", "reject", "failed", "无法核实身份，未执行")
             if (
                 not allowed
+                or denied_action()
                 or policy(op) != state
                 or not permitted_scope("whole_ban_groups")
                 or actor_rule(config, bot, gid, actor)
@@ -458,7 +490,11 @@ class Manager:
                         "empty_name", "reject", "blocked", "请提供昵称或群名片"
                     )
                 try:
-                    if await api.rank(actor) < 2 and not superuser and not delegated():
+                    if (
+                        await api.management_rank(actor) < 2
+                        and not superuser
+                        and not delegated()
+                    ):
                         return finish("member", "reject", "blocked", "需要群管理权限")
                     found = await matches(api, name)
                 except Exception:
@@ -522,7 +558,14 @@ class Manager:
                     if allowed and op in ops.OTHER:
                         await api.rank(target)
                 if allowed and op == "member":
-                    role = {1: "成员", 2: "管理员", 3: "群主"}[await api.rank(target)]
+                    member, rank = await api.member(target)
+                    role = {1: "成员", 2: "管理员", 3: "群主"}[rank]
+                    if (
+                        rank == 1
+                        and getattr(api.store, "admins", None)
+                        and api.store.admins.grant(f"{bot}:{gid}", target, member)
+                    ):
+                        role += "，已授权为本群插件管理员"
             except Exception:
                 return finish("lookup", "reject", "failed", "无法核实群权限，未执行")
             if not allowed:
@@ -625,6 +668,7 @@ class Manager:
             if (
                 not allowed
                 or not risk_enabled()
+                or denied_action()
                 or policy(op) != state
                 or actor_rule(config, bot, gid, requester)
                 or actor_rule(config, bot, gid, actor)
@@ -800,6 +844,7 @@ class Manager:
                     resource,
                     lambda: (
                         risk_enabled()
+                        and not denied_action()
                         and policy(op) == state
                         and not actor_rule(config, bot, gid, requester)
                         and not actor_rule(config, bot, gid, actor)

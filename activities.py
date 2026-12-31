@@ -177,7 +177,7 @@ class Activities:
         return "已复核，处罚未改变"
 
     async def handle(self, call, bot, gid, actor, admin, args, mid):
-        from .rules import actor_rule
+        from .rules import action_denied, actor_rule
 
         scope = f"{bot}:{gid}"
         state = resolve(self.config, bot, gid, "mute")
@@ -186,6 +186,8 @@ class Activities:
         cfg = self.store.config(scope)
         api = OneBot(call, gid, self.store, bot)
         cmd = args[0]
+        if action_denied(self.config, bot, gid, actor, WORDS.get(cmd, cmd)):
+            return "没有该操作权限"
         now = int(time.time())
         if cmd in ("群规", "查看群规"):
             if len(args) != 1:
@@ -287,7 +289,7 @@ class Activities:
                 if passed
                 else "投票未通过"
             )
-        if await api.rank(actor) < 2 and not admin:
+        if await api.management_rank(actor) < 2 and not admin:
             return "需要群管理权限"
         if cmd in ("管理日报", "管理榜"):
             return self.daily(bot, gid)
@@ -300,6 +302,8 @@ class Activities:
                 else 30
             )
             members = await api.request("get_group_member_list", no_cache=True)
+            if not api.grants_current():
+                return "插件管理员权限已变化，请重新核实"
             result = [
                 str(m["user_id"])
                 for m in members

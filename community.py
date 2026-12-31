@@ -10,7 +10,7 @@ from contextlib import closing, contextmanager
 from datetime import datetime
 from typing import NamedTuple
 
-from . import discipline, insights, review_queue, review_texts
+from . import discipline, group_admins, insights, review_queue, review_texts
 from .delivery import has_review, message_change, same_rules
 from .discipline import BEHAVIOR
 from .fixed import first, match_word, normalize, validate_rules
@@ -271,6 +271,7 @@ class Community:
         self.streaks = {}
         self.speakers = OrderedDict()
         self.notices = Notices(self)
+        self.admins = group_admins.Admins(self)
         self._serial = asyncio.Lock()
         with self.db() as db:
             discipline.backup_legacy(db, path)
@@ -303,6 +304,7 @@ class Community:
             insights.migrate(db)
             review_texts.migrate(db)
             review_queue.migrate(db)
+            self.admins.migrate(db)
 
     @contextmanager
     def db(self):
@@ -848,6 +850,9 @@ class Community:
 
         async with self._serial:
             if not current():
+                # 此时没有落处罚记录，也尚未对 QQ 写入。其他审核人可继续处理。
+                if approved:
+                    return Enforcement("precheck_blocked")
                 return Enforcement("blocked", recall_status)
             plan = await asyncio.to_thread(
                 self.reserve, scope, uid, cfg, state, reason, result, approved

@@ -436,6 +436,30 @@ input[role=switch]:checked::before{transform:translateX(15px)}
 .config-card input:not([type=checkbox]),.config-card textarea,.config-card select{font-size:13px;line-height:1.55;padding:9px 11px}
 .config-card :is(input,select,textarea,button):focus-visible{outline:2px solid #7faaff;outline-offset:1px}
 .config-card :is(input,textarea)::placeholder{color:#8a9ab2}
+#pluginAdmins .config-head .link{margin-left:auto;white-space:nowrap}
+#pluginAdmins .config-head{flex-wrap:wrap;gap:8px}
+#pluginAdmins .admin-search{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px}
+#pluginAdmins .admin-search input{width:100%;min-width:0}
+.admin-search .primary{padding:8px 13px;font-size:13px}
+.admin-search svg,.admin-initial svg{width:16px;height:16px}
+.admin-state{color:var(--blue);font-size:13px;margin:10px 0}
+.admin-state:empty,.admin-candidates:empty{display:none}
+.admin-state.invalid,#pluginAdmins .admin-roster .link{color:#cc404b}
+[data-theme=dark] .admin-state.invalid,[data-theme=dark] #pluginAdmins .admin-roster .link{color:#ffadad}
+.admin-candidates{border-radius:11px;padding:0 12px;background:var(--soft)}
+.admin-candidates,.admin-roster{max-height:276px;overflow-y:auto}
+.admin-roster{margin:9px 0 2px}
+.admin-row{display:grid;grid-template-columns:32px minmax(0,1fr) auto;align-items:center;gap:10px;padding:11px 1px}
+.admin-row+.admin-row{border-top:1px solid var(--line)}
+.admin-initial{display:grid;place-items:center;width:32px;height:32px;border-radius:50%;background:var(--soft);color:var(--blue);font-size:14px;font-weight:600}
+.admin-candidates .admin-initial{background:var(--surface,#fff)}
+.admin-row b,.admin-row small{display:block;line-height:1.55}
+.admin-row b{font-size:14px}
+.admin-row small{color:var(--mute);font-size:12px}
+.admin-row button{font-size:13px;padding:5px 9px}
+.admin-tip{border-top:1px solid var(--line);padding:11px 0 7px}
+.admin-tip summary{color:var(--blue);font-size:13px;cursor:pointer}
+.admin-tip code{display:block;font:inherit;font-size:13px;line-height:1.8}
 .segments{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px;border-radius:10px;background:var(--panel,#f1f4fa);padding:4px;margin:16px 0 10px}
 .segments button,#fields .segments button{padding:7px 4px;font-size:13px;white-space:nowrap;background:transparent;border:1px solid transparent;color:var(--mute);border-radius:8px}
 #fields .segments button:hover{color:var(--blue)}

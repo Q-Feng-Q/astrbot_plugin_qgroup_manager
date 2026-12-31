@@ -90,7 +90,14 @@ def parse(parts, bot, config, *, manual=False):
             return [words[0], " ".join(words[1:])]
         if not target and action in MEMBER and len(words) >= 3:
             return [words[0], " ".join(words[1:-1]), words[-1]]
-        if not target and action in ("member", "release", "mute", "card"):
+        if not target and action in (
+            "member",
+            "release",
+            "mute",
+            "card",
+            "grant_admin",
+            "revoke_admin",
+        ):
             end = -1 if action in ("mute", "card") else len(words)
             if end != -1 or len(words) >= 3:
                 words = [words[0], " ".join(words[1:end]), *words[end:]]

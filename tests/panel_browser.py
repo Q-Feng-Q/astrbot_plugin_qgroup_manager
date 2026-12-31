@@ -78,6 +78,7 @@ def exercise(folder):
                     "runtime.js",
                     "health.js",
                     "runtime.css",
+                    "admins.js",
                     "review-texts.js",
                     "review-texts.css",
                     "logo.png",
@@ -126,12 +127,12 @@ def exercise(folder):
                         width,
                     )
                     assert page.evaluate("""() => Array.from(document.querySelectorAll(
-                        '.config-card,.mini-rule,#categories,.segments,.option-row,.catalog-grid,.heading,#tabs,dialog[open],.quote-body,.catalog-title,.pack-editor,.part-row,.model-access,.access-target,.access-body,.copy-main,.copy-edit,.copy-bubble,.copy-tools,.copy-scenes'
+                        '.config-card,.mini-rule,#categories,.segments,.option-row,.catalog-grid,.heading,#tabs,dialog[open],.quote-body,.catalog-title,.pack-editor,.part-row,.model-access,.access-target,.access-body,.copy-main,.copy-edit,.copy-bubble,.copy-tools,.copy-scenes,.admin-search,.admin-row,.admin-tip'
                     )).every(el=>el.scrollWidth<=el.clientWidth+1)"""), (
                         label,
                         width,
                         page.evaluate("""() => Array.from(document.querySelectorAll(
-                        '.config-card,.mini-rule,#categories,.segments,.option-row,.catalog-grid,.heading,#tabs,dialog[open],.quote-body,.catalog-title,.pack-editor,.part-row,.model-access,.access-target,.access-body,.copy-main,.copy-edit,.copy-bubble,.copy-tools,.copy-scenes'
+                        '.config-card,.mini-rule,#categories,.segments,.option-row,.catalog-grid,.heading,#tabs,dialog[open],.quote-body,.catalog-title,.pack-editor,.part-row,.model-access,.access-target,.access-body,.copy-main,.copy-edit,.copy-bubble,.copy-tools,.copy-scenes,.admin-search,.admin-row,.admin-tip'
                     )).filter(el=>el.scrollWidth>el.clientWidth+1).map(el=>[el.className,el.id,el.scrollWidth,el.clientWidth])"""),
                     )
                     if width in (1440, 385):
@@ -327,6 +328,19 @@ def exercise(folder):
                 "failed",
                 None,
             )
+            manager.record(
+                10001,
+                12345,
+                0,
+                71113,
+                "join",
+                0,
+                "fixed",
+                "QQ 通知同意入群，关闭待办",
+                "ignore",
+                "joined",
+                None,
+            )
             panel.group_names = {a: "方舟交流一群", b: "新手互助群", c: "活动通知群"}
             page.reload()
             page.locator("#groups button").first.wait_for()
@@ -480,12 +494,71 @@ def exercise(folder):
             assert len(store.config(a)["fixed_rules"]) == 12
             assert not store.config(a)["fixed_rules"][5]["enabled"]
             assert store.config(b)["fixed_rules"] == []
+
+            async def group_members(action, **params):
+                assert params["group_id"] == 12345
+                people = [
+                    dict(
+                        user_id=71111,
+                        card="小林",
+                        nickname="林一",
+                        group_id=12345,
+                        role="member",
+                    ),
+                    dict(
+                        user_id=71112,
+                        card="林二",
+                        nickname="小林",
+                        group_id=12345,
+                        role="member",
+                    ),
+                ]
+                if action == "get_group_member_list":
+                    return people
+                assert action == "get_group_member_info"
+                return next(p for p in people if p["user_id"] == params["user_id"])
+
+            panel.directory.calls[a] = group_members
+            panel.directory.platforms[a] = {"local"}
             tab("群管理")
             assert "友善交流" in page.locator("#field-group_rules").input_value()
+            box = page.locator("#pluginAdmins")
+            search = box.get_by_label("查找插件管理员候选人")
+            search.fill("小林")
+            press("查找", box)
+            rows = box.locator(".admin-candidates .admin-row")
+            rows.nth(1).wait_for()
+            assert rows.count() == 2 and "同名" in box.inner_text()
+            modal = page.locator("dialog[open]")
+            press("添加 QQ 71112", box)
+            assert "71112" in modal.inner_text() and "12345" in modal.inner_text()
+            press("取消", modal)
+            assert not store.admins.snapshot(a)["members"]
+            press("添加 QQ 71111", box)
+            press("确认添加", modal)
+            roster = box.locator(".admin-roster .admin-row")
+            roster.first.wait_for()
+            assert "71111" in roster.inner_text() and "小林" in roster.inner_text()
+            assert store.admins.grant(a, 71111) and not store.admins.grant(b, 71111)
+            if destination := os.getenv("QGM_SCREENSHOTS"):
+                box.screenshot(
+                    path=Path(destination) / "plugin-admins.png", animations="disabled"
+                )
+            page.evaluate("window.scrollTo(0,0)")
             sizes("manage")
             page.set_viewport_size({"width": 385, "height": 860})
             page.locator("#mobileGroups").select_option(b)
             assert page.locator("#field-group_rules").input_value() == ""
+            box.get_by_text("还没有插件管理员", exact=False).wait_for()
+            assert not roster.count()
+            page.locator("#mobileGroups").select_option(a)
+            press("移除 QQ 71111", box)
+            press("确认移除", modal)
+            box.get_by_text("还没有插件管理员", exact=False).wait_for()
+            assert not store.admins.grant(a, 71111)
+            panel.directory.calls.pop(a, None)
+            panel.directory.platforms.pop(a, None)
+            page.locator("#mobileGroups").select_option(b)
             tab("审核通知")
             press("不发群聊")
             page.locator("#field-review_users").fill("")
@@ -767,6 +840,9 @@ def exercise(folder):
             assert cfg["enabled_groups"] == [a, b, c]
             press("操作审计", page.locator("#tabs"))
             assert "撤销授权" in page.locator("#audit .records").inner_text()
+            audit_view = page.locator("#audit .records").inner_text()
+            for text in ("QQ 已通知入群", "未获知", "添加插件管理员", "移除插件管理员"):
+                assert text in audit_view, text
             only_issues = page.get_by_label("只看审核异常")
             only_issues.check()
             records = page.locator("#audit .records")

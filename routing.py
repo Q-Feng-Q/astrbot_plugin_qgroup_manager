@@ -13,7 +13,7 @@ from .onebot import OneBot
 from .operations import safe
 from .policy import Policy, group_allowed, model_authorized, resolve
 from .review_queue import RECEIPT_TTL, Refusal, ReviewQueue, fingerprint, unavailable
-from .rules import actor_rule
+from .rules import action_denied, actor_rule
 
 # 过期后只保留一小时的会话关联以说明失败原因，绝不延长处理权限。
 EXPIRED_RECEIPT_TTL = RECEIPT_TTL
@@ -106,7 +106,7 @@ def review_text(
     """只允许审核目的会话使用对应的字段，旧式文本参数仍按本群摘要投递。"""
     if isinstance(body, str):
         detail = (
-            (public_body or "请群主、群管理员或 AstrBot 管理员核对原请求。")
+            (public_body or "请群主、群管理员、插件管理员或 AstrBot 管理员核对原请求。")
             if dest == -gid
             else body
         )
@@ -660,7 +660,17 @@ class Router:
         )
 
     async def decide_message(
-        self, call, bot, gid, key, actor, decision, route_issue, *, astrbot_admin=False
+        self,
+        call,
+        bot,
+        gid,
+        key,
+        actor,
+        decision,
+        route_issue,
+        *,
+        astrbot_admin=False,
+        plugin_admin=False,
     ):
         item = self.flags.get(key)
         if not item or item[1:3] != (bot, gid):
@@ -741,13 +751,20 @@ class Router:
             )
             if isinstance(explanation, Refusal):
                 audit_reason = explanation.reason
-            if result == "lookup_failed":
-                if error := issue():
-                    explanation = error
-                elif self.flags.get(key) is claimed and self.queue.release_lookup(key):
+            if result in ("lookup_failed", "precheck_blocked"):
+                error = issue()
+                if error or result == "precheck_blocked":
+                    result = "blocked"
+                    explanation = error or "审核条件发生变化，未执行。"
+                if (
+                    (not error or error.result == "blocked")
+                    and self.flags.get(key) is claimed
+                    and self.queue.release_lookup(key)
+                ):
                     self.flags[key] = item
-                    explanation += "请核对群成员状态，在有效期内重新回复原通知。"
-        if result != "lookup_failed" or self.flags.get(key) is not item:
+                    if result == "lookup_failed":
+                        explanation += "请核对群成员状态，在有效期内重新回复原通知。"
+        if self.flags.get(key) is not item:
             self.queue.complete(
                 key, "unknown" if "unknown" in (recall, result) else "done"
             )
@@ -775,8 +792,12 @@ class Router:
                 audit_reason = (
                     audit_reason + " · " if audit_reason != "review" else ""
                 ) + detail
-        if astrbot_admin:
-            identity = "AstrBot 管理员自审" if actor == uid else "AstrBot 管理员复核"
+        if astrbot_admin or plugin_admin:
+            identity = "插件管理员复核"
+            if astrbot_admin:
+                identity = (
+                    "AstrBot 管理员自审" if actor == uid else "AstrBot 管理员复核"
+                )
             audit_reason = (
                 identity if audit_reason == "review" else f"{identity} · {audit_reason}"
             )
@@ -925,7 +946,7 @@ class Router:
                     actor_rule(self.p.config, bot, gid, dest)
                     or (
                         not self._source_admin(call, bot, gid, dest)
-                        and await api.rank(dest) < 2
+                        and await api.management_rank(dest) < 2
                     )
                 ):
                     log(dest, "blocked")
@@ -1042,8 +1063,19 @@ class Router:
         if not authorized():
             return
         admin = self._review_admin(call, bot, gid, dest, actor, astrbot_admin)
-        if (not admin and await OneBot(call, gid).rank(actor) < 2) or not authorized():
-            return "请由来源群群主、群管理员或 AstrBot 管理员复核"
+        if (
+            not admin
+            and await OneBot(call, gid, self.store, bot).management_rank(actor) < 2
+        ) or not authorized():
+            return "请由来源群群主、群管理员、插件管理员或 AstrBot 管理员复核"
+        if action_denied(
+            self.p.config,
+            bot,
+            gid,
+            actor,
+            "violations" if args[0] == "违规记录" else "correction",
+        ):
+            return "你的账号没有该操作权限"
         value = args[2].lower()
         if args[0] == "违规记录":
             if not re.fullmatch("[1-9][0-9]{4,11}", value):
@@ -1154,6 +1186,7 @@ class Router:
     ):
         gid, kind, expires = row
         admin = False
+        reviewer = OneBot(call, gid, self.store, bot)
 
         def route_issue():
             if expires <= time.time():
@@ -1176,6 +1209,22 @@ class Router:
                 )
             if self.p.config.get("emergency_stop", True) is not False:
                 return POLICY_ERRORS["emergency"]
+            if not reviewer.grants_current():
+                return Refusal(
+                    "插件管理员授权变化",
+                    "你的来源群插件管理员权限已变化，已停止后续操作。",
+                )
+            checks = [kind, "review_" + kind]
+            if kind == "message" and DECISIONS[cmd] == "pass":
+                cfg = self.store.config(f"{bot}:{gid}")
+                if cfg["punish"]:
+                    checks.append("mute")
+                if cfg["recall"]:
+                    checks.append("delete_msg")
+            if action_denied(self.p.config, bot, gid, actor, *checks):
+                return Refusal(
+                    "单项操作被禁止", "你的账号受来源群单项操作限制，请其他管理员审核。"
+                )
             if admin and dest != -gid and not self._source_admin(call, bot, gid, actor):
                 return Refusal(
                     "AstrBot 管理员身份变化",
@@ -1192,7 +1241,7 @@ class Router:
         admin = self._review_admin(call, bot, gid, dest, actor, astrbot_admin)
         if not admin:
             try:
-                rank = await OneBot(call, gid).rank(actor)
+                rank = await reviewer.management_rank(actor)
             except Exception:
                 return Refusal(
                     "审核人身份查询失败",
@@ -1205,7 +1254,7 @@ class Router:
                 group = "本群" if dest == -gid else f"来源群 {gid}"
                 return Refusal(
                     "审核人是普通成员",
-                    f"你在{group}是普通成员，且未识别为该群的 AstrBot 管理员。请群主、群管理员或 AstrBot 管理员审核。",
+                    f"你在{group}是普通成员，未获本群插件管理员授权，也未识别为该群的 AstrBot 管理员。请群主、群管理员、插件管理员或 AstrBot 管理员审核。",
                 )
         try:
             if kind in ("message", "join", "command", "card"):
@@ -1249,6 +1298,7 @@ class Router:
                     decision,
                     route_issue,
                     astrbot_admin=admin,
+                    plugin_admin=reviewer.delegated_admin(actor),
                 )
             if kind == "join":
                 return await self.p.review.decide(

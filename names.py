@@ -11,17 +11,25 @@ def display(value):
     return clean.replace("[", "［").replace("]", "］")[:32] or "无"
 
 
-async def matches(api, name):
+async def members(api):
     rows = await api.request("get_group_member_list", no_cache=True)
+    if isinstance(rows, dict):
+        rows = rows.get("data")
     if not isinstance(rows, list):
         raise ValueError
-    found = {}
     for row in rows:
         if int(row.get("group_id", api.group)) != api.group:
             raise ValueError
         uid = str(row["user_id"])
         if not re.fullmatch(r"[1-9][0-9]{4,11}", uid):
             raise ValueError
+    return rows
+
+
+async def matches(api, name):
+    found = {}
+    for row in await members(api):
+        uid = str(row["user_id"])
         card = (row.get("card") or "").strip()
         nick = (row.get("nickname") or "").strip()
         if name in (card, nick):
@@ -42,7 +50,9 @@ class Choice:
         lines = [f"找到 {len(self.members)} 位同名成员，尚未执行。请选择目标："]
         for i, (uid, (card, nick)) in enumerate(self.members.items(), 1):
             lines.append(f"{i}. 群名片 {display(card)}｜昵称 {display(nick)}｜QQ {uid}")
-        lines.append("请在 2 分钟内 @机器人 选 1（换成对应序号），或 @机器人 取消选择。")
+        lines.append(
+            "请在 2 分钟内 @机器人 选 1（换成对应序号），或 @机器人 取消选择。"
+        )
         return "\n".join(lines)
 
 
@@ -60,6 +70,8 @@ class Choices:
             return "已有待选择的操作，请先 @机器人 取消选择，再重新发送。"
         if len(members) > 10:
             return f"找到 {len(members)} 位同名成员，请直接 @目标群友或填写 QQ 号。"
-        item = Choice(tuple(args), operation, members, time.monotonic() + 120, source, simulate)
+        item = Choice(
+            tuple(args), operation, members, time.monotonic() + 120, source, simulate
+        )
         self.items[scope] = item
         return item.prompt()

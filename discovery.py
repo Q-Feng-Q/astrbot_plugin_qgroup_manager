@@ -169,7 +169,7 @@ class Directory:
     async def role(self, scope):
         return await self.member_role(scope, int(scope.split(":")[0]))
 
-    async def member_role(self, scope, uid):
+    async def member_role(self, scope, uid, *, review=False):
         call = self.calls.get(scope)
         if not call:
             return "unknown"
@@ -189,6 +189,12 @@ class Directory:
                     and str(info["group_id"]) == str(gid)
                     and info["role"] in RANK
                 ):
+                    if (
+                        review
+                        and info["role"] == "member"
+                        and self.plugin.store.admins.grant(scope, uid, info)
+                    ):
+                        return "plugin_admin"
                     return info["role"]
             except (ConnectionError, LookupError, TypeError, ValueError) as exc:
                 log.debug("机器人群身份查询失败 %s", type(exc).__name__)
@@ -214,7 +220,7 @@ class Directory:
                 getattr(self.plugin, "context", None), platform_id, gid, dest
             ):
                 return "astrbot_admin"
-            return await self.member_role(scope, dest)
+            return await self.member_role(scope, dest, review=True)
 
         return dict(
             zip(

@@ -4,12 +4,14 @@ import asyncio
 import re
 
 from .activities import WORDS as ACTIVITY_WORDS
+from .group_admins import WORDS as ADMIN_WORDS
 from .operations import WORDS
 from .stats_periods import STAT_COMMANDS, STAT_SWITCHES
 
 ACTIONS = {
     **WORDS,
     **ACTIVITY_WORDS,
+    **ADMIN_WORDS,
     **dict.fromkeys(STAT_COMMANDS, "stats"),
     **dict.fromkeys(STAT_SWITCHES, "stats_switch"),
     "发言榜": "stats",
@@ -52,6 +54,13 @@ def actor_rule(config, bot, group, actor):
         if not deny and local and str(actor) not in local:
             return "outside_allowlist"
     return None
+
+
+def action_denied(config, bot, group, actor, *operations):
+    rows = config.get("action_deny", [])
+    return not isinstance(rows, list) or any(
+        f"{bot}:{group}:{actor}:{op}" in rows for op in operations
+    )
 
 
 def commands(config):

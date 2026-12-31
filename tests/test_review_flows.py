@@ -168,10 +168,11 @@ class ReviewFlow(ReviewFixture):
                 ),
                 (
                     dict(user_id=OWNER, nickname="别人的资料", level=42),
-                    "未能获取",
+                    "无法核对申请人账号",
                     False,
                 ),
-                (dict(user_id=USER, level=False), "未能获取", False),
+                (dict(user_id=USER, level=False), "未提供有效的账号等级", False),
+                (None, "QQ 未返回申请人资料", False),
                 (dict(data=dict(user_id=str(USER), nick="小雪", qqLevel=25)), "", True),
                 (dict(user_id=USER, level="20"), "", True),
             )
@@ -188,6 +189,14 @@ class ReviewFlow(ReviewFixture):
                     self.assertNotIn("42 级", self.sends()[0])
                 else:
                     self.assertTrue(self.actions("set_group_add_request")[0]["approve"])
+
+    async def test_no_approval_on_profile_timeout_even_when_the_answer_is_valid(self):
+        self.configure(join_mode="rules", join_allow=["方舟"], join_level=8)
+        self.fail_actions.add("get_stranger_info")
+        await self.join("方舟")
+        self.assertFalse(self.actions("set_group_add_request"))
+        self.assertIn("查询 QQ 资料超时", self.sends()[0])
+        self.assertIn("无法核实是否达到 8 级", self.sends()[0])
 
     async def test_missing_profile_hidden_content_and_empty_answer(self):
         self.configure(join_mode="manual")
