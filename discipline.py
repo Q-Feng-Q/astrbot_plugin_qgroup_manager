@@ -33,12 +33,21 @@ RESULTS = {
 
 
 def backup_legacy(db, path):
-    """仅在升级旧版五列记录前备份一次，SQLite 在线备份会合并 WAL 中已提交的页。"""
+    """旧版首次升级时在线备份一次，包含 WAL 中已提交的页。"""
     columns = {r[1] for r in db.execute("PRAGMA table_info(violations)")}
-    if not columns or "ticket" in columns:
+    tables = {
+        r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")
+    }
+    if columns and "ticket" not in columns:
+        version = "0.12.0"
+    elif "settings" in tables and "review_tasks" not in tables:
+        version = "0.20.0"
+    else:
         return
     original = Path(path)
-    backup = original.with_name(f"{original.name}.bak-before-0.12.0-{time.time_ns()}")
+    backup = original.with_name(
+        f"{original.name}.bak-before-{version}-{time.time_ns()}"
+    )
     with tempfile.TemporaryDirectory(dir=original.parent) as folder:
         copy = Path(folder) / "community.db"
         with closing(sqlite3.connect(copy)) as target:

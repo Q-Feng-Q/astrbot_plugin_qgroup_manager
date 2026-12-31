@@ -60,21 +60,26 @@ MESSAGE_FIELDS_TO_CHECK = {
 }
 
 
-def message_change(current, previous):
-    """只比较消息判断和执行所依赖的设置，群统计、欢迎语等不应阻断审核。"""
+def message_sections(cfg):
+    """与审核相关的配置按用途分组，供运行时核对和重载恢复共用。"""
     for label, keys in MESSAGE_FIELDS_TO_CHECK.items():
-        if any(current.get(k) != previous.get(k) for k in keys):
-            return label
-
-    def message_rules(cfg):
-        return [
+        yield label, [cfg.get(k) for k in keys]
+    yield (
+        "群消息固定规则",
+        [
             row
             for row in cfg.get("fixed_rules", [])
             if row["scene"] == "message" and row["enabled"]
-        ]
+        ],
+    )
 
-    if message_rules(current) != message_rules(previous):
-        return "群消息固定规则"
+
+def message_change(current, previous):
+    """只比较消息判断和执行所依赖的设置，群统计、欢迎语等不应阻断审核。"""
+    old = dict(message_sections(previous))
+    for label, section in message_sections(current):
+        if old[label] != section:
+            return label
     return ""
 
 

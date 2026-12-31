@@ -102,6 +102,10 @@ class Monitor:
         """返回原操作名。路由仍存在并不表示审批尚未被其他接收人处理。"""
         scope = f"{bot}:{gid}"
         now = time.time()
+        if kind in ("join", "message", "card", "command"):
+            status = self.router.queue.get(key, bot, gid, kind)
+            if not status or status[0] != "waiting" or status[2] <= now:
+                return None
         if kind == "join":
             item = self.p.review.pending.get(key)
             if (
@@ -181,13 +185,23 @@ class Monitor:
             self.p.review.pending.get(key), "blocked", False
         )
         body = dict(
+            task_kind=kind,
             任务=TASKS[kind],
             编号=key,
             到期时间=f"{deadline:%H:%M:%S}",
             选项=choice_text(kind, blocked),
         )
         await self.router.push(
-            call, bot, gid, key, "reminder", body, op, only_dest=dest, guard=valid
+            call,
+            bot,
+            gid,
+            key,
+            "reminder",
+            body,
+            op,
+            only_dest=dest,
+            guard=valid,
+            blocked=blocked,
         )
 
     async def check_role(self, scope, bots):

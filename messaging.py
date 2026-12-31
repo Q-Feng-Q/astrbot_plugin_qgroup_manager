@@ -13,6 +13,7 @@ from .onebot import OneBot
 from .operations import safe
 from .policy import config_list, group_allowed, resolve
 from .resources import asset
+from .review_queue import fingerprint, unavailable
 from .rules import actor_rule
 
 QUOTED = {
@@ -83,6 +84,26 @@ class Private:
         self.pending = {}
         self.friends = {}
         self.seen_friends = {}
+        self.policies = {}
+        self.queue = getattr(getattr(manager, "router", None), "queue", None)
+        if self.queue:
+            for key, bot, gid, _, uid, expires, data in self.queue.restore(
+                friends=True
+            ):
+                if (
+                    gid
+                    or str(bot) not in config_list(config, "private_bots")
+                    or data.get("policy") != self.friend_policy()
+                ):
+                    self.queue.discard(key, "stale")
+                elif data.get("flag"):
+                    self.friends[key] = (expires, bot, uid, data["flag"])
+                    self.policies[key] = data["policy"]
+
+    def friend_policy(self):
+        return fingerprint(
+            {k: v for k, v in self.config.items() if k.startswith("friend_")}
+        )
 
     def clean(self):
         now = time.time()
@@ -90,6 +111,8 @@ class Private:
             for k, v in list(table.items()):
                 if v[0] < now:
                     del table[k]
+                    if table is self.friends:
+                        self.policies.pop(k, None)
 
     def enabled(self, bot):
         return self.config.get("emergency_stop", True) is False and str(
@@ -103,7 +126,14 @@ class Private:
             and self.enabled(bot)
             and not any(v[1:] == (bot, uid, flag) for v in self.friends.values())
         ):
-            self.friends[secrets.token_hex(6)] = (time.time() + 900, bot, uid, flag)
+            key, expires = secrets.token_hex(6), int(time.time()) + 900
+            policy = self.friend_policy()
+            if self.queue:
+                self.queue.add(
+                    key, bot, 0, "friend", uid, expires, dict(flag=flag, policy=policy)
+                )
+            self.friends[key] = (expires, bot, uid, flag)
+            self.policies[key] = policy
 
     async def receive_friend(self, call, bot, uid, flag, text, semantic):
         from copy import deepcopy
@@ -112,6 +142,8 @@ class Private:
         from .semantics import hard_content
 
         if not self.enabled(bot) or not flag or uid == bot:
+            return
+        if self.queue and not self.queue.first_request("friend", bot, flag, 900):
             return
         if str(bot) not in config_list(self.config, "friend_bots"):
             self.friend(bot, uid, flag)
@@ -229,12 +261,27 @@ class Private:
             )
         if cmd in ("同意好友", "拒绝好友") and len(words) >= 2:
             entry = self.friends.get(words[1])
-            if not entry or entry[1] != bot or entry[2] == actor:
-                return "申请已失效"
+            if not entry or entry[1] != bot:
+                row = self.queue.get(words[1], bot, 0, "friend") if self.queue else None
+                return unavailable(row[0]) if row else "申请已失效"
+            if entry[2] == actor:
+                return "不能审核自己的好友申请。"
+            if self.policies.get(words[1]) != self.friend_policy():
+                if self.queue:
+                    self.queue.discard(words[1], "stale")
+                self.friends.pop(words[1])
+                self.policies.pop(words[1], None)
+                return unavailable("stale")
             if self.config.get("dry_run", True) is not False:
                 return "模拟审批，未处理"
+            if not request or str(request) == "0":
+                return "消息编号缺失，请重新发送审核指令。"
+            if self.queue and not self.queue.claim(words[1], bot, 0, "friend"):
+                row = self.queue.get(words[1], bot, 0, "friend")
+                return unavailable(row[0] if row else None)
             self.friends.pop(words[1])
-            return await self.manager.invoke(
+            self.policies.pop(words[1], None)
+            status = await self.manager.invoke_status(
                 api,
                 bot,
                 actor,
@@ -247,6 +294,13 @@ class Private:
                     remark=safe(words[2], 30) if len(words) > 2 else "",
                 ),
                 False,
+            )
+            if self.queue:
+                self.queue.complete(
+                    words[1], "done" if status == "success" else "unknown"
+                )
+            return {"success": "已执行", "duplicate": "该请求已处理"}.get(
+                status, "结果未知，请在 QQ 核实"
             )
         if cmd == "输入提示":
             if self.config.get("dry_run", True) is not False:

@@ -90,7 +90,7 @@ SCENES = {
     "reminder": Scene(
         "审核到期提醒",
         NOTICE,
-        "【审核即将到期】\n{任务}　{编号}\n北京时间 {到期时间} 到期。请引用原通知回复{选项}。\n超时不会自动执行。",
+        "【审核即将到期】\n{任务}　{编号}\n北京时间 {到期时间} 到期。{回复方式}{选项}。\n指令示例　{指令}\n超时不会自动执行。",
         ("群号", "机器人"),
         ("编号", "到期时间"),
     ),
@@ -109,7 +109,7 @@ SCENES = {
     "actions": Scene(
         "通用回复提示",
         "通用设置",
-        "{有效期}内引用回复{选项}\n或发送 {指令}",
+        "{有效期}内{回复方式}{选项}\n指令示例　{指令}",
         required=("有效期", "选项", "指令"),
     ),
 }
@@ -198,7 +198,9 @@ def _fill(template, values):
     return TOKEN.sub(lambda m: str(values[m[1]]), template)
 
 
-def render(kind, templates, gid, dest, key, values, *, bot, blocked=False):
+def render(
+    kind, templates, gid, dest, key, values, *, bot, blocked=False, can_quote=True
+):
     """服务端实发与预览共用。仅在来源群为已入群成员生成一个真实 at。"""
     local = dest == -gid and gid > 0
     data = dict(values, 群号=str(gid), 机器人=str(bot))
@@ -216,15 +218,29 @@ def render(kind, templates, gid, dest, key, values, *, bot, blocked=False):
     data["提及"] = name or ("该成员" if "{QQ}" in template else f"QQ {uid}")
     if not mention and "{QQ}" not in template and name:
         data["提及"] = f"{name}（QQ {uid}）"
-    if kind in CHOICES:
-        options = choices(kind, blocked)
+    if kind in CHOICES or kind == "reminder":
+        task = data.get("task_kind", "join") if kind == "reminder" else kind
+        options = choices(task, blocked)
         prefix = "@机器人 " if dest < 0 else ""
         hints = dict(
+            回复方式="可引用回复" if can_quote else "请选择",
             有效期="24 小时" if kind == "appeal" else "15 分钟",
-            选项=choice_text(kind, blocked),
+            选项=choice_text(task, blocked),
             指令=f"{prefix}{options[0]} {key}",
         )
-        footer = _fill(templates.get("actions", SCENES["actions"].text), hints)
+        # 旧自定义模板可能写死了引用指引。在未确认协议能力时，降级为编号指令。
+        if kind == "reminder":
+            if not can_quote and ("引用" in template or "{指令}" not in template):
+                template = SCENES["reminder"].text
+            data.update(hints)
+            footer = ""
+        else:
+            prompt = templates.get("actions", SCENES["actions"].text)
+            if not can_quote and (
+                "引用" in prompt or ("回复" in prompt and "{回复方式}" not in prompt)
+            ):
+                prompt = SCENES["actions"].text
+            footer = _fill(prompt, hints)
     elif kind == "friend":
         footer = f"15 分钟内回复 同意好友 {key} 或 拒绝好友 {key}"
     else:
@@ -409,6 +425,7 @@ def preview(body):
         "a12bc345de67",
         values,
         bot=10001234,
+        can_quote=body.get("numbered") is not True,
     )
     if body.get("debug") is True and kind != "friend":
         msg = tag_message(msg)

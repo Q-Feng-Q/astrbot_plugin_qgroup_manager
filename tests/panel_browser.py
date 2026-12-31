@@ -155,6 +155,16 @@ def exercise(folder):
             assert "违规" in bubble.inner_text() and "正常" in bubble.inner_text()
             assert "批准" not in bubble.inner_text()
             sizes("copy-message")
+            number_only = copy.get_by_label("仅支持编号")
+            number_only.check()
+            bubble.filter(has_text="请选择").wait_for()
+            assert (
+                "@机器人 违规" in bubble.inner_text()
+                and "引用" not in bubble.inner_text()
+            )
+            capture("copy-numbered")
+            number_only.uncheck()
+            bubble.filter(has_text="可引用回复").wait_for()
             copy.get_by_label("预览接收位置").select_option("private")
             bubble.filter(has_text="来源群").wait_for()
             assert not copy.locator(".copy-mention").count()
@@ -250,6 +260,45 @@ def exercise(folder):
             search.fill("")
             a, b, c = "10001:12345", "10002:23456", "10003:39456"
             cfg["enabled_groups"] = [a, b, c]
+            manager.record(
+                10001,
+                12345,
+                10009,
+                10003,
+                "review_message",
+                0,
+                "human",
+                "审核人是普通成员",
+                "违规",
+                "blocked",
+                None,
+            )
+            manager.record(
+                10001,
+                12345,
+                10002,
+                10003,
+                "review_message",
+                0,
+                "human",
+                "禁言或撤回设置已修改",
+                "违规",
+                "stale",
+                None,
+            )
+            manager.record(
+                10001,
+                12345,
+                10002,
+                10004,
+                "review_join",
+                0,
+                "human",
+                "机器人身份查询失败",
+                "通过",
+                "failed",
+                None,
+            )
             panel.group_names = {a: "方舟交流一群", b: "新手互助群", c: "活动通知群"}
             page.reload()
             page.locator("#groups button").first.wait_for()
@@ -687,6 +736,22 @@ def exercise(folder):
             assert cfg["enabled_groups"] == [a, b, c]
             press("操作审计", page.locator("#tabs"))
             assert "撤销授权" in page.locator("#audit .records").inner_text()
+            only_issues = page.get_by_label("只看审核异常")
+            only_issues.check()
+            records = page.locator("#audit .records")
+            assert "撤销授权" not in records.inner_text()
+            assert "审核人是普通成员" in records.inner_text()
+            assert "禁言或撤回设置已修改" in records.inner_text()
+            assert "机器人身份查询失败" in records.inner_text()
+            records.scroll_into_view_if_needed()
+            capture("review-audit")
+            search = page.get_by_label("搜索群名、QQ 号、操作、原因或结果")
+            search.fill("普通成员")
+            assert "审核人是普通成员" in records.inner_text()
+            assert "机器人身份查询失败" not in records.inner_text()
+            search.fill("")
+            only_issues.uncheck()
+            assert "撤销授权" in records.inner_text()
             group()
             tab("内容审核")
             assert "本群未授权" in access.inner_text()

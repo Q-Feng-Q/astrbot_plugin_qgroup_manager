@@ -99,6 +99,7 @@ Object.assign(hints,{
 Object.assign(names,{correction:'纠正误判',warning:'记录违规',review:'待人工复核',held:'未配置复核，已暂缓',superseded:'已有新申请',stale:'审核条件已变化',reminder:'审核提醒',role_watch:'权限检查'})
 names.warning_cooldown='提醒冷却中'
 names.lookup_failed='群内身份查询失败'
+Object.assign(names,{review_receipt:'审核回复',review_message:'群消息复核',review_join:'入群审核',review_appeal:'成员申诉',review_card:'名片审核',review_command:'指令复核',review_risk:'高风险审批',review_friend:'好友审核',interrupted:'执行中断，待核实'})
 const tr=v=>Object.hasOwn(names,v)?names[v]:v
 const keys=()=>Object.keys(state.groups).filter(k=>k!=='*')
 const selected=()=>scope==='*'?keys():[scope]
@@ -210,12 +211,29 @@ function table(root,heads,rows){
  scroll.append(t);root.append(scroll)
 }
 function rows(key){return selected().flatMap(k=>(state.groups[k][key]||[]).map(row=>[k,...row]))}
-function result(v){return node('span',tr(v),'tag '+({success:'green',waiting:'amber',blocked:'red',failed:'red',observed:'gray',unconfirmed:'amber'}[v]||''))}
+function result(v){return node('span',tr(v),'tag '+({success:'green',waiting:'amber',blocked:'red',failed:'red',observed:'gray',unconfirmed:'amber',unknown:'amber',lookup_failed:'red',expired:'gray',stale:'amber',protected:'amber'}[v]||''))}
 function local(utc){return new Date(utc.replace(' ','T')+'Z').toLocaleString('zh-CN',{hour12:false})}
 function records(root,limit){
  root.classList.add('records')
  const data=rows('audit').sort((a,b)=>b[1].localeCompare(a[1])).slice(0,limit)
- table(root,['时间','群组','操作人','操作','目标','判定','结果'],data.map(([k,t,u,v,act,r,out])=>[local(t),groupName(k),u===-1?'面板':u||'系统',tr(act),v||'—',tr(r),result(out)]))
+ table(root,['时间','群组','操作人','操作','目标','判定与原因','结果'],data.map(([k,t,u,v,act,r,out,decision])=>{
+  let what=tr(act)
+  if(decision&&decision!=='undecided'&&u>0){
+   const label=act==='message'?({pass:'违规',reject:'正常',ignore:'忽略'}[decision]||tr(decision)):tr(decision)
+   what=(act==='message'?'群消息复核':what)+' · '+label
+  }
+  const reason=r==='review'&&u>0?'人工复核':tr(r)
+  const badge=result(out)
+   if(act==='message'&&out==='observed'&&r?.includes('已撤回原消息'))badge.textContent='已撤回，未禁言'
+   if(act==='message'&&r?.includes('撤回结果待核实')){
+    badge.textContent=out==='success'?'已禁言，撤回待核实':'撤回待核实'
+    badge.className='tag amber'
+   }
+  const related=act.startsWith('review_')||act==='notify'||act==='reminder'||(decision&&['join','message','appeal','card','command'].includes(act))
+  const issue=act.startsWith('review_')||['blocked','failed','expired','unconfirmed','unknown','lookup_failed','stale','protected','limited','tripped','paused','unconfigured'].includes(out)||/未授权撤回|撤回结果待核实|超过上限/.test(r)
+  if(related&&issue)badge.dataset.reviewIssue='1'
+  return [local(t),groupName(k),u===-1?'面板':u||'系统',what,v||'—',reason,badge]
+ }))
 }
 const roleNames={owner:'群主',admin:'管理员',member:'普通成员',unknown:'身份待核实'}
 function updateGroupRole(){
@@ -659,12 +677,15 @@ function audit(){
  const root=$('audit');root.replaceChildren()
  ruleReport(root)
  const input=node('input')
- input.placeholder='搜索群名、QQ 号、操作或结果'
+ input.placeholder='搜索群名、QQ 号、操作、原因或结果'
  input.style.width='100%';input.style.marginBottom='16px'
  input.setAttribute('aria-label',input.placeholder)
  input.oninput=()=>{for(const table of root.querySelectorAll('table')){
   if(table.closest('.rule-report'))continue
-  for(const row of [...table.rows].slice(1))row.hidden=!row.textContent.toLowerCase().includes(input.value.trim().toLowerCase())
+  for(const row of [...table.rows].slice(1)){
+   const hidden=only.checked&&table.closest('.records')&&!row.querySelector('[data-review-issue]')
+   row.hidden=!!hidden||!row.textContent.toLowerCase().includes(input.value.trim().toLowerCase())
+  }
   const box=table.closest('.box')
   let empty=box.querySelector('.no-match')
   if(!empty){empty=node('p','没有匹配的记录','empty no-match');box.append(empty)}
@@ -672,6 +693,10 @@ function audit(){
  }}
  root.append(input)
  const log=box('处理记录');records(log,Infinity);root.append(log)
+ const filter=node('label','','audit-filter'),only=node('input')
+ only.type='checkbox';only.onchange=()=>input.oninput()
+ filter.append(only,node('span','只看审核异常'))
+ log.querySelector('.boxhead').append(filter)
  for(const [title,heads,id,convert] of [
   ['自动规则 · 误判请在 QQ 纠正',['时间','群组','成员','原因','结果','积分','违规编号'],'violations',([k,t,u,r,v,ticket,points,corrected])=>[new Date(t*1000).toLocaleString('zh-CN'),groupName(k),u,r.startsWith('rule:')?'固定规则 '+r.split(':')[1]:tr(r),corrected?node('span',tr(v)+' · 已纠正','tag gray'):result(v),corrected?'已撤销':points?'+'+points:'—',ticket||'—']],
   ['模型调用 · 仅统计供应商返回的用量',['日期','群组','用途','次数','Token'],'models',([k,d,p,n,t])=>[d,groupName(k),tr(p),n,t]],
@@ -1527,7 +1552,8 @@ function routingView(left,right){
    field('failure_policy'),field('quota_policy'),field('sensitive_policy'),field('delivery_policy'),field('timeout_policy'))),
   card('在 QQ 中处理','chat',
    hint('只有来源群的群主和管理员可以审核。高风险操作不能由发起人批准。'),
-   hint('引用入群通知回复「通过」「拒绝」或「忽略」。群消息复核回复「违规」「正常」或「忽略」。'),
+   hint('入群用「通过」「拒绝」「忽略」，群消息用「违规」「正常」「忽略」。按通知中的指令带编号回复，支持引用时也可直接引用。'),
+   hint(state.checks?.review_recovery===false?'当前缺少稳定的加密密钥。服务重启后，入群等含凭据的旧申请需在 QQ 中核对。':'重启后可继续处理有效的待办，截止时间不变。处理失败时请到「操作审计」查看具体原因。'),
    button('编辑全局审核文案',()=>change('*','reviewTexts'),'link')))
  reviewChoices()
 }

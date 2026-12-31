@@ -1,4 +1,4 @@
-"""审批请求凭据只驻留内存，不交给日志、模型或浏览器。"""
+"""人工入群申请短期加密保存，凭据不交给日志、模型或浏览器。"""
 
 import asyncio
 import logging
@@ -12,6 +12,7 @@ from .community import resolve_fallback
 from .fixed import first, match_word
 from .onebot import OneBot
 from .policy import group_allowed, model_authorized, resolve
+from .review_queue import Refusal, fingerprint, unavailable
 from .rules import actor_rule
 from .semantics import LABELS, excerpt
 
@@ -25,7 +26,7 @@ class Entry:
     group: int
     flag: str = field(repr=False)
     expires: float
-    api: OneBot
+    api: OneBot | None
     layer: str = "fixed"
     basis: str = "人工审核"
     policy: dict = field(default_factory=dict, repr=False)
@@ -195,13 +196,34 @@ class Review:
         self.pending = {}
         self.seen = {}
 
+    def restore(self, key, bot, gid, uid, expires, data, cfg):
+        policy = join_policy(cfg)
+        if fingerprint(policy) != data["policy"]:
+            return False
+        self.pending[key] = Entry(
+            uid,
+            bot,
+            gid,
+            data["flag"],
+            expires,
+            None,
+            layer=data["layer"],
+            basis=data["basis"],
+            policy=policy,
+            attempt_id=data["attempt_id"],
+            left=data["left"],
+            blocked=data["blocked"],
+        )
+        return True
+
     def expire(self):
         now = time.time()
         for key, item in list(self.pending.items()):
             if item.expires <= now:
                 self.pending.pop(key)
                 if (
-                    self.store.config(f"{item.bot}:{item.group}")["timeout_policy"]
+                    not hasattr(self, "router")
+                    and self.store.config(f"{item.bot}:{item.group}")["timeout_policy"]
                     == "audit"
                 ):
                     self.audit(item, 0, "ignore", "expired")
@@ -235,27 +257,40 @@ class Review:
         scope = f"{item.bot}:{item.group}"
         state = resolve(self.config, item.bot, item.group, "join")
         if not state.enabled:
-            return (
-                "全局急停已开启，无法处理入群申请。"
-                if state.reason == "emergency"
-                else "本群管理已停用，请先核对管理机器人。"
-            )
+            if state.reason == "emergency":
+                return Refusal("全局急停", "全局急停已开启，无法处理入群申请。")
+            return Refusal("来源群管理已停用", "本群管理已停用，请先核对管理机器人。")
         if state.simulate:
-            return "当前为模拟运行，无法处理真实入群申请。"
+            return Refusal(
+                "模拟运行", "当前为模拟运行，无法处理真实入群申请。", "blocked"
+            )
         if not group_allowed(self.config, scope, "auto_groups"):
-            return (
-                "本群未授权自动操作，无法处理入群申请。请检查「运行设置 → 本群授权」。"
+            return Refusal(
+                "未授权自动操作",
+                "本群未授权自动操作，无法处理入群申请。请检查「运行设置 → 本群授权」。",
             )
         cfg = self.store.config(scope)
         if cfg["join_mode"] == "off":
-            return "本群已关闭入群审核，请在 QQ 群通知中处理。"
+            return Refusal(
+                "入群审核已关闭", "本群已关闭入群审核，请在 QQ 群通知中处理。", "stale"
+            )
         if join_policy(cfg) != item.policy:
-            return "入群规则或审核去向在送审后被修改，请在 QQ 群通知中重新核对申请。"
+            return Refusal(
+                "入群规则或去向已修改",
+                "入群规则或审核去向在送审后被修改，请在 QQ 群通知中重新核对申请。",
+                "stale",
+            )
         _, latest, left = self.store.join_facts(scope, item.uid)
         if latest != item.attempt_id:
-            return "申请人已重新提交，请处理最新的入群通知。"
+            return Refusal(
+                "申请已被替换", "申请人已重新提交，请处理最新的入群通知。", "superseded"
+            )
         if cfg["leave_review"] and item.left != bool(left):
-            return "申请人的退群状态已变化，请在 QQ 群通知中核实。"
+            return Refusal(
+                "退群状态已变化",
+                "申请人的退群状态已变化，请在 QQ 群通知中核实。",
+                "stale",
+            )
         return ""
 
     def current(self, item):
@@ -270,6 +305,10 @@ class Review:
         if (
             cfg["join_mode"] == "off"
             or not resolve(self.config, bot, gid, "join").enabled
+        ):
+            return
+        if hasattr(self, "router") and not self.router.queue.first_request(
+            "join", bot, flag, 86400
         ):
             return
         item = Entry(uid, bot, gid, flag, time.time() + 900, OneBot(call, gid))
@@ -302,6 +341,8 @@ class Review:
         for previous, old in list(self.pending.items()):
             if (old.bot, old.group, old.uid) == (bot, gid, uid):
                 self.pending.pop(previous)
+                if hasattr(self, "router"):
+                    self.router.queue.discard(previous, "superseded")
                 self.audit(old, 0, "ignore", "superseded")
         hint = "disabled"
         label = item.basis
@@ -381,6 +422,23 @@ class Review:
             原因=manual_reason(rule, cfg, hint, profile, grade_check),
         )
         if hasattr(self, "router"):
+            self.router.queue.add(
+                key,
+                bot,
+                gid,
+                "join",
+                uid,
+                item.expires,
+                dict(
+                    flag=item.flag,
+                    layer=item.layer,
+                    basis=item.basis,
+                    policy=fingerprint(item.policy),
+                    attempt_id=item.attempt_id,
+                    left=item.left,
+                    blocked=item.blocked,
+                ),
+            )
             await self.router.push(
                 call,
                 bot,
@@ -409,51 +467,103 @@ class Review:
         )
 
     async def decide(
-        self, key, bot, gid, actor, admin, decision, guard=None, reply_dest=None
+        self,
+        key,
+        bot,
+        gid,
+        actor,
+        admin,
+        decision,
+        guard=None,
+        reply_dest=None,
+        call=None,
     ):
         self.expire()
         item = self.pending.get(key)
         if not item or (item.bot, item.group) != (bot, gid):
-            return "申请已失效或不在本群"
+            return Refusal(
+                "入群申请不可用",
+                "找不到对应的入群申请，请在 QQ 群通知中核对。",
+                "skipped",
+            )
         if decision not in ("pass", "reject", "ignore"):
             return "无效审核方式"
         if actor < 0 or (actor > 0 and hasattr(self, "router") and not guard):
             return "请由原群管理员在 QQ 审核"
         if actor == item.uid and actor > 0:
-            return "不能审核自己的入群申请，请其他管理员处理。"
+            return Refusal(
+                "审核人是申请人", "不能审核自己的入群申请，请其他管理员处理。"
+            )
+        # 恢复后的旧回调已经失效，始终优先使用收到本次回复的机器人连接。
+        api = OneBot(call, gid) if call is not None else item.api
+        if api is None:
+            return Refusal(
+                "未连接到原机器人", "未连接到原机器人，请在 QQ 群通知中处理。", "failed"
+            )
+        queue = self.router.queue if actor > 0 and hasattr(self, "router") else None
         if actor > 0:
             try:
-                if await item.api.rank(actor) < 2:
-                    return "你在来源群是普通成员，请由该群群主或管理员审核。"
+                if await api.rank(actor) < 2:
+                    return Refusal(
+                        "审核人是普通成员",
+                        "你在来源群是普通成员，请由该群群主或管理员审核。",
+                    )
             except Exception:
-                return "无法读取你在来源群的身份，尚未处理申请。请稍后重试。"
+                return Refusal(
+                    "审核人身份查询失败",
+                    "无法读取你在来源群的身份，尚未处理申请。请稍后重试。",
+                    "failed",
+                )
         try:
-            if await item.api.rank(bot) < 2:
-                return "机器人在来源群是普通成员，无法审批入群。请先为机器人授予管理员权限。"
+            if await api.rank(bot) < 2:
+                return Refusal(
+                    "机器人是普通成员",
+                    "机器人在来源群是普通成员，无法审批入群。请先为机器人授予管理员权限。",
+                )
         except Exception:
-            return "无法读取机器人在来源群的身份，尚未处理申请。请核对机器人连接。"
+            return Refusal(
+                "机器人身份查询失败",
+                "无法读取机器人在来源群的身份，尚未处理申请。请核对机器人连接。",
+                "failed",
+            )
         if actor > 0 and actor_rule(self.config, bot, gid, actor):
-            return "你的账号受到来源群操作名单限制，不能审核。"
+            return Refusal(
+                "审核人受操作名单限制", "你的账号受到来源群操作名单限制，不能审核。"
+            )
         # 等待协议期间，原申请可能已被替换或其他管理员抢先处理。
         if issue := self.current_issue(item):
+            if queue:
+                if issue.result in ("superseded", "stale"):
+                    queue.discard(key, issue.result)
+                    self.pending.pop(key, None)
+                return issue
             if self.pending.pop(key, None) is item:
                 self.audit(item, actor, "ignore", "stale")
             return issue
         snapshot = self.store.config(f"{bot}:{gid}")
         if decision == "pass" and item.blocked:
-            return f"命中{item.basis}，不能批准，可拒绝或忽略"
+            return Refusal(
+                "入群限制禁止批准", f"命中{item.basis}，不能批准，可拒绝或忽略"
+            )
         if guard and not guard():
-            return "当前会话已无法处理这条申请，请查看最新的审核通知。"
+            return Refusal(
+                "接收会话已失效", "当前会话已无法处理这条申请，请查看最新的审核通知。"
+            )
         if item.expires <= time.time():
-            return "入群申请已超过 15 分钟，请在 QQ 群通知中处理。"
-        if self.pending.pop(key, None) is not item:
-            return "其他管理员已处理这条入群申请，不会重复执行。"
+            return unavailable("expired")
+        if self.pending.get(key) is not item:
+            return unavailable("done")
+        if queue and not queue.claim(key, bot, gid, "join"):
+            return self.router.unavailable(key, bot, gid, "join")
+        self.pending.pop(key)
         if decision == "ignore":
+            if queue:
+                queue.complete(key)
             self.audit(item, actor, "ignore", "ignored")
             return "已忽略"
         self.audit(item, actor, decision, "pending")
         try:
-            await item.api.call_private(
+            await api.call_private(
                 "set_group_add_request",
                 flag=item.flag,
                 sub_type="add",
@@ -461,8 +571,12 @@ class Review:
                 reason="",
             )
         except Exception:
+            if queue:
+                queue.complete(key, "unknown")
             self.audit(item, actor, decision, "unconfirmed")
             return "审批结果未知，请在 QQ 核实"
+        if queue:
+            queue.complete(key)
         self.audit(item, actor, decision, "success")
         result = "已通过入群" if decision == "pass" else "已拒绝入群"
         if snapshot["join_result_notice"] and hasattr(self, "router"):
@@ -475,7 +589,7 @@ class Review:
             )
             try:
                 await self.router.push(
-                    item.api.call,
+                    api.call,
                     bot,
                     gid,
                     None,

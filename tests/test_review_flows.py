@@ -34,7 +34,7 @@ def plain(message):
     )
 
 
-class ReviewFlow(unittest.IsolatedAsyncioTestCase):
+class ReviewFixture(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
@@ -56,7 +56,7 @@ class ReviewFlow(unittest.IsolatedAsyncioTestCase):
         self.roles = {BOT: "admin", ADMIN: "admin", OWNER: "owner", USER: "member"}
         self.profile = dict(user_id=USER, nickname="小雪", qqLevel="35")
         self.calls = []
-        self.fail = set()
+        self.fail_actions = set()
 
     def configure(self, **patch):
         rev, data = self.store.current(SCOPE)
@@ -73,7 +73,7 @@ class ReviewFlow(unittest.IsolatedAsyncioTestCase):
 
     async def call(self, action, **params):
         self.calls.append((action, params))
-        if action in self.fail:
+        if action in self.fail_actions:
             raise TimeoutError
         if action == "get_stranger_info":
             return self.profile
@@ -105,6 +105,8 @@ class ReviewFlow(unittest.IsolatedAsyncioTestCase):
     async def handle(self, key, word="违规", actor=ADMIN, group=GROUP):
         return await self.router.handle(self.call, BOT, group, actor, [word, key], 123)
 
+
+class ReviewFlow(ReviewFixture):
     async def test_applicant_detail_and_reason_without_exposing_request(self):
         self.configure(join_mode="rules", debug_mode=True)
         self.config.update(semantic_groups=[SCOPE], fallback_provider="demo")
@@ -178,7 +180,7 @@ class ReviewFlow(unittest.IsolatedAsyncioTestCase):
 
     async def test_missing_profile_hidden_content_and_empty_answer(self):
         self.configure(join_mode="manual")
-        self.fail.add("get_stranger_info")
+        self.fail_actions.add("get_stranger_info")
         await self.join("")
         first = self.sends()[0]
         for word in ("本群采用人工审核", "未获取", "未填写"):
@@ -330,9 +332,9 @@ class ReviewFlow(unittest.IsolatedAsyncioTestCase):
         self.roles[USER] = "admin"
         self.assertIn("不能复核自己", await self.handle(key, actor=USER))
         self.roles[USER] = "member"
-        self.fail.add("get_group_member_info")
+        self.fail_actions.add("get_group_member_info")
         self.assertIn("查不到", await self.handle(key))
-        self.fail.clear()
+        self.fail_actions.clear()
         self.assertIn("明确回复", await self.handle(key, "通过"))
         for prop, value, expected in (
             ("actor_allow", [SCOPE + ":" + str(OWNER)], "白名单"),
@@ -528,7 +530,7 @@ class ReviewFlow(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.actions("delete_msg"))
         self.router.flags.clear()
         self.config["message_groups"] = [SCOPE]
-        self.fail.add("delete_msg")
+        self.fail_actions.add("delete_msg")
         key = await self.flag(mid=-171)
         msg = await self.handle(key)
         self.assertIn("未能确认撤回", msg)

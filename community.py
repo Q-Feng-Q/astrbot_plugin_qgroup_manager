@@ -10,7 +10,7 @@ from contextlib import closing, contextmanager
 from datetime import datetime
 from typing import NamedTuple
 
-from . import discipline, insights, review_texts
+from . import discipline, insights, review_queue, review_texts
 from .delivery import has_review, message_change, same_rules
 from .discipline import BEHAVIOR
 from .fixed import first, match_word, normalize, validate_rules
@@ -302,6 +302,7 @@ class Community:
             discipline.migrate(db)
             insights.migrate(db)
             review_texts.migrate(db)
+            review_queue.migrate(db)
 
     @contextmanager
     def db(self):
@@ -806,18 +807,28 @@ class Community:
                 member, rank = await api.member(uid)
                 if rank != 1:
                     result = "protected"
-                    explanation = "发言人是群主或管理员，已保护该成员，未撤回或禁言。"
+                    explanation = review_queue.Refusal(
+                        "发言人是群主或管理员",
+                        "发言人是群主或管理员，已保护该成员，未撤回或禁言。",
+                    )
                 else:
                     checking = "机器人"
                     if (punish or reviewed_recall) and await api.rank(bot) < 2:
                         result = "protected"
-                        explanation = "机器人在来源群是普通成员，无法撤回或禁言。请先为机器人授予管理员权限。"
+                        explanation = review_queue.Refusal(
+                            "机器人是普通成员",
+                            "机器人在来源群是普通成员，无法撤回或禁言。请先为机器人授予管理员权限。",
+                        )
                     elif punish:
                         result = "pending"
                     elif warn:
                         result = "warning"
             except Exception:
-                explanation = f"暂时无法核实{checking}在来源群的身份，未撤回或禁言。"
+                explanation = review_queue.Refusal(
+                    checking + "身份查询失败",
+                    f"暂时无法核实{checking}在来源群的身份，未撤回或禁言。",
+                    "lookup_failed",
+                )
                 if approved:
                     # 仅在查询身份阶段失败时才允许重试，此时尚未计分，也未发出写请求。
                     return Enforcement("lookup_failed", None, explanation)

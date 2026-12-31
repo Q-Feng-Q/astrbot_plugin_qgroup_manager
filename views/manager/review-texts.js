@@ -6,8 +6,8 @@ export function createReviewTexts({$,node,button,icon,note,post,active,busy,lock
   join:'昵称和 QQ 等级来自申请人资料。对方隐藏等级或查询失败时，会如实标明。',
   message:'本群会真实 @ 发言人。管理员确认违规后才按群设置尝试撤回，正常或忽略会保留原消息。',
   friend:'好友申请只推送到已配置的审核 QQ，不会发到群里。',
-  actions:'适用于待复核的群任务。具体指令、可选操作和时限随任务变化，请保留三个变量。',
-  reminder:'提醒不会延长时限。管理员需要引用原审核通知回复。',
+  actions:'「回复方式」会按协议能力切换。请保留有效期、选项和指令。仅支持编号时，写死的引用提示会改用编号示例。',
+  reminder:'提醒沿用原来的编号和截止时间，可带编号处理。能取得消息号时也可以引用提醒回复。',
   appeal:'在原群隐藏申诉理由，审核群和私聊里可以查看脱敏后的摘要。',
   risk:'在原群隐藏操作参数，避免将敏感内容发回群内。',
   response:'只回复发起审核操作的人所在的会话。保留「处理结果」可以显示成功状态或未执行的具体原因。',
@@ -17,7 +17,7 @@ export function createReviewTexts({$,node,button,icon,note,post,active,busy,lock
  const value=id=>drafts.get(id)?.text??items.get(id)?.text
  const dirty=()=>drafts.size>0
  const request=(action,body={})=>post({action,scope:'*',...body})
- let items=new Map(),selected='join',target='current',debug=false,limit=420
+ let items=new Map(),selected='join',target='current',debug=false,numbered=false,limit=420
  let serial=0,previewId=0,timer
  function mark(){
   document.querySelector('#tabs .text-templates-nav')?.classList.toggle('has-changes',dirty())
@@ -123,7 +123,11 @@ export function createReviewTexts({$,node,button,icon,note,post,active,busy,lock
   const debugLabel=node('label','','copy-debug'),toggle=node('input');toggle.type='checkbox';toggle.checked=debug
   toggle.onchange=()=>{debug=toggle.checked;preview()}
   debugLabel.append(toggle,node('span','预览调试标记'));debugLabel.hidden=friend
-  audience.append(debugLabel,node('span','示例数据，不会发送'))
+  const numberLabel=node('label','','copy-debug'),numberOnly=node('input')
+  numberOnly.type='checkbox';numberOnly.checked=numbered
+  numberOnly.onchange=()=>{numbered=numberOnly.checked;preview()}
+  numberLabel.append(numberOnly,node('span','仅支持编号'));numberLabel.hidden=!(hasActions(selected)||selected==='actions'||selected==='reminder')
+  audience.append(debugLabel,numberLabel,node('span','示例数据，不会发送'))
   display.append(previewTitle,stage,audience)
   const tools=node('div','','copy-tools'),status=node('span','','copy-status')
   const discard=button('撤销本项',()=>{drafts.delete(selected);paint()})
@@ -170,7 +174,7 @@ export function createReviewTexts({$,node,button,icon,note,post,active,busy,lock
     try{
      const data=await request('review_template_preview',{
       kind:selected,text:input.value,actions:related?input.value:value('actions'),
-      target:modes.value,debug:!friend&&debug
+      target:modes.value,debug:!friend&&debug,numbered:!numberLabel.hidden&&numbered
      })
      if(ticket!==previewId||!active())return
      if(data.error)throw Error(data.error)

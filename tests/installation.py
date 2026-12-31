@@ -243,6 +243,87 @@ async def check_group_management(ctx, request, legacy):
     print("已通过双账号群发现、机器人身份、开关持久化写入与冲突检查")
 
 
+async def check_review_reload(ctx, pm, account):
+    """由真正的 AstrBot 重载插件，QQ 仅提供本地测试回包。"""
+    import secrets
+
+    plugin = ctx.get_registered_star(NAME).star_cls
+    assert plugin.router.queue.stable
+    bot, gid = map(int, account.split(":"))
+    rev, saved = plugin.store.current(account)
+    plugin.store.save(
+        account,
+        rev,
+        saved
+        | dict(
+            join_mode="manual",
+            join_human=True,
+            join_result_notice=False,
+            review_mode="current",
+            review_group="",
+            review_users=[],
+            fixed_rules=[
+                dict(
+                    scene="message",
+                    mode="template",
+                    value="link",
+                    action="human",
+                    enabled=True,
+                )
+            ],
+            recall=True,
+            punish=False,
+            message_human=True,
+            exempt=[],
+            words=[],
+            builtin=False,
+            points_enabled=False,
+        ),
+    )
+    calls = []
+    flag = secrets.token_hex(18)
+
+    async def adapter(action, **kw):
+        calls.append(action)
+        if action == "get_group_member_info":
+            return dict(kw, role="member" if kw["user_id"] == 10007 else "admin")
+        if action == "get_stranger_info":
+            return dict(user_id=10006, nickname="测试成员", qqLevel=36)
+        if action == "send_group_msg":
+            return dict(message_id=-900 - calls.count("send_group_msg"))
+        if action == "delete_msg":
+            assert kw["message_id"] == 236
+            return {}
+        if action == "set_group_add_request":
+            assert kw["flag"] == flag and kw["approve"]
+            return {}
+        raise AssertionError(action)
+
+    await plugin.review.receive(adapter, bot, gid, 10006, flag, "普通申请")
+    await plugin.store.process(
+        adapter, plugin.config, bot, gid, 10007, 236, "https://example.org/offer"
+    )
+    assert calls.count("send_group_msg") == 2
+    queued = (next(iter(plugin.review.pending)), next(iter(plugin.router.flags)))
+    before = list(calls)
+    assert (await pm.reload(NAME))[0]
+    fresh = ctx.get_registered_star(NAME).star_cls
+    assert plugin is not fresh and before == calls
+    assert queued[0] in fresh.review.pending and queued[1] in fresh.router.flags
+    for i, word in enumerate(("通过", "违规")):
+        args = fresh.router.quoted(
+            bot, gid, 10002, [("reply", str(-901 - i)), ("text", word)]
+        )
+        assert args == [word, queued[i]]
+        await fresh.router.handle(adapter, bot, gid, 10002, args, 500 + i)
+        again = await fresh.router.handle(adapter, bot, gid, 10002, args, 600 + i)
+        assert "重复" in again
+    assert calls.count("delete_msg") == 1 and calls.count("set_group_add_request") == 1
+    assert calls.count("send_group_msg") == 2
+    fresh.store.save(account, fresh.store.current(account)[0], saved)
+    print("审核重载、引用、原群身份校验、入群和撤回单次执行通过")
+
+
 async def check_runtime(ctx, pm, request, account):
     """经 AstrBot 的真实扩展路由写配置，在隔离目录重载验证。不请求 QQ 或模型。"""
     from astrbot.core.provider.entities import ProviderMeta
@@ -319,6 +400,7 @@ async def check_runtime(ctx, pm, request, account):
     live = await save(fresh, mode="live")
     assert not live["stop"] and not live["simulate"]
     assert not live["groups"][account]["checks"]["join_simulated"]
+    await check_review_reload(ctx, pm, account)
     await save(await options(), mode="simulate")
     recovered = await save(
         await options(),
@@ -685,6 +767,9 @@ async def verify(root):
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="qgm-astrbot-") as folder:
         root = Path(folder).resolve()
+        import secrets
+
+        os.environ["QGM_REVIEW_SECRET"] = secrets.token_urlsafe(32)
         os.environ["ASTRBOT_ROOT"] = str(root)
         sys.path.insert(0, str(root))
         asyncio.run(verify(root))

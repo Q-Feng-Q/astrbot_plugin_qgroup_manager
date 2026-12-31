@@ -26,6 +26,7 @@ from .policy import (
     resolve,
 )
 from .review import hard_join, join_fallback
+from .review_queue import ReviewQueue
 from .rule_checks import conflict_hints
 from .rule_templates import Library
 from .runtime_settings import RuntimeSettings
@@ -255,6 +256,7 @@ class Panel:
                     (SELECT ticket FROM routes WHERE bot=? AND gid=?)""",
                     (bot, bot, gid),
                 )
+                ReviewQueue.deactivate(db, bot, gid)
                 db.execute("DELETE FROM routes WHERE bot=? AND gid=?", pair)
                 db.execute(
                     "UPDATE appeals SET reviewer=0 WHERE scope=? AND reviewer IS NULL",
@@ -274,7 +276,10 @@ class Panel:
     @staticmethod
     def recent_audit(db, ids):
         return db.execute(
-            """SELECT created,actor,target,operation,rule_id,result
+            """SELECT created,actor,target,operation,rule_id,result,
+            CASE WHEN hit_layer='human' AND (operation GLOB 'review_*'
+                OR operation IN ('message','join','command','card','appeal'))
+                THEN action ELSE NULL END
             FROM audit WHERE bot=? AND gid=? ORDER BY id DESC LIMIT 50""",
             ids,
         ).fetchall()
@@ -361,6 +366,9 @@ class Panel:
             stop=p.config.get("emergency_stop", True) is not False,
             simulate=p.config.get("dry_run", True) is not False,
             checks=dict(
+                review_recovery=getattr(
+                    getattr(getattr(p, "router", None), "queue", None), "stable", None
+                ),
                 invalid=invalid,
                 commands=p.config.get("commands_enabled", True) is True,
                 provider=bool(provider),

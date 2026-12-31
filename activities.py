@@ -10,6 +10,7 @@ from . import review_texts
 from .community import TZ
 from .onebot import OneBot
 from .policy import group_allowed, resolve
+from .review_queue import Refusal
 from .stats_periods import local_time
 
 WORDS = {
@@ -130,6 +131,51 @@ class Activities:
             await self.tick(datetime.now(TZ))
             await asyncio.sleep(25)
 
+    def resolve_appeal(self, bot, gid, actor, key):
+        """调用方已核验来源群管理员身份。申诉复核只登记处理人，不解除处罚。"""
+        scope = f"{bot}:{gid}"
+        with self.store.db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute(
+                "SELECT uid,t,reviewer FROM appeals WHERE scope=? AND id=?",
+                (scope, key),
+            ).fetchone()
+            if not row:
+                return Refusal(
+                    "申诉记录不存在", "未找到对应的申诉，请核对原通知。", "skipped"
+                )
+            uid, created, reviewer = row
+            if created + 86400 <= time.time() or reviewer == 0:
+                return Refusal(
+                    "申诉已过期", "这条申诉已超过 24 小时，请成员重新提交。", "expired"
+                )
+            if actor == uid:
+                return Refusal(
+                    "审核人是申诉人本人", "不能复核自己的申诉，请其他管理员或群主处理。"
+                )
+            if reviewer is not None:
+                return Refusal(
+                    "申诉已复核", "已有管理员复核了这条申诉，请勿重复处理。", "skipped"
+                )
+            db.execute(
+                "UPDATE appeals SET reviewer=? WHERE scope=? AND id=? AND reviewer IS NULL",
+                (actor, scope, key),
+            )
+        self.manager.record(
+            bot,
+            gid,
+            actor,
+            uid,
+            "appeal",
+            0,
+            "human",
+            "review",
+            "处理申诉",
+            "success",
+            None,
+        )
+        return "已复核，处罚未改变"
+
     async def handle(self, call, bot, gid, actor, admin, args, mid):
         from .rules import actor_rule
 
@@ -246,13 +292,7 @@ class Activities:
         if cmd in ("管理日报", "管理榜"):
             return self.daily(bot, gid)
         if cmd == "处理申诉" and len(args) == 2:
-            with self.store.db() as db:
-                changed = db.execute(
-                    """UPDATE appeals SET reviewer=? WHERE scope=? AND id=?
-                     AND uid<>? AND reviewer IS NULL""",
-                    (actor, scope, args[1], actor),
-                ).rowcount
-            return "已复核，处罚未改变" if changed else "无可处理的申诉"
+            return self.resolve_appeal(bot, gid, actor, args[1])
         if cmd == "不活跃成员":
             days = (
                 int(args[1])
