@@ -14,6 +14,7 @@ from astrbot_plugin_qgroup_manager import review_texts
 from astrbot_plugin_qgroup_manager.community import Community
 from astrbot_plugin_qgroup_manager.manager import Manager
 from astrbot_plugin_qgroup_manager.mentions import parse
+from astrbot_plugin_qgroup_manager.onebot import OneBot, Rejected
 from astrbot_plugin_qgroup_manager.panel import Panel
 from astrbot_plugin_qgroup_manager.policy import resolve
 from astrbot_plugin_qgroup_manager.review import Review
@@ -55,7 +56,9 @@ class ReviewFixture(unittest.IsolatedAsyncioTestCase):
         )
         self.panel = Panel(self)
         self.roles = {BOT: "admin", ADMIN: "admin", OWNER: "owner", USER: "member"}
-        self.profile = dict(user_id=USER, nickname="小雪", qqLevel="35")
+        self.profile = dict(
+            user_id=USER, nickname="小雪", qqLevel="35", sex="female", status=10
+        )
         self.calls = []
         self.fail_actions = set()
 
@@ -135,6 +138,7 @@ class ReviewFlow(ReviewFixture):
             "小雪",
             str(USER),
             "35 级",
+            "性别　女",
             "朋友介绍",
             "无法自主判断",
             "15 分钟",
@@ -155,6 +159,121 @@ class ReviewFlow(ReviewFixture):
         self.assertIn("仅用于群消息", await self.handle(key))
         self.assertIn("已通过入群", await self.handle(key, "通过"))
         self.assertEqual(len(self.actions("set_group_add_request")), 1)
+
+    async def test_napcat_profile_status_is_not_action_status(self):
+        self.configure(join_mode="rules", join_allow=["方舟"], join_level=8)
+        for n, data in enumerate(
+            (
+                dict(user_id=USER, nickname="小雪", status=0, qqLevel=8),
+                dict(user_id=str(USER), status=20, qqLevel="9"),
+                dict(uin=str(USER), status="10", qq_level=8),
+                dict(status="ok", retcode=0, data=self.profile),
+            )
+        ):
+            with self.subTest(case=n):
+                self.calls.clear()
+                self.profile = data
+                await self.join("方舟", f"level-ok-{n}")
+                self.assertEqual(
+                    self.actions("get_stranger_info"),
+                    [dict(user_id=USER, no_cache=True)],
+                )
+                self.assertEqual(
+                    [p["approve"] for p in self.actions("set_group_add_request")],
+                    [True],
+                )
+                self.assertFalse(self.sends())
+
+    async def test_profile_lookup_cannot_override_failed_or_unconfirmed_actions(self):
+        api = OneBot(self.call, GROUP)
+        for bad in (
+            dict(status="failed", retcode=100, data=self.profile),
+            dict(status="ok", retcode=100, data=self.profile),
+            dict(self.profile, retcode=100),
+            dict(status=10, data=self.profile, user_id=USER),
+            dict(self.profile, status="async"),
+        ):
+            with self.subTest(status=bad["status"]):
+                self.profile = bad
+                with self.assertRaises(ValueError):
+                    await api.call_private("get_stranger_info", user_id=USER)
+        for status, error in [(0, ValueError), (10, ValueError), ("failed", Rejected)]:
+            call = AsyncMock(return_value=dict(status=status, user_id=USER))
+            with self.assertRaises(error):
+                await OneBot(call, GROUP).request("set_group_kick", user_id=USER)
+
+    async def test_partial_profile_preserves_only_verified_fields(self):
+        self.configure(join_mode="rules", join_allow=["方舟"], join_level=8)
+        cases = (
+            (
+                dict(
+                    user_id=USER,
+                    nickname="晴天",
+                    sex="male",
+                    status=10,
+                    qqLevel=32,
+                    isHideQQLevel=True,
+                ),
+                ("晴天", "性别　男", "已隐藏"),
+                ("32 级",),
+            ),
+            (
+                dict(
+                    status="ok",
+                    retcode=0,
+                    data=dict(
+                        uin=USER, status=20, nick="小林", sex="female", vip_level=50
+                    ),
+                ),
+                ("小林", "性别　女", "未提供有效的账号等级"),
+                ("50 级",),
+            ),
+            (
+                dict(
+                    user_id=USER,
+                    nickname="林[CQ:at,qq=all]",
+                    sex="unknown",
+                    status=0,
+                    qqLevel=7,
+                ),
+                ("林", "性别　未知", "7 级", "未达到"),
+                ("CQ:",),
+            ),
+            (
+                dict(
+                    user_id=OWNER,
+                    status=10,
+                    nickname="别人的资料",
+                    sex="female",
+                    qqLevel=66,
+                ),
+                ("无法核对申请人账号",),
+                ("别人的资料", "性别　女", "66 级"),
+            ),
+            (
+                dict(
+                    user_id=USER, uin=OWNER, nickname="冲突资料", sex="male", qqLevel=66
+                ),
+                ("无法核对申请人账号",),
+                ("冲突资料", "性别　男", "66 级"),
+            ),
+            (
+                dict(user_id=USER, nickname="晴天", sex="[CQ:at,qq=all]", qqLevel=0),
+                ("晴天", "无法核实", "性别　未知"),
+                ("CQ:", "0 级"),
+            ),
+        )
+        for n, (raw, wanted, forbidden) in enumerate(cases):
+            with self.subTest(case=n):
+                self.calls.clear()
+                self.profile = raw
+                await self.join("方舟", f"partial-{n}")
+                self.assertFalse(self.actions("set_group_add_request"))
+                self.assertEqual(len(self.sends()), 1)
+                for word in wanted:
+                    self.assertIn(word, self.sends()[0])
+                for word in forbidden:
+                    self.assertNotIn(word, self.sends()[0])
 
     async def test_verified_level_check_is_shared_and_honors_hidden_level(self):
         self.configure(join_mode="rules", join_allow=["通过测试"], join_level=20)
@@ -203,7 +322,7 @@ class ReviewFlow(ReviewFixture):
         self.fail_actions.add("get_stranger_info")
         await self.join("")
         first = self.sends()[0]
-        for word in ("本群采用人工审核", "未获取", "未填写"):
+        for word in ("本群采用人工审核", "未获取", "未填写", "查询 QQ 资料超时"):
             self.assertIn(word, first)
         self.assertNotIn("模型未匹配", first)
         await self.join("验证码 666666", "request2")
@@ -601,6 +720,35 @@ class ReviewFlow(ReviewFixture):
                     if target != "current":
                         self.assertFalse(any(p["mention"] for p in result["parts"]))
         self.assertFalse(self.calls)
+
+    async def test_join_template_upgrade_is_selective_and_runs_only_once(self):
+        legacy = "【入群审核】\n申请人　{昵称}（QQ {QQ}）\nQQ 等级　{等级}\n入群申请　{申请内容}\n{原因}"
+        custom = "请核实 {昵称}（{QQ}）\n{等级} · {申请内容}\n{原因}"
+        for n, text in enumerate((legacy, custom)):
+            with self.subTest(case=n):
+                store = Community(self.store.path.with_name(f"legacy-{n}.db"))
+                review_texts.save(store, dict(join=dict(rev=0, text=text)))
+                with store.db() as db:
+                    db.execute("PRAGMA user_version=0")
+                upgraded = Community(store.path)
+                with upgraded.db() as db:
+                    rev, body = review_texts.latest(db)["join"]
+                    self.assertEqual(
+                        db.execute(
+                            "SELECT body FROM review_templates WHERE kind='join' AND rev=1"
+                        ).fetchone()[0],
+                        text,
+                    )
+                if text == custom:
+                    self.assertEqual((rev, body), (1, custom))
+                else:
+                    self.assertEqual(rev, 2)
+                    self.assertIn("{性别}", body)
+                    self.assertNotIn("\n\n", body)
+                    review_texts.save(upgraded, dict(join=dict(rev=rev, text=legacy)))
+                    self.assertEqual(
+                        review_texts.active(Community(store.path))["join"], legacy
+                    )
 
     async def test_validation_atomic_edits_conflicts_and_reload(self):
         def save(changes):

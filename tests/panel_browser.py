@@ -154,6 +154,7 @@ def exercise(folder):
             assert page.locator("#scope").is_hidden()
             assert copy.locator(".copy-scenes button").count() == 13
             assert "32 级" in bubble.inner_text() and "山茶" in bubble.inner_text()
+            assert "性别　女" in bubble.inner_text() and "{性别}" in area.input_value()
             sizes("copy-join")
             press("群消息复核", copy)
             copy.locator(".copy-mention").wait_for()
@@ -209,7 +210,8 @@ def exercise(folder):
             assert copy.locator("#saveReviewTexts").is_disabled()
             area.fill("【群主请核对】\n{QQ} ")
             press("{昵称}", copy)
-            bubble.filter(has_text="请核对").wait_for()
+            press("{性别}", copy)
+            bubble.filter(has_text="山茶女").wait_for()
             assert "山茶" in bubble.inner_text()
             assert page.locator("#tabs .has-changes").count() == 1
             press("群消息复核", copy)

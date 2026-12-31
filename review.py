@@ -128,6 +128,7 @@ class Applicant:
     level: int | None = None
     hidden: bool = False
     issue: str = ""
+    sex: str = "未获取"
 
     @property
     def grade(self):
@@ -147,27 +148,35 @@ async def applicant(api, uid):
         info = raw.get("data", raw)
         if not isinstance(info, dict) or not info:
             return Applicant(issue="QQ 未返回申请人资料")
-        if str(info.get("user_id", info.get("uin", ""))) != str(uid):
+        ids = {str(info[key]) for key in ("user_id", "uin") if key in info}
+        if ids != {str(uid)}:
             return Applicant(issue="QQ 返回的资料无法核对申请人账号")
         nickname = next(
             (
                 review_texts.field(info[name], 32)
-                for name in ("nickname", "nick", "name")
+                for name in ("nickname", "nick", "name", "card")
                 if isinstance(info.get(name), str) and info[name].strip()
             ),
             "未获取",
+        )
+        # 未公开、未知或异常值都不能以原文带入通知。
+        sex = {"male": "男", "female": "女", "男": "男", "女": "女"}.get(
+            str(info.get("sex", "")).strip().lower(), "未知"
         )
         hidden = any(
             str(info.get(key, "")).strip().lower() not in ("", "0", "false", "none")
             for key in ("isHideQQLevel", "is_hide_qq_level")
         )
         if hidden:
-            return Applicant(nickname, hidden=True)
+            return Applicant(nickname, hidden=True, sex=sex)
         for key in ("qqLevel", "qq_level", "level"):
             value = str(info.get(key, "")).strip()
             if re.fullmatch("[0-9]{1,3}", value):
-                return Applicant(nickname, int(value))
-        return Applicant(nickname, issue="QQ 资料中未提供有效的账号等级")
+                # NapCat 在没有等级资料时也会返回 0，此时不能再采信其他等级。
+                if not int(value):
+                    break
+                return Applicant(nickname, int(value), sex=sex)
+        return Applicant(nickname, issue="QQ 资料中未提供有效的账号等级", sex=sex)
     except (TimeoutError, asyncio.TimeoutError):
         return Applicant(issue="查询 QQ 资料超时")
     except Exception:
@@ -491,13 +500,17 @@ class Review:
                 ),
             )
         self.audit(item, 0, "undecided", "waiting")
+        reason = manual_reason(rule, cfg, hint, profile, grade_check)
+        if not grade_check and profile.issue:
+            reason = f"{profile.issue}。{reason}"
         fields = dict(
             QQ=str(uid),
             昵称=profile.nickname,
             等级=profile.grade,
+            性别=profile.sex,
             申请内容=review_texts.snippet(text),
             申请次数=str(attempts),
-            原因=manual_reason(rule, cfg, hint, profile, grade_check),
+            原因=reason,
         )
         if hasattr(self, "router"):
             self.router.queue.add(

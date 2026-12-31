@@ -305,6 +305,11 @@ class Community:
             review_texts.migrate(db)
             review_queue.migrate(db)
             self.admins.migrate(db)
+            # 仅首次升级时补齐旧版入群模板。之后手动移除性别，重启也会保留。
+            db.execute("BEGIN IMMEDIATE")
+            if db.execute("PRAGMA user_version").fetchone()[0] == 0:
+                review_texts.upgrade_join_profile(db)
+                db.execute("PRAGMA user_version=1")
 
     @contextmanager
     def db(self):

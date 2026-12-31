@@ -40,6 +40,16 @@ class OneBot:
             raise
         if isinstance(result, dict):
             status = result.get("status", "ok")
+            # aiocqhttp 已拆掉响应外层。NapCat 的陌生人资料内还带有数字在线状态。
+            # 仅对这一类已解包的只读回包区分同名字段，写操作仍须明确成功。
+            if (
+                action == "get_stranger_info"
+                and "data" not in result
+                and "retcode" not in result
+                and ("user_id" in result or "uin" in result)
+                and re.fullmatch(r"[0-9]+", str(status))
+            ):
+                return result
             if status == "failed" or (status == "ok" and result.get("retcode", 0) != 0):
                 raise Rejected("OneBot request failed")
             if status != "ok":

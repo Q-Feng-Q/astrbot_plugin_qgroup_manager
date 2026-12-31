@@ -60,6 +60,13 @@ async def check_group_management(ctx, request, legacy):
                 assert params["self_id"] == self.bot
                 if action == "get_login_info":
                     data = {"user_id": self.bot, "nickname": f"机器人{self.bot}"}
+                elif action == "get_stranger_info":
+                    assert self.bot == 10001 and params["user_id"] == 71114
+                    assert params["no_cache"] is True and "group_id" not in params
+                    # 外层请求成功，内层 status 由 NapCat 填写 QQ 在线状态。
+                    data = dict(
+                        user_id=71114, nickname="青石", status=10, sex="male", qqLevel=7
+                    )
                 elif action == "get_group_list":
                     data = [{"group_id": 12345, "group_name": "联调群"}]
                 elif action == "get_group_member_list":
@@ -433,6 +440,46 @@ async def check_group_management(ctx, request, legacy):
         assert len(removals) == 6 and len(sent) == 4
     test_removals = False
     print("已通过真实适配器的免理由移出、共用额度、群主提及、恢复和旧消息去重检查")
+    rev, original = plugin.store.current(a)
+    plugin.store.save(
+        a,
+        rev,
+        original
+        | dict(
+            join_mode="rules", join_human=True, join_allow=["联调申请"], join_level=8
+        ),
+    )
+    raw = Event(
+        dict(
+            post_type="request",
+            request_type="group",
+            sub_type="add",
+            self_id=10001,
+            group_id=12345,
+            user_id=71114,
+            comment="联调申请",
+            flag="test-join-profile",
+        )
+    )
+    with patch.dict(
+        plugin.config, dict(emergency_stop=False, dry_run=False, auto_groups=[a])
+    ):
+        event = adapter.create_event(await adapter.convert_message(raw))
+        await plugin.notices(event)
+        await plugin.notices(event)
+    assert len(sent) == 5 and sent[-1]["group_id"] == 12345
+    notification = sent[-1]["message"]
+    assert all(
+        s in notification
+        for s in ("青石", "7 级", "性别　男", "联调申请", "未达到自动通过所需的 8 级")
+    )
+    assert "test-join-profile" not in notification
+    plugin.review.joined(10001, 12345, 71114, {})
+    assert not plugin.review.pending
+    plugin.store.save(a, plugin.store.current(a)[0], original)
+    print(
+        "已通过真实 aiocqhttp 入群事件、NapCat 数字在线状态、昵称等级性别和 8 级门槛检查"
+    )
     other = await request(dict(action="manage", scope=b, enabled=True, role="member"))
     assert "error" in other["data"]
     adapter.bot._wsr_api_clients.clear()
@@ -700,6 +747,7 @@ async def verify(root):
             old_template = None
             preserved = None
             previous_message = None
+            compact_join = None
             prior_admin = None
             previous_rules = None
             rules_scope = "10002:45678"
@@ -837,13 +885,21 @@ async def verify(root):
                         Path(pm.plugin_store_path) / NAME / "review_texts.py"
                     ).is_file():
                         previous_message = "升级前的文案 {提及} {消息摘要}"
+                        changes = dict(message=dict(rev=0, text=previous_message))
+                        templates = (
+                            await request(dict(action="review_templates", scope="*"))
+                        )["data"]["items"]
+                        old_join = next(
+                            x["default"] for x in templates if x["kind"] == "join"
+                        )
+                        if "{性别}" not in old_join:
+                            compact_join = old_join.replace("\n\n", "\n")
+                            changes["join"] = dict(rev=0, text=compact_join)
                         previous = await request(
                             dict(
                                 action="review_templates_save",
                                 scope="*",
-                                changes=dict(
-                                    message=dict(rev=0, text=previous_message)
-                                ),
+                                changes=changes,
                             )
                         )
                         assert "error" not in previous["data"]
@@ -1007,6 +1063,20 @@ async def verify(root):
             review_options = dict(action="review_templates", scope="*")
             entries = (await request(review_options))["data"]["items"]
             message = next(x for x in entries if x["kind"] == "message")
+            join = next(x for x in entries if x["kind"] == "join")
+            assert "{性别}" in join["default"]
+            if compact_join:
+                assert join["rev"] == 2 and join["text"] == join["default"].replace(
+                    "\n\n", "\n"
+                )
+                with meta.star_cls.store.db() as db:
+                    assert (
+                        db.execute(
+                            "SELECT body FROM review_templates WHERE kind='join' AND rev=1"
+                        ).fetchone()[0]
+                        == compact_join
+                    )
+                print("旧版紧凑入群文案保留排版、补齐性别并保留原文通过")
             if previous_message:
                 assert (
                     message["layout"] == "text" and message["text"] == previous_message
@@ -1018,7 +1088,10 @@ async def verify(root):
                     dict(
                         action="review_templates_save",
                         scope="*",
-                        changes=dict(message=change),
+                        changes=dict(
+                            message=change,
+                            join=dict(rev=join["rev"], text=join["default"]),
+                        ),
                     )
                 )
                 entries = saved["data"]["items"]
@@ -1048,11 +1121,14 @@ async def verify(root):
             assert len(entries) == 13 and all(
                 item["text"] == item["default"] for item in entries
             )
-            review_text = "入群待审核 {昵称}（QQ {QQ}）\n{等级} · {申请内容}\n{原因}"
+            review_text = (
+                "入群待审核 {昵称}（QQ {QQ}）\n{等级} · {性别} · {申请内容}\n{原因}"
+            )
+            join_rev = next(x["rev"] for x in entries if x["kind"] == "join")
             update = dict(
                 action="review_templates_save",
                 scope="*",
-                changes=dict(join=dict(rev=0, text=review_text)),
+                changes=dict(join=dict(rev=join_rev, text=review_text)),
             )
             assert "error" not in (await request(update))["data"]
             assert (await request(update))["data"]["code"] == "conflict"
@@ -1068,6 +1144,7 @@ async def verify(root):
             )["data"]
             assert (
                 "山茶" in sample["parts"][0]["text"]
+                and "32 级 · 女" in sample["parts"][0]["text"]
                 and "无法自主判断" in sample["parts"][0]["text"]
             )
 

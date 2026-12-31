@@ -3,7 +3,7 @@ export function createReviewTexts({$,node,button,icon,note,post,active,busy,lock
  const root=$('reviewTexts'),drafts=new Map()
  const icons={join:'add',message:'chat',appeal:'review',card:'users',risk:'shield',command:'rules',friend:'add',join_result:'check',reminder:'clock',role_watch:'users',alert:'pause',actions:'settings',response:'chat'}
  const tips={
-  join:'昵称和 QQ 等级来自申请人资料。对方隐藏等级或查询失败时，会如实标明。',
+  join:'昵称、QQ 等级和性别来自申请人的 QQ 资料。性别仅用于展示，可删除 {性别} 和对应标签。等级隐藏或无法核实时，不会自动通过有等级限制的申请。',
   message:'本群会真实 @ 发言人。管理员确认违规后才按群设置尝试撤回，正常或忽略会保留原消息。',
   friend:'好友申请只推送到已配置的审核 QQ，不会发到群里。',
   actions:'「回复方式」会按协议能力切换。请保留有效期、选项和指令。仅支持编号时，写死的引用提示会改用编号示例。',

@@ -42,7 +42,7 @@ SCENES = {
     "join": Scene(
         "入群申请",
         TASK,
-        "【入群审核】\n申请人　{昵称}（QQ {QQ}）\nQQ 等级　{等级}\n入群申请　{申请内容}\n\n{原因}",
+        "【入群审核】\n申请人　{昵称}（QQ {QQ}）\nQQ 等级　{等级}　·　性别　{性别}\n入群申请　{申请内容}\n\n{原因}",
         ("申请次数", "群号", "机器人"),
     ),
     "message": Scene(
@@ -313,6 +313,19 @@ def migrate(db):
         PRIMARY KEY(kind,rev))""")
 
 
+def upgrade_join_profile(db):
+    """只升级旧内置正文及其紧凑排版，原文留在历史版本中。"""
+    old = "【入群审核】\n申请人　{昵称}（QQ {QQ}）\nQQ 等级　{等级}\n入群申请　{申请内容}\n\n{原因}"
+    row = db.execute(
+        "SELECT rev,body FROM review_templates WHERE kind='join' ORDER BY rev DESC LIMIT 1"
+    ).fetchone()
+    if not row or row[1] not in (old, old.replace("\n\n", "\n")):
+        return
+    rev, body = row
+    updated = None if body == old else SCENES["join"].text.replace("\n\n", "\n")
+    db.execute("INSERT INTO review_templates VALUES('join',?,?)", (rev + 1, updated))
+
+
 def latest(db):
     rows = db.execute("""SELECT kind,rev,body FROM review_templates AS r
         WHERE rev=(SELECT max(rev) FROM review_templates WHERE kind=r.kind)""")
@@ -416,6 +429,7 @@ SAMPLES = {
         昵称="山茶",
         QQ="10002345",
         等级="32 级",
+        性别="女",
         申请内容="朋友推荐，想一起交流游戏攻略。",
         申请次数="1",
         原因="硬规则和模型均未匹配，我无法自主判断。请管理员审核。",
