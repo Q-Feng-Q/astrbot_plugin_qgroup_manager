@@ -32,6 +32,17 @@
 .copy-columns{display:grid;grid-template-columns:minmax(0,1.05fr) minmax(315px,.95fr)}
 .copy-edit,.copy-display{min-width:0;padding:21px 25px 22px}
 .copy-edit{border-right:1px solid var(--line)}
+.with-layout{grid-template-rows:auto 1fr}
+.with-layout .copy-display{grid-column:2;grid-row:1/3}
+.with-layout .copy-style{padding-bottom:0}
+.with-layout .copy-edit:not(.copy-style){padding-top:13px}
+.with-layout .copy-edit #reviewText{height:175px;min-height:155px}
+.copy-edit .copy-layout{grid-template-columns:repeat(2,minmax(0,1fr));margin:0 0 8px}
+#reviewTexts .copy-layout button{color:var(--mute);background:transparent;gap:6px;padding:8px 2px}
+#reviewTexts .copy-layout button:is(:hover,[aria-pressed=true]){color:var(--blue)}
+#reviewTexts .copy-layout button[aria-pressed=true]{background:var(--paper);box-shadow:0 2px 5px #1838770d;border-color:var(--line);font-weight:600}
+.copy-layout svg{height:16px;width:16px}
+.copy-edit .copy-hint{margin:0}
 .copy-row{justify-content:space-between;min-height:34px;margin-bottom:13px}
 .copy-row label,.copy-row strong{color:var(--ink);font-size:15px;font-weight:600}
 #reviewTexts .link{font-size:13px;gap:6px;color:var(--blue);padding:4px 2px}
@@ -68,7 +79,9 @@
  background:var(--paper);box-shadow:0 3px 10px #17335708;color:var(--ink);line-height:1.85;
  white-space:pre-wrap;overflow-wrap:anywhere;font-size:14px
 }
-.copy-bubble::first-line{font-weight:650}
+.copy-bubble:not(.has-card)::first-line{font-weight:650}
+.copy-bubble.has-card{width:min(100%,380px);line-height:1.7}
+.copy-card{display:inline-block;width:100%;height:auto;vertical-align:middle;margin:0 0 6px;border-radius:12px}
 .copy-bubble[aria-busy=true]{opacity:.74}
 .copy-mention{color:var(--blue);font-weight:600}
 .copy-audience{justify-content:space-between;flex-wrap:wrap;gap:8px;font-size:12px;margin-top:13px}
@@ -102,6 +115,9 @@
 }
 @media(max-width:750px){
  .copy-columns{grid-template-columns:minmax(0,1fr)}
+ .with-layout{grid-template-rows:auto auto auto}
+ .with-layout .copy-display{grid-column:1;grid-row:2}
+ .with-layout .copy-style{padding-bottom:0;border-bottom:0}
  .copy-edit{border-right:0;padding-block:15px;border-bottom:1px solid var(--line)}
  .copy-display{padding-block:14px}
  .copy-edit #reviewText{height:202px;min-height:170px}

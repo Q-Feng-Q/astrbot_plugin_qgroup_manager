@@ -8,6 +8,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from astrbot_plugin_qgroup_manager import review_texts
 from astrbot_plugin_qgroup_manager.community import TZ, Community, check, validate
 from astrbot_plugin_qgroup_manager.manager import Manager
 from astrbot_plugin_qgroup_manager.panel import Panel
@@ -475,12 +476,21 @@ class Suite(unittest.IsolatedAsyncioTestCase):
         self.config["whole_ban_groups"] = [self.scope]
         self.roles[10006] = "admin"
 
-    def setup_semantic(self, answer="0"):
+    def setup_semantic(self, answer="0", *, text_review=False):
         from unittest.mock import AsyncMock
 
         from astrbot_plugin_qgroup_manager.semantics import Semantic
 
         self.setup_routes()
+        if text_review:
+            review_texts.save(
+                self.store,
+                dict(
+                    message=dict(
+                        rev=0, text=review_texts.SCENES["message"].text, layout="text"
+                    )
+                ),
+            )
         self.config.update(
             semantic_groups=[self.scope],
             semantic_triggers=["交易"],
@@ -509,7 +519,7 @@ class Suite(unittest.IsolatedAsyncioTestCase):
         await self.store.process(self.call, self.config, 10001, 12345, 10003, 77, text)
 
     async def test_message_three_layers(self):
-        self.setup_semantic()
+        self.setup_semantic(text_review=True)
         await self.sample("交易请联系123456789")
         self.assertIn("禁止私下交易", self.model.await_args.kwargs["system_prompt"])
         self.assertNotIn("123456789", self.model.await_args.kwargs["prompt"])
@@ -540,7 +550,7 @@ class Suite(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.calls)
 
     async def test_message_fallback(self):
-        self.setup_semantic("other")
+        self.setup_semantic("other", text_review=True)
         await self.sample("交易")
         self.assertIn("模型返回无效", self.calls[0][1]["message"])
         self.calls.clear()
@@ -550,7 +560,7 @@ class Suite(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.calls)
 
     async def test_sensitive_candidate(self):
-        self.setup_semantic()
+        self.setup_semantic(text_review=True)
         await self.sample("交易验证码 123456")
         self.model.assert_not_awaited()
         self.assertNotIn("123456", self.calls[0][1]["message"])
@@ -785,7 +795,7 @@ class Suite(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(all(a.startswith("send_") for a, _ in self.calls))
 
     async def test_behavior_without_model(self):
-        self.setup_semantic()
+        self.setup_semantic(text_review=True)
         self.customize(duplicate_limit=3, behavior_action="human")
         for i in range(3):
             await self.store.process(

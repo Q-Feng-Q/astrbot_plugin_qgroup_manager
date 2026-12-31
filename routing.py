@@ -6,7 +6,7 @@ import secrets
 import time
 from typing import NamedTuple
 
-from . import review_texts
+from . import review_card, review_texts
 from .delivery import destinations, message_change, message_sections, source_admin
 from .monitor import ReminderLog
 from .onebot import OneBot
@@ -101,6 +101,7 @@ def review_text(
     templates=None,
     blocked=False,
     can_quote=True,
+    picture=None,
 ):
     """只允许审核目的会话使用对应的字段，旧式文本参数仍按本群摘要投递。"""
     if isinstance(body, str):
@@ -132,6 +133,7 @@ def review_text(
         bot=bot,
         blocked=blocked,
         can_quote=can_quote,
+        picture=picture,
     )
 
 
@@ -153,6 +155,7 @@ class Router:
         self.reminders = ReminderLog(self.store)
         self.queue = ReviewQueue(self.store, getattr(plugin, "context", None))
         self.quote_support = {}
+        self._card_slots = asyncio.Semaphore(2)
         self.restore_issues = {}
         with self.store.db() as db:
             db.execute("""CREATE TABLE IF NOT EXISTS review_quotes(
@@ -626,7 +629,7 @@ class Router:
         reason = (
             label
             if behavior or source != "human"
-            else label.replace("LLM ", "模型") + "，我无法自主判断是否违规"
+            else label.replace("LLM ", "模型") + "，无法自主判断是否违规"
         )
         if behavior and label.startswith("固定规则"):
             reason = f"命中{label}，需要管理员判断是否违规"
@@ -636,6 +639,7 @@ class Router:
             消息摘要=review_texts.snippet(text, 120, empty="非文字消息"),
             原因=reason,
             处理说明="确认违规后，" + "，".join(effect) + "。",
+            处理项=tuple(effect),
         )
         await self.push(
             call,
@@ -901,6 +905,20 @@ class Router:
             except Exception:
                 pass
 
+        # 只复用所有接收人都能看到的脱敏字段。若本群另有公开摘要，沿用各自文字模板。
+        # 并发槽用尽时立即发送文字，避免绘图积压影响审核。发送前仍须重新检查权限。
+        picture = None
+        if (
+            kind == "message"
+            and dests
+            and isinstance(body, dict)
+            and not public_body
+            and review_texts.message_layout(templates) == "card"
+            and not self._card_slots.locked()
+        ):
+            async with self._card_slots:
+                picture = await asyncio.to_thread(review_card.picture, body)
+
         async def send(dest):
             try:
                 if dest > 0 and (
@@ -937,6 +955,7 @@ class Router:
                     templates=templates,
                     blocked=blocked,
                     can_quote=self.quote_support.get((bot, dest), 0) > time.time(),
+                    picture=picture,
                 )
                 params = {"message": message}
                 if isinstance(message, str):

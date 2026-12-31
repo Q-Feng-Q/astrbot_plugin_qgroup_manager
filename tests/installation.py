@@ -282,6 +282,7 @@ async def check_review_reload(ctx, pm, account):
     )
     calls = []
     flag = secrets.token_hex(18)
+    sent = []
 
     async def adapter(action, **kw):
         calls.append(action)
@@ -290,6 +291,7 @@ async def check_review_reload(ctx, pm, account):
         if action == "get_stranger_info":
             return dict(user_id=10006, nickname="测试成员", qqLevel=36)
         if action == "send_group_msg":
+            sent.append(kw["message"])
             return dict(message_id=-900 - calls.count("send_group_msg"))
         if action == "delete_msg":
             assert kw["message_id"] == 236
@@ -305,6 +307,10 @@ async def check_review_reload(ctx, pm, account):
     )
     assert calls.count("send_group_msg") == 2
     queued = (next(iter(plugin.review.pending)), next(iter(plugin.router.flags)))
+    assert len(sent) == 2 and isinstance(sent[0], str)
+    assert [p["data"]["qq"] for p in sent[1] if p["type"] == "at"] == ["10007"]
+    assert len([p for p in sent[1] if p["type"] == "image"]) == 1
+    assert any(p["type"] == "text" and queued[1] in p["data"]["text"] for p in sent[1])
     before = list(calls)
     assert (await pm.reload(NAME))[0]
     fresh = ctx.get_registered_star(NAME).star_cls
@@ -486,6 +492,7 @@ async def verify(root):
             legacy = False
             old_template = None
             preserved = None
+            previous_message = None
             for version in (0, 1):
                 archive = root / "package.zip"
                 build(archive, version)
@@ -560,6 +567,21 @@ async def verify(root):
                 assert data["groups"]["*"]["rev"] == version + int(legacy)
                 assert len(ctx.registered_web_apis) == 2
                 if not version:
+                    # 用旧版插件自己的面板接口保存文案，不假设旧版支持卡片。
+                    if (
+                        Path(pm.plugin_store_path) / NAME / "review_texts.py"
+                    ).is_file():
+                        previous_message = "升级前的文案 {提及} {消息摘要}"
+                        previous = await request(
+                            dict(
+                                action="review_templates_save",
+                                scope="*",
+                                changes=dict(
+                                    message=dict(rev=0, text=previous_message)
+                                ),
+                            )
+                        )
+                        assert "error" not in previous["data"]
                     with meta.star_cls.store.db() as db:
                         db.execute(
                             "INSERT INTO daily VALUES(?,?,?,?)",
@@ -678,6 +700,45 @@ async def verify(root):
             assert "error" in (await request(access))["data"]
             review_options = dict(action="review_templates", scope="*")
             entries = (await request(review_options))["data"]["items"]
+            message = next(x for x in entries if x["kind"] == "message")
+            if previous_message:
+                assert (
+                    message["layout"] == "text" and message["text"] == previous_message
+                )
+                change = dict(
+                    text=message["default"], rev=message["rev"], layout="card"
+                )
+                saved = await request(
+                    dict(
+                        action="review_templates_save",
+                        scope="*",
+                        changes=dict(message=change),
+                    )
+                )
+                entries = saved["data"]["items"]
+                message = next(x for x in entries if x["kind"] == "message")
+            assert message["layout"] == "card"
+            sample = (
+                await request(
+                    dict(
+                        action="review_template_preview",
+                        scope="*",
+                        kind="message",
+                        target="current",
+                        text=message["text"],
+                        layout=message["layout"],
+                    )
+                )
+            )["data"]
+            assert (
+                not sample["fallback"]
+                and sum(p["mention"] for p in sample["parts"]) == 1
+            )
+            picture = next(item["image"] for item in sample["parts"] if "image" in item)
+            assert base64.b64decode(picture, validate=True).startswith(
+                b"\x89PNG\r\n\x1a\n"
+            )
+            print("群消息审核样式升级、恢复卡片、面板实图和真实提及检查通过")
             assert len(entries) == 13 and all(
                 item["text"] == item["default"] for item in entries
             )
@@ -706,6 +767,9 @@ async def verify(root):
             worker = meta.star_cls.worker
             assert (await pm.reload(NAME))[0] and worker.done()
             restored = (await request(review_options))["data"]["items"]
+            assert (
+                next(x["layout"] for x in restored if x["kind"] == "message") == "card"
+            )
             assert (
                 next(x["text"] for x in restored if x["kind"] == "join") == review_text
             )

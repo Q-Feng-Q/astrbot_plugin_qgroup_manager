@@ -226,6 +226,7 @@ class Framework(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(sent), 1)
         self.assertEqual(sent[0]["group_id"], 12345)
         self.assertEqual(sent[0]["self_id"], 10001)
+        self.assertEqual([p["type"] for p in sent[0]["message"]].count("image"), 1)
         self.assertEqual(
             [p["data"]["qq"] for p in sent[0]["message"] if p["type"] == "at"],
             ["10003"],

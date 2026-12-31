@@ -4,7 +4,9 @@ import re
 import sqlite3
 import unicodedata
 from dataclasses import dataclass
+from functools import lru_cache
 
+from . import review_card
 from .delivery import tag_message
 
 TOKEN = re.compile(r"\{([^{}\n]+)\}")
@@ -17,6 +19,7 @@ PRIVATE = re.compile(
 )
 MAX_LENGTH = 420
 HISTORY = 20
+LAYOUT = "_message_layout"
 
 
 @dataclass(frozen=True)
@@ -45,7 +48,7 @@ SCENES = {
     "message": Scene(
         "群消息复核",
         TASK,
-        "【群消息复核】\n发言人　{提及}（QQ {QQ}）\n消息　{消息摘要}\n原因　{原因}\n\n{处理说明}",
+        "【群消息复核】{提及}（QQ {QQ}）\n「{消息摘要}」\n{原因}\n\n{处理说明}",
         MEMBER,
     ),
     "appeal": Scene(
@@ -198,8 +201,32 @@ def _fill(template, values):
     return TOKEN.sub(lambda m: str(values[m[1]]), template)
 
 
+def message_layout(templates):
+    # 老版本已经自定义过正文时，保留原来的展示方式。
+    default = SCENES["message"].text
+    fallback = "card" if templates.get("message", default) == default else "text"
+    return templates.get(LAYOUT, fallback)
+
+
+def _requested_layout(patch, text):
+    layout = patch.get("layout", message_layout({"message": text}))
+    if layout not in ("card", "text"):
+        raise ValueError("请选择彩色卡片或简洁文字")
+    return layout
+
+
 def render(
-    kind, templates, gid, dest, key, values, *, bot, blocked=False, can_quote=True
+    kind,
+    templates,
+    gid,
+    dest,
+    key,
+    values,
+    *,
+    bot,
+    blocked=False,
+    can_quote=True,
+    picture=None,
 ):
     """服务端实发与预览共用。仅在来源群为已入群成员生成一个真实 at。"""
     local = dest == -gid and gid > 0
@@ -208,6 +235,9 @@ def render(
     name = str(data.get("昵称") or "")
     data["昵称"] = name or "未获取"
     template = templates.get(kind, SCENES[kind].text)
+    show_card = kind == "message" and bool(picture)
+    if show_card:
+        template = "发言人　{提及}（QQ {QQ}）"
     mention = (
         local
         and "{提及}" in template
@@ -240,6 +270,11 @@ def render(
                 "引用" in prompt or ("回复" in prompt and "{回复方式}" not in prompt)
             ):
                 prompt = SCENES["actions"].text
+            if kind == "message" and prompt == SCENES["actions"].text:
+                hints["选项"] = "".join(f"「{word}」" for word in options)
+                prompt = "{有效期}内{回复方式}{选项}\n" + (
+                    "或发 {指令}" if can_quote else "示例　{指令}"
+                )
             footer = _fill(prompt, hints)
     elif kind == "friend":
         footer = f"15 分钟内回复 同意好友 {key} 或 拒绝好友 {key}"
@@ -254,15 +289,21 @@ def render(
     before, at, after = template.partition("{提及}") if mention else (template, "", "")
     left = header + _fill(before, data)
     right = _fill(after, data) if at else ""
-    suffix = "\n\n" + footer if footer else ""
-    if not at:
-        return left.rstrip() + suffix
+    suffix = ("\n" if show_card else "\n\n") + footer if footer else ""
     out = []
+    if show_card:
+        out.append({"type": "image", "data": {"file": "base64://" + picture}})
+        left = "\n" + left
+    elif not at:
+        return left.rstrip() + suffix
+    if not at:
+        left += suffix
     if left:
         out.append({"type": "text", "data": {"text": left}})
-    out.append({"type": "at", "data": {"qq": uid}})
-    if right or suffix:
-        out.append({"type": "text", "data": {"text": right + suffix}})
+    if at:
+        out.append({"type": "at", "data": {"qq": uid}})
+        if right or suffix:
+            out.append({"type": "text", "data": {"text": right + suffix}})
     return out
 
 
@@ -277,6 +318,9 @@ def latest(db):
         WHERE rev=(SELECT max(rev) FROM review_templates WHERE kind=r.kind)""")
     result = {}
     for kind, rev, body in rows:
+        if kind == LAYOUT and body in ("card", "text"):
+            result[kind] = (rev, body)
+            continue
         if kind not in SCENES:
             continue
         try:
@@ -284,6 +328,9 @@ def latest(db):
         except ValueError:
             value = SCENES[kind].text
         result[kind] = (rev, value)
+    if LAYOUT in result and result[LAYOUT][0] != result.get("message", (0,))[0]:
+        # 兼容临时回退旧版后又在旧版修改了文案。
+        del result[LAYOUT]
     return result
 
 
@@ -309,6 +356,8 @@ def catalog(rows):
                 variables=spec.variables,
             )
         )
+        if kind == "message":
+            items[-1]["layout"] = message_layout({k: v for k, (_, v) in rows.items()})
     return dict(items=items, limit=MAX_LENGTH)
 
 
@@ -323,7 +372,10 @@ def save(store, changes):
             if (
                 kind not in SCENES
                 or not isinstance(patch, dict)
-                or set(patch) != {"text", "rev"}
+                or not (
+                    set(patch) == {"text", "rev"}
+                    or (kind == "message" and set(patch) == {"text", "rev", "layout"})
+                )
             ):
                 raise ValueError("文案修改格式无效")
             rev, _ = rows.get(kind, (0, SCENES[kind].text))
@@ -339,11 +391,18 @@ def save(store, changes):
             except ValueError as exc:
                 return {"error": f"{SCENES[kind].name} · {exc}", "kind": kind}
             validated[kind] = (rev, value)
+            if kind == "message":
+                # 正文和样式共用版本号，在同一个事务保存，不改变旧版表结构。
+                validated[LAYOUT] = (rev, _requested_layout(patch, value))
         for kind, (rev, value) in validated.items():
             # 追加版本，保留原文作为备份。恢复默认后跟随内置文案升级。
             db.execute(
                 "INSERT INTO review_templates VALUES(?,?,?)",
-                (kind, rev + 1, None if value == SCENES[kind].text else value),
+                (
+                    kind,
+                    rev + 1,
+                    None if kind != LAYOUT and value == SCENES[kind].text else value,
+                ),
             )
             db.execute(
                 "DELETE FROM review_templates WHERE kind=? AND rev<=?",
@@ -364,9 +423,10 @@ SAMPLES = {
     "message": dict(
         昵称="小林",
         QQ="10003678",
-        消息摘要="有人一起交流游戏道具交易规则吗？",
-        原因="模型未匹配到明确规则，我无法自主判断是否违规。",
-        处理说明="确认违规后尝试撤回原消息，达到处罚条件时按群规禁言。",
+        消息摘要="返利",
+        原因="模型规则未匹配，无法自主判断是否违规",
+        处理说明="确认违规后，尝试撤回原消息，达到处罚条件时禁言，基础时长 60 秒。",
+        处理项=("尝试撤回原消息", "达到处罚条件时禁言，基础时长 60 秒"),
     ),
     "appeal": dict(昵称="小林", QQ="10003678", 申诉理由="讨论攻略时误触发了刷屏规则。"),
     "card": dict(昵称="山茶", QQ="10002345", 目标QQ="10002345", 新名片="山茶 · 新人"),
@@ -396,6 +456,12 @@ SAMPLES = {
 }
 
 
+@lru_cache(maxsize=1)
+def _sample_picture():
+    # 只缓存固定示例。真实通知、用户的模板和审核编号均不进入缓存。
+    return review_card.picture(SAMPLES["message"])
+
+
 def preview(body):
     kind = body.get("kind")
     target = body.get("target", "current")
@@ -406,7 +472,11 @@ def preview(body):
     ):
         raise ValueError("请选择有效的场景和预览位置")
     if kind == "actions":
-        body = {**body, "actions": body.get("text"), "text": SCENES["message"].text}
+        body = {
+            **body,
+            "actions": body.get("text"),
+            "text": body.get("message", SCENES["message"].text),
+        }
         kind = "message"
     values = SAMPLES[kind].copy()
     if kind == "friend":
@@ -414,10 +484,12 @@ def preview(body):
     elif target == "current":
         values.update(PUBLIC_SAMPLES.get(kind, {}))
     templates = {kind: validate(kind, body.get("text"))}
+    use_card = kind == "message" and _requested_layout(body, templates[kind]) == "card"
     if kind in CHOICES:
         templates["actions"] = validate(
             "actions", body.get("actions", SCENES["actions"].text)
         )
+    picture = _sample_picture() if use_card else None
     msg = render(
         kind,
         templates,
@@ -427,19 +499,32 @@ def preview(body):
         values,
         bot=10001234,
         can_quote=body.get("numbered") is not True,
+        picture=picture,
     )
     if body.get("debug") is True and kind != "friend":
         msg = tag_message(msg)
     if isinstance(msg, str):
         msg = [{"type": "text", "data": {"text": msg}}]
-    return dict(
-        parts=[
-            dict(mention=True, text="@" + values["昵称"])
-            if p["type"] == "at"
-            else dict(mention=False, text=p["data"]["text"])
-            for p in msg
-        ]
-    )
+    parts = []
+    for part in msg:
+        if part["type"] == "image":
+            parts.append(
+                dict(
+                    mention=False,
+                    image=picture,
+                    text="群消息复核 · "
+                    + values["消息摘要"]
+                    + " · "
+                    + values["原因"]
+                    + " · "
+                    + values["处理说明"],
+                )
+            )
+        elif part["type"] == "at":
+            parts.append(dict(mention=True, text="@" + values["昵称"]))
+        else:
+            parts.append(dict(mention=False, text=part["data"]["text"]))
+    return dict(parts=parts, fallback=use_card and not picture)
 
 
 PUBLIC_SAMPLES = {

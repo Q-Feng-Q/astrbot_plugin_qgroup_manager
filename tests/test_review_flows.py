@@ -31,6 +31,7 @@ def plain(message):
     return "".join(
         part["data"]["text"] if part["type"] == "text" else "@" + part["data"]["qq"]
         for part in message
+        if part["type"] in ("text", "at")
     )
 
 
@@ -61,6 +62,16 @@ class ReviewFixture(unittest.IsolatedAsyncioTestCase):
     def configure(self, **patch):
         rev, data = self.store.current(SCOPE)
         self.store.save(SCOPE, rev, data | patch)
+
+    def use_text(self):
+        review_texts.save(
+            self.store,
+            dict(
+                message=dict(
+                    rev=0, text=review_texts.SCENES["message"].text, layout="text"
+                )
+            ),
+        )
 
     def writes(self):
         return [(kind, p) for kind, p in self.calls if not kind.startswith("get_")]
@@ -230,6 +241,7 @@ class ReviewFlow(ReviewFixture):
         self.assertFalse(self.review.pending)
 
     async def test_structured_mention_and_target_isolation(self):
+        self.use_text()
         self.configure(
             debug_mode=True, review_mode="current", review_users=[str(ADMIN)]
         )
@@ -261,6 +273,7 @@ class ReviewFlow(ReviewFixture):
         self.assertFalse(self.actions("delete_msg"))
 
     async def test_other_review_room_receives_no_mention_or_back_post(self):
+        self.use_text()
         self.configure(review_group=str(REVIEW_GROUP), recall=True)
         key = await self.flag()
         self.assertEqual(
@@ -411,6 +424,7 @@ class ReviewFlow(ReviewFixture):
         self.assertFalse(self.actions("set_group_ban"))
 
     async def test_notice_and_response_explain_disabled_recall_and_mute_limit(self):
+        self.use_text()
         self.config["max_seconds"] = 30
         self.configure(recall=False, punish=True, seconds=60)
         key = await self.flag()

@@ -523,6 +523,8 @@ class Panel:
         ):
             if getattr(p, "worker", True) is None:
                 return {"error": "插件已停用"}
+            if action == "review_template_preview":
+                return await asyncio.to_thread(review_texts.panel_action, p.store, body)
             return review_texts.panel_action(p.store, body)
         if action == "runtime_options":
             return self.runtime.options(scope)

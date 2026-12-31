@@ -15,6 +15,10 @@ export function createReviewTexts({$,node,button,icon,note,post,active,busy,lock
  }
  const hasActions=id=>['join','message','appeal','card','command','risk'].includes(id)
  const value=id=>drafts.get(id)?.text??items.get(id)?.text
+ const layout=()=>drafts.get('message')?.layout??items.get('message')?.layout
+ const matches=(item,draft)=>item?.text===draft.text.trim()&&item?.layout===draft.layout
+ const standard=item=>item.text===item.default&&item.layout!=='text'
+ const layoutNames={card:'彩色卡片',text:'简洁文字'}
  const dirty=()=>drafts.size>0
  const request=(action,body={})=>post({action,scope:'*',...body})
  let items=new Map(),selected='join',target='current',debug=false,numbered=false,limit=420
@@ -25,7 +29,7 @@ export function createReviewTexts({$,node,button,icon,note,post,active,busy,lock
  function adopt(data){
   items=new Map(data.items.map(it=>[it.kind,it]))
   limit=data.limit
-  for(const [id,draft] of drafts)if(items.get(id)?.text===draft.text.trim())drafts.delete(id)
+  for(const [id,draft] of drafts)if(matches(items.get(id),draft))drafts.delete(id)
  }
  function conflict(id){return drafts.has(id)&&drafts.get(id).rev!==items.get(id).rev}
  function leave(){serial++;previewId++;clearTimeout(timer)}
@@ -77,9 +81,24 @@ export function createReviewTexts({$,node,button,icon,note,post,active,busy,lock
   top.append(titleWrap,headingTip)
   const wrap=node('div','','copy-columns')
   const edit=node('div','','copy-edit'),display=node('div','','copy-display')
+  const isMessage=selected==='message'&&!!item.layout
+  let mode=isMessage?layout():null
+  const switches=node('div','','segments copy-layout'),help=node('p','','copy-hint')
+  if(isMessage){
+   switches.setAttribute('role','group')
+   switches.setAttribute('aria-label','群消息复核展示方式')
+   for(const [key,name] of Object.entries(layoutNames)){
+    const b=button(name,()=>{if(mode!==key){mode=key;sync()}})
+    b.dataset.mode=key;b.prepend(icon(key==='card'?'rules':'chat'));switches.append(b)
+   }
+   const style=node('div','','copy-edit copy-style')
+   style.append(switches,help)
+   wrap.classList.add('with-layout')
+   wrap.append(style)
+  }
   const heading=node('div','','copy-row')
   const label=node('label','通知正文');label.htmlFor='reviewText'
-  const reset=button('恢复默认',()=>replace(item.default),'link');reset.prepend(icon('refresh'))
+  const reset=button('恢复默认',()=>{if(isMessage)mode='card';replace(item.default)},'link');reset.prepend(icon('refresh'))
   const input=node('textarea');input.id='reviewText';input.spellcheck=false;input.value=value(selected)
   input.setAttribute('aria-describedby','copyCount copyInvalid')
   const count=node('small','','copy-count');count.id='copyCount'
@@ -128,16 +147,19 @@ export function createReviewTexts({$,node,button,icon,note,post,active,busy,lock
   numberOnly.onchange=()=>{numbered=numberOnly.checked;preview()}
   numberLabel.append(numberOnly,node('span','仅支持编号'));numberLabel.hidden=!(hasActions(selected)||selected==='actions'||selected==='reminder')
   audience.append(debugLabel,numberLabel,node('span','示例数据，不会发送'))
-  display.append(previewTitle,stage,audience)
+  const fallback=node('p','当前环境无法绘制卡片，已显示备用文字。请检查 Pillow 和中文字体。','copy-hint')
+  fallback.hidden=true
+  display.append(previewTitle,stage,fallback,audience)
   const tools=node('div','','copy-tools'),status=node('span','','copy-status')
   const discard=button('撤销本项',()=>{drafts.delete(selected);paint()})
   const save=button('保存全局文案',commit,'primary');save.id='saveReviewTexts'
   tools.append(status,discard,save)
   const diff=node('div','','copy-conflict')
   if(conflict(selected)){
-   diff.append(node('strong','其他页面已更新此文案，请核对最新内容。'),node('pre',item.text),
+   const latest=(isMessage?layoutNames[item.layout]+'\n':'')+item.text
+   diff.append(node('strong','其他页面已更新此文案，请核对最新内容。'),node('pre',latest),
     button('使用最新文案',()=>{drafts.delete(selected);paint()}),
-    button('保留我的修改',()=>{drafts.set(selected,{text:input.value,rev:item.rev});paint()}))
+     button('保留我的修改',()=>{drafts.set(selected,{...drafts.get(selected),rev:item.rev});paint()}))
   }
   diff.hidden=!conflict(selected)
   wrap.append(edit,display);box.append(top,diff,wrap,tools)
@@ -145,19 +167,26 @@ export function createReviewTexts({$,node,button,icon,note,post,active,busy,lock
   function replace(text){input.value=text;sync();input.focus()}
   input.oninput=()=>sync(150)
   function sync(delay=0){
-   if(input.value.trim()===item.text)drafts.delete(selected)
-   else drafts.set(selected,{text:input.value,rev:drafts.get(selected)?.rev??item.rev})
+   const draft={text:input.value,rev:drafts.get(selected)?.rev??item.rev}
+   if(isMessage){
+    draft.layout=mode
+    for(const b of switches.children)b.setAttribute('aria-pressed',String(b.dataset.mode===mode))
+    label.textContent=mode==='card'?'备用文字':'通知正文'
+    help.textContent=mode==='card'?'卡片展示摘要、原因和处理方式。图片无法生成时，自动改发备用文字。':'直接发送文字，适合不方便看图的群。审核编号可复制。'
+   }
+   if(matches(item,draft))drafts.delete(selected)
+   else drafts.set(selected,draft)
    diff.hidden=!conflict(selected)
    mark()
    for(const [id,{b,opt}] of entries){
-    const state=conflict(id)?'冲突':drafts.has(id)?'未保存':items.get(id).text!==items.get(id).default?'已修改':''
+    const state=conflict(id)?'冲突':drafts.has(id)?'未保存':!standard(items.get(id))?'已修改':''
     b.dataset.state=state
     b.title=items.get(id).title+(state?' · '+state:'')
     opt.text=b.title
    }
-   badge.textContent=drafts.has(selected)?'未保存':item.text===item.default?'默认':'已自定义'
-   badge.className='pill '+(drafts.has(selected)?'amber':item.text===item.default?'gray':'green')
-   reset.disabled=input.value===item.default
+   badge.textContent=drafts.has(selected)?'未保存':standard(item)?'默认':'已自定义'
+   badge.className='pill '+(drafts.has(selected)?'amber':standard(item)?'gray':'green')
+   reset.disabled=input.value===item.default&&mode!=='text'
    discard.disabled=!drafts.has(selected)
    count.textContent=Array.from(input.value).length+' / '+limit
    status.textContent=dirty()?drafts.size+' 项待保存，应用于所有群':'全局生效 · 所有机器人共用'
@@ -174,16 +203,25 @@ export function createReviewTexts({$,node,button,icon,note,post,active,busy,lock
     try{
      const data=await request('review_template_preview',{
       kind:selected,text:input.value,actions:related?input.value:value('actions'),
+       ...(related||isMessage?{layout:layout(),message:value('message')}:{}),
       target:modes.value,debug:!friend&&debug,numbered:!numberLabel.hidden&&numbered
      })
      if(ticket!==previewId||!active())return
      if(data.error)throw Error(data.error)
      invalid.hidden=true;input.removeAttribute('aria-invalid')
-     bubble.replaceChildren(...data.parts.map(p=>node('span',p.text,p.mention?'copy-mention':'')))
+      fallback.hidden=!data.fallback
+      bubble.classList.toggle('has-card',data.parts.some(p=>p.image))
+      bubble.replaceChildren(...data.parts.map(p=>{
+       if(!p.image)return node('span',p.text,p.mention?'copy-mention':'')
+       const img=node('img','','copy-card')
+       img.alt=p.text;img.src='data:image/png;base64,'+p.image
+       return img
+      }))
      save.disabled=!dirty()
     }catch(e){
      if(ticket!==previewId||!active())return
      invalid.hidden=false;invalid.textContent=e.message||'预览失败，请重新尝试'
+      fallback.hidden=true;bubble.classList.remove('has-card')
      input.setAttribute('aria-invalid','true')
      bubble.replaceChildren(node('span','请先检查文案内容。','copy-hint'))
     }finally{if(ticket===previewId)bubble.removeAttribute('aria-busy')}
