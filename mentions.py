@@ -10,10 +10,16 @@ from .stats_periods import short_command
 
 def segments(event, at_type, plain_type):
     raw = getattr(event.message_obj, "raw_message", None)
-    chain = raw.get("message") if isinstance(raw, Mapping) else getattr(raw, "message", None)
+    chain = (
+        raw.get("message")
+        if isinstance(raw, Mapping)
+        else getattr(raw, "message", None)
+    )
     if isinstance(chain, list) and chain and isinstance(chain[0], Mapping):
         for part in chain:
-            if not isinstance(part, Mapping) or not isinstance(part.get("data"), Mapping):
+            if not isinstance(part, Mapping) or not isinstance(
+                part.get("data"), Mapping
+            ):
                 yield "invalid", ""
                 return
             kind, data = part.get("type"), part["data"]
@@ -58,7 +64,11 @@ def parse(parts, bot, config, *, manual=False):
         return None
     if len(words) == 1 and not target and (args := short_command(words[0])):
         return args
-    if len(words) == 2 and words[0] in ("同意", "通过") and re.fullmatch("[0-9a-f]{12}", words[1]):
+    if (
+        len(words) == 2
+        and words[0] in ("同意", "通过", "违规", "正常")
+        and re.fullmatch("[0-9a-f]{12}", words[1])
+    ):
         return words
     if words in (["帮助"], ["状态"], ["取消选择"]) or words[0] in ("选", "选择"):
         return words

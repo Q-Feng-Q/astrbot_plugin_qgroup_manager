@@ -1,0 +1,128 @@
+/* 审核文案只提供一个全局入口，群内仍按原路由投递。 */
+#reviewTexts{
+ --paper:var(--surface,#fff);--inset:var(--panel,#f6f8fc);
+ display:grid;grid-template-columns:184px minmax(0,1fr);gap:18px;align-items:start;
+}
+.copy-scenes,.copy-main,.review-error{
+ min-width:0;background:var(--paper);border:1px solid var(--line);
+ border-radius:16px;box-shadow:0 3px 12px #183b6e04;
+}
+.copy-scenes{padding:12px 10px 15px}
+.copy-caption{font-size:12px;color:var(--mute);margin:7px 10px 8px}
+.copy-scenes button+.copy-caption{border-top:1px solid var(--line);margin-top:12px;padding-top:16px}
+#reviewTexts .copy-scenes button{
+ margin:1px 0;justify-content:flex-start;gap:9px;padding:10px 11px;width:100%;font-size:13px;
+ background:transparent;border:0;color:var(--ink)
+}
+.copy-scenes svg{width:17px;height:17px;color:var(--mute)}
+#reviewTexts .copy-scenes button:is(:hover,[aria-pressed=true]){background:var(--soft);color:var(--blue)}
+#reviewTexts .copy-scenes button[aria-pressed=true]{font-weight:650}
+.copy-scenes button[aria-pressed=true] svg{color:inherit}
+.copy-scenes button:not([data-state=""])::after,#tabs .has-changes::after{
+ content:"";display:block;flex:none;width:7px;height:7px;border-radius:50%;margin-left:auto;background:#ef9b32
+}
+.copy-scenes [data-state="已修改"]::after{background:#13a881!important}
+.copy-scenes [data-state="冲突"]::after{background:#e4545d!important}
+.copy-choose{display:none}
+.copy-top{padding:22px 25px 18px;border-bottom:1px solid var(--line)}
+.copy-heading,.copy-row,.copy-tools,.copy-counter,.copy-audience,.copy-debug,.copy-bot{display:flex;align-items:center;gap:10px}
+.copy-heading h2{font-size:19px;margin:0}
+.copy-hint,.copy-status,.copy-audience,.copy-count,.copy-token-title{font-size:13px;color:var(--mute)}
+.copy-hint{margin:7px 0 0;line-height:1.7}
+.copy-columns{display:grid;grid-template-columns:minmax(0,1.05fr) minmax(315px,.95fr)}
+.copy-edit,.copy-display{min-width:0;padding:21px 25px 22px}
+.copy-edit{border-right:1px solid var(--line)}
+.copy-row{justify-content:space-between;min-height:34px;margin-bottom:13px}
+.copy-row label,.copy-row strong{color:var(--ink);font-size:15px;font-weight:600}
+#reviewTexts .link{font-size:13px;gap:6px;color:var(--blue);padding:4px 2px}
+#reviewTexts .link svg{width:15px;height:15px}
+.copy-edit #reviewText{
+ width:100%;resize:vertical;display:block;padding:15px 16px;min-height:220px;height:250px;
+ font:inherit;line-height:1.9;border:1px solid var(--line);border-radius:12px;
+ background:var(--inset);color:var(--ink);overflow-wrap:anywhere;
+}
+.copy-edit #reviewText:focus{outline:3px solid #4979f51c;border-color:var(--blue);background:var(--paper)}
+.copy-edit #reviewText[aria-invalid=true]{border-color:#dc5362}
+.copy-counter{justify-content:flex-end;align-items:start;margin:7px 1px 19px}
+.copy-count{flex:none;margin:0;font-variant-numeric:tabular-nums;font-size:12px}
+.copy-invalid{margin-right:auto;color:#c13a4b;font-size:13px;overflow-wrap:anywhere}
+.copy-token-title{margin-bottom:9px}
+.copy-tokens{display:flex;flex-wrap:wrap;gap:7px}
+#reviewTexts .copy-tokens button{
+ background:var(--soft);color:var(--blue);border:1px solid transparent;
+ padding:4px 10px;border-radius:7px;font-size:13px;line-height:1.65
+}
+#reviewTexts .copy-tokens button:hover{border-color:var(--blue)}
+.copy-actions-link{margin-top:18px}
+.copy-display{display:flex;flex-direction:column}
+.copy-row select{font-size:13px;padding:6px 9px;min-width:103px}
+.copy-chat{
+ background:linear-gradient(165deg,#ebf2ff 0%,#f1f6fc 65%,#e9f0fa 100%);
+ border:1px solid #e2ebfa;border-radius:14px;flex:1;min-height:322px;padding:20px;
+}
+.copy-bot{gap:9px;margin-bottom:11px;font-size:13px}
+.copy-bot img{height:32px;width:32px;border-radius:10px}
+.copy-bot span{font-size:11px;line-height:1.4;color:var(--blue);background:#d9e8ff;border-radius:5px;padding:2px 6px}
+.copy-bubble{
+ width:fit-content;max-width:100%;padding:15px 16px;border-radius:4px 15px 15px;
+ background:var(--paper);box-shadow:0 3px 10px #17335708;color:var(--ink);line-height:1.85;
+ white-space:pre-wrap;overflow-wrap:anywhere;font-size:14px
+}
+.copy-bubble::first-line{font-weight:650}
+.copy-bubble[aria-busy=true]{opacity:.74}
+.copy-mention{color:var(--blue);font-weight:600}
+.copy-audience{justify-content:space-between;flex-wrap:wrap;gap:8px;font-size:12px;margin-top:13px}
+.copy-debug{gap:6px;cursor:pointer}
+.copy-debug input{margin:0;accent-color:var(--blue)}
+.copy-tools{padding:16px 25px;border-top:1px solid var(--line);flex-wrap:wrap}
+.copy-status{margin-right:auto}
+.copy-tools button{font-size:13px}
+.copy-conflict,.review-error{margin:14px 18px;padding:12px 16px;background:var(--inset);border-radius:12px}
+.copy-conflict pre{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;color:var(--mute)}
+.copy-conflict button{margin-right:8px}
+.review-error{grid-column:1/-1;display:flex;align-items:center;justify-content:space-between;gap:12px}
+[data-theme=dark] .copy-chat{background:linear-gradient(150deg,#172d46,#101d2f);border-color:var(--line)}
+[data-theme=dark] .copy-bubble{background:#223550}
+[data-theme=dark] .copy-bot span{background:#274569}
+[data-theme=dark] .copy-invalid{color:#ffadb8}
+@media(max-width:1260px){
+ #reviewTexts{grid-template-columns:164px minmax(0,1fr);gap:12px}
+ .copy-edit,.copy-display,.copy-top,.copy-tools{padding-inline:17px}
+ .copy-chat{padding:14px}
+}
+@media(max-width:1120px){
+ #reviewTexts{grid-template-columns:minmax(0,1fr)}
+ .copy-scenes{display:none}
+ .copy-choose{display:block;width:100%;padding:10px 13px;font-weight:600}
+}
+@media(max-width:850px){
+ #tabs{grid-template-columns:repeat(6,minmax(0,1fr));gap:1px}
+ #tabs .text-templates-nav{position:relative}
+ #tabs .has-changes::after{position:absolute;top:6px;right:12%}
+}
+@media(max-width:750px){
+ .copy-columns{grid-template-columns:minmax(0,1fr)}
+ .copy-edit{border-right:0;padding-block:15px;border-bottom:1px solid var(--line)}
+ .copy-display{padding-block:14px}
+ .copy-edit #reviewText{height:202px;min-height:170px}
+ .copy-chat{min-height:0}
+ .copy-heading h2{font-size:17px}
+ .copy-top{padding-block:14px}
+ .copy-counter{margin-bottom:12px}
+ .copy-row{margin-bottom:8px}
+ .copy-actions-link{margin-top:10px}
+ .copy-tools{padding-block:13px;gap:7px}
+ .copy-status{width:100%;font-size:12px}
+ .copy-tools button{flex:auto;padding-inline:8px}
+}
+@media(max-width:420px){
+ #tabs button{font-size:11px}
+ #reviewTexts .copy-tokens button{padding-inline:7px}
+ .copy-top,.copy-edit,.copy-display,.copy-tools{padding-inline:13px}
+ .copy-chat{padding:12px}
+ .copy-bubble{font-size:13px;padding:11px 12px}
+}
+@media(max-width:365px){
+ #tabs button{font-size:10px}
+ #tabs button[aria-label="通用模板库"]{letter-spacing:-.9px}
+}

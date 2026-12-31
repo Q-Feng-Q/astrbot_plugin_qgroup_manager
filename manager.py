@@ -5,7 +5,7 @@ import time
 from contextlib import closing
 
 from . import operations as ops
-from . import resources
+from . import resources, review_texts
 from .approvals import DECISIONS, LABELS, Approvals
 from .names import Choices, matches
 from .onebot import OneBot
@@ -17,7 +17,7 @@ HELP = (
     "状态｜群规｜查成员 @群友｜改名片 @群友 新名片｜改自己名片 名片｜申请头衔 头衔\n"
     "禁言 @群友 10分钟｜禁言 10分钟 @群友｜解禁 @群友\n"
     "全群禁言 维护｜解除全群禁言 恢复（理由也可选刷屏、活动）\n"
-    "批准 编号｜拒绝 编号｜忽略 编号\n踢出、拉黑、设管理员、取消管理员 + 成员 + 理由｜设置头衔 成员 头衔\n改群名｜发公告｜提醒全体｜群信息｜群文件｜群公告｜群精华\n点赞｜戳一戳｜自禁 时长｜发言榜｜我的统计\n群聊统计 总/日/周/月/年｜开启群聊统计｜关闭群聊统计（群主或管理员）\n引用原消息：撤回、设精华、取消精华｜批量撤回 群友 条数\n投票禁言｜赞同｜反对｜申诉｜管理日报｜不活跃成员｜清理不活跃\n上传群文件｜删除群文件｜改群头像｜发图片公告"
+    "群消息复核：违规 编号｜正常 编号｜忽略 编号\n其他审核：批准 编号｜拒绝 编号｜忽略 编号\n踢出、拉黑、设管理员、取消管理员 + 成员 + 理由｜设置头衔 成员 头衔\n改群名｜发公告｜提醒全体｜群信息｜群文件｜群公告｜群精华\n点赞｜戳一戳｜自禁 时长｜发言榜｜我的统计\n群聊统计 总/日/周/月/年｜开启群聊统计｜关闭群聊统计（群主或管理员）\n引用原消息：撤回、设精华、取消精华｜批量撤回 群友 条数\n投票禁言｜赞同｜反对｜申诉｜管理日报｜不活跃成员｜清理不活跃\n上传群文件｜删除群文件｜改群头像｜发图片公告"
 )
 
 
@@ -389,9 +389,12 @@ class Manager:
                         gid,
                         task_id,
                         "risk",
-                        f"申请人 QQ {actor} · " + f"{LABELS[op]}（{args[1]}）",
+                        dict(
+                            QQ=str(actor),
+                            操作内容=review_texts.field(f"{LABELS[op]}（{args[1]}）"),
+                        ),
                         op,
-                        public_body=f"申请人 QQ {actor} · {LABELS[op]}（{args[1]}）",
+                        public_body=dict(操作内容=f"{LABELS[op]}，请核对原指令"),
                     )
                     return None
                 return finish(
@@ -504,9 +507,7 @@ class Manager:
             ):
                 return finish("protected", "reject", "blocked", "不能操作机器人或自己")
             try:
-                if op == "selfmute":
-                    allowed = await api.rank(actor) == 1 and await api.rank(bot) >= 2
-                elif op == "selfcard":
+                if op in ("selfmute", "selfcard"):
                     allowed = await api.rank(actor) == 1 and await api.rank(bot) >= 2
                 elif op in ops.MEMBER:
                     allowed = await ops.authorized(api, op, actor, bot, target)
@@ -696,9 +697,13 @@ class Manager:
                         gid,
                         task_id,
                         "risk",
-                        f"申请人 QQ {actor} · " + description,
+                        dict(
+                            QQ=str(actor), 操作内容=review_texts.field(description, 330)
+                        ),
                         op,
-                        public_body=f"申请人 QQ {actor} · {ops.RISK[op]} {target or ''} · 请另一位管理员核对原指令再操作。",
+                        public_body=dict(
+                            操作内容=f"{ops.RISK[op]} {target or ''} · 请核对原指令"
+                        ),
                     )
                     return None
                 return finish(

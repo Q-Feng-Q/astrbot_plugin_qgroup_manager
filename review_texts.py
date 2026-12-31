@@ -1,0 +1,449 @@
+"""全局审核文案。模板只替换白名单字段，不保存真实通知、审核凭据或示例数据。"""
+
+import re
+import sqlite3
+import unicodedata
+from dataclasses import dataclass
+
+from .delivery import tag_message
+
+TOKEN = re.compile(r"\{([^{}\n]+)\}")
+UNSAFE = re.compile(
+    r"[\x00-\x09\x0b-\x1f\x7f-\x9f\u200b-\u200f\u2028-\u202e\u2066-\u2069\ufeff]"
+)
+PRIVATE = re.compile(
+    r"(?i)cookie|bearer|token|password|密钥|验证码|密码|口令|api[_ -]?key|"
+    r"sk-[a-z0-9_-]{12,}|eyJ[\w-]+\.[\w-]+\.[\w-]+|-----BEGIN .*? KEY"
+)
+MAX_LENGTH = 420
+HISTORY = 20
+
+
+@dataclass(frozen=True)
+class Scene:
+    name: str
+    category: str
+    text: str
+    extra: tuple[str, ...] = ()
+    required: tuple[str, ...] = ()
+
+    @property
+    def variables(self):
+        return list(dict.fromkeys((*TOKEN.findall(self.text), *self.extra)))
+
+
+TASK = "待审核通知"
+NOTICE = "结果与提醒"
+MEMBER = ("昵称", "群号", "机器人")
+SCENES = {
+    "join": Scene(
+        "入群申请",
+        TASK,
+        "【入群审核】\n申请人　{昵称}（QQ {QQ}）\nQQ 等级　{等级}\n入群申请　{申请内容}\n\n{原因}",
+        ("申请次数", "群号", "机器人"),
+    ),
+    "message": Scene(
+        "群消息复核",
+        TASK,
+        "【群消息复核】\n发言人　{提及}（QQ {QQ}）\n消息　{消息摘要}\n原因　{原因}\n\n{处理说明}",
+        MEMBER,
+    ),
+    "appeal": Scene(
+        "成员申诉",
+        TASK,
+        "【成员申诉】\n申诉人　{提及}（QQ {QQ}）\n申诉理由　{申诉理由}\n请管理员复核处罚记录。",
+        MEMBER,
+    ),
+    "card": Scene(
+        "群名片修改",
+        TASK,
+        "【群名片审核】\n申请人　{提及}（QQ {QQ}）\n目标成员　QQ {目标QQ}\n新名片　{新名片}\n请确认是否允许修改。",
+        MEMBER,
+    ),
+    "command": Scene(
+        "管理指令",
+        TASK,
+        "【指令复核】\n发起人　{提及}（QQ {QQ}）\n{指令内容}\n批准后只提示正确写法，不执行操作。",
+        MEMBER,
+    ),
+    "risk": Scene(
+        "高风险操作",
+        TASK,
+        "【操作审批】\n发起人　{提及}（QQ {QQ}）\n操作　{操作内容}\n请另一位管理员核实后决定。",
+        MEMBER,
+    ),
+    "friend": Scene(
+        "好友申请",
+        TASK,
+        "【好友申请】\n申请人　QQ {QQ}\n申请内容　{申请内容}\n请管理员决定是否添加好友。",
+        ("机器人",),
+    ),
+    "response": Scene(
+        "审核操作反馈", NOTICE, "{处理结果}", ("任务", "群号", "机器人"), ("处理结果",)
+    ),
+    "join_result": Scene(
+        "入群审核结果",
+        NOTICE,
+        "【入群审核结果】\n申请人　QQ {QQ}\n{审核结果} · {审核方式}\n{审核依据}",
+        ("群号", "机器人"),
+    ),
+    "reminder": Scene(
+        "审核到期提醒",
+        NOTICE,
+        "【审核即将到期】\n{任务}　{编号}\n北京时间 {到期时间} 到期。请引用原通知回复{选项}。\n超时不会自动执行。",
+        ("群号", "机器人"),
+        ("编号", "到期时间"),
+    ),
+    "role_watch": Scene(
+        "机器人权限异常",
+        NOTICE,
+        "【机器人权限异常】\n机器人　{机器人}\n{异常说明}",
+        ("群号",),
+    ),
+    "alert": Scene(
+        "处罚暂停",
+        NOTICE,
+        "【处罚暂停】\n已达到每分钟处罚上限，暂停禁言和撤回 {暂停分钟} 分钟。\n请管理员核对近期记录。",
+        ("群号", "机器人"),
+    ),
+    "actions": Scene(
+        "通用回复提示",
+        "通用设置",
+        "{有效期}内引用回复{选项}\n或发送 {指令}",
+        required=("有效期", "选项", "指令"),
+    ),
+}
+
+CHOICES = {
+    "message": ("违规", "正常", "忽略"),
+    "join": ("通过", "拒绝", "忽略"),
+    "appeal": ("处理申诉",),
+    "card": ("批准", "拒绝", "忽略"),
+    "risk": ("批准", "拒绝", "忽略"),
+    "command": ("批准", "拒绝", "忽略"),
+}
+
+
+def choices(kind, blocked=False):
+    return ("拒绝", "忽略") if blocked and kind == "join" else CHOICES[kind]
+
+
+def choice_text(kind, blocked=False):
+    return "、".join(f"「{v}」" for v in choices(kind, blocked))
+
+
+def field(value, limit=64):
+    """动态值不能创建换行、消息段、模板变量或真实提及。"""
+    text = " ".join(str(value or "").split())
+    text = UNSAFE.sub("", text)
+    if PRIVATE.search(unicodedata.normalize("NFKC", text)):
+        return "已隐藏敏感信息"
+    text = re.sub(r"(?i)\[CQ:[^\]]*\]", "（非文字）", text)
+    text = text.translate(str.maketrans({"[": "［", "]": "］", "@": "＠"}))
+    return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
+def snippet(value, limit=160, *, empty="未填写"):
+    """保留申请说明和普通文字，避免把联系方式和推广链接再次发到群里。"""
+    if not isinstance(value, str) or not value.strip():
+        return empty
+    # 给截断边界的联系方式留出识别空间，避免在超长消息上重复匹配。
+    text = field(value, limit + 160)
+    text = re.sub(
+        r"(?i)(?:https?://|www\.|mqqapi://)[^\s，。；]+", "（链接已隐藏）", text
+    )
+    text = re.sub(r"[\w.+-]+＠[\w.-]+\.[\w-]+", "（邮箱已隐藏）", text)
+    text = re.sub(r"\d(?:[ -]?\d){4,}", "（数字已隐藏）", text)
+    return field(text, limit) or empty
+
+
+def validate(kind, value):
+    if not isinstance(kind, str) or kind not in SCENES:
+        raise ValueError("未知审核场景")
+    if not isinstance(value, str):
+        raise ValueError("请填写文案")
+    value = value.replace("\r\n", "\n").strip()
+    if not value or len(value) > MAX_LENGTH or value.count("\n") > 15:
+        raise ValueError(f"请填写 1 至 {MAX_LENGTH} 个字，最多 16 行")
+    if UNSAFE.search(value) or re.search(r"(?i)\[CQ:", value):
+        raise ValueError("文案不能包含控制字符或 CQ 码，请使用变量插入提及")
+    try:
+        value.encode("utf-8")
+    except UnicodeError as exc:
+        raise ValueError("文案含有无效字符") from exc
+    rest = TOKEN.sub("", value)
+    if "{" in rest or "}" in rest:
+        raise ValueError("请检查变量的花括号是否完整")
+    spec = SCENES[kind]
+    tokens = TOKEN.findall(value)
+    for name in tokens:
+        if name not in spec.variables:
+            raise ValueError("含有本场景不支持的变量，请点击下方变量插入")
+    if len(tokens) > 22 or tokens.count("提及") > 1:
+        raise ValueError("每条最多使用 22 个变量，只能提及同一人一次")
+    for name in spec.required:
+        if tokens.count(name) != 1:
+            raise ValueError(f"请保留一个 {{{name}}}")
+    if kind == "message" and "提及" not in tokens:
+        raise ValueError("请保留 {提及}，用于在本群提醒发言人")
+    if kind in CHOICES and not {"QQ", "提及"}.intersection(tokens):
+        raise ValueError("请保留 {QQ} 或 {提及} 以识别当事人")
+    if kind == "friend" and "QQ" not in tokens:
+        raise ValueError("请保留 {QQ} 以识别申请人")
+    return value
+
+
+def _fill(template, values):
+    # 只扫描模板一次。申请人提交的字面量 {QQ} 等原样显示。
+    return TOKEN.sub(lambda m: str(values[m[1]]), template)
+
+
+def render(kind, templates, gid, dest, key, values, *, bot, blocked=False):
+    """服务端实发与预览共用。仅在来源群为已入群成员生成一个真实 at。"""
+    local = dest == -gid and gid > 0
+    data = dict(values, 群号=str(gid), 机器人=str(bot))
+    uid = str(data.get("QQ", ""))
+    name = str(data.get("昵称") or "")
+    data["昵称"] = name or "未获取"
+    template = templates.get(kind, SCENES[kind].text)
+    mention = (
+        local
+        and "{提及}" in template
+        and kind in ("message", "card", "command", "risk", "appeal")
+    )
+    if mention and not re.fullmatch(r"[1-9]\d{4,11}", uid):
+        raise ValueError("待提及的成员无效")
+    data["提及"] = name or ("该成员" if "{QQ}" in template else f"QQ {uid}")
+    if not mention and "{QQ}" not in template and name:
+        data["提及"] = f"{name}（QQ {uid}）"
+    if kind in CHOICES:
+        options = choices(kind, blocked)
+        prefix = "@机器人 " if dest < 0 else ""
+        hints = dict(
+            有效期="24 小时" if kind == "appeal" else "15 分钟",
+            选项=choice_text(kind, blocked),
+            指令=f"{prefix}{options[0]} {key}",
+        )
+        footer = _fill(templates.get("actions", SCENES["actions"].text), hints)
+    elif kind == "friend":
+        footer = f"15 分钟内回复 同意好友 {key} 或 拒绝好友 {key}"
+    else:
+        footer = ""
+    # 群号和回执编号由机器人写入，不能被申请正文替换。
+    header = (
+        f"来源群 {gid}\n"
+        if gid and not local and kind != "response" and "{群号}" not in template
+        else ""
+    )
+    before, at, after = template.partition("{提及}") if mention else (template, "", "")
+    left = header + _fill(before, data)
+    right = _fill(after, data) if at else ""
+    suffix = "\n\n" + footer if footer else ""
+    if not at:
+        return left.rstrip() + suffix
+    out = []
+    if left:
+        out.append({"type": "text", "data": {"text": left}})
+    out.append({"type": "at", "data": {"qq": uid}})
+    if right or suffix:
+        out.append({"type": "text", "data": {"text": right + suffix}})
+    return out
+
+
+def migrate(db):
+    db.execute("""CREATE TABLE IF NOT EXISTS review_templates(
+        kind TEXT NOT NULL, rev INTEGER NOT NULL, body TEXT,
+        PRIMARY KEY(kind,rev))""")
+
+
+def latest(db):
+    rows = db.execute("""SELECT kind,rev,body FROM review_templates AS r
+        WHERE rev=(SELECT max(rev) FROM review_templates WHERE kind=r.kind)""")
+    result = {}
+    for kind, rev, body in rows:
+        if kind not in SCENES:
+            continue
+        try:
+            value = validate(kind, body) if body is not None else SCENES[kind].text
+        except ValueError:
+            value = SCENES[kind].text
+        result[kind] = (rev, value)
+    return result
+
+
+def active(store):
+    if store is None:
+        return {}
+    with store.db() as db:
+        return {kind: value for kind, (_, value) in latest(db).items()}
+
+
+def catalog(rows):
+    items = []
+    for kind, spec in SCENES.items():
+        rev, value = rows.get(kind, (0, spec.text))
+        items.append(
+            dict(
+                kind=kind,
+                title=spec.name,
+                category=spec.category,
+                default=spec.text,
+                text=value,
+                rev=rev,
+                variables=spec.variables,
+            )
+        )
+    return dict(items=items, limit=MAX_LENGTH)
+
+
+def save(store, changes):
+    if not isinstance(changes, dict) or not changes:
+        raise ValueError("没有要保存的文案")
+    with store.db() as db:
+        db.execute("BEGIN IMMEDIATE")
+        rows = latest(db)
+        validated = {}
+        for kind, patch in changes.items():
+            if (
+                kind not in SCENES
+                or not isinstance(patch, dict)
+                or set(patch) != {"text", "rev"}
+            ):
+                raise ValueError("文案修改格式无效")
+            rev, _ = rows.get(kind, (0, SCENES[kind].text))
+            if type(patch["rev"]) is not int or patch["rev"] != rev:
+                return {
+                    "error": SCENES[kind].name + "已被其他页面修改，请先核对最新文案",
+                    "code": "conflict",
+                    "kind": kind,
+                    "latest": catalog(rows),
+                }
+            try:
+                value = validate(kind, patch["text"])
+            except ValueError as exc:
+                return {"error": f"{SCENES[kind].name} · {exc}", "kind": kind}
+            validated[kind] = (rev, value)
+        for kind, (rev, value) in validated.items():
+            # 追加版本，保留原文作为备份。恢复默认后跟随内置文案升级。
+            db.execute(
+                "INSERT INTO review_templates VALUES(?,?,?)",
+                (kind, rev + 1, None if value == SCENES[kind].text else value),
+            )
+            db.execute(
+                "DELETE FROM review_templates WHERE kind=? AND rev<=?",
+                (kind, rev + 1 - HISTORY),
+            )
+        return catalog(latest(db))
+
+
+SAMPLES = {
+    "join": dict(
+        昵称="山茶",
+        QQ="10002345",
+        等级="32 级",
+        申请内容="朋友推荐，想一起交流游戏攻略。",
+        申请次数="1",
+        原因="硬规则和模型均未匹配，我无法自主判断。请管理员审核。",
+    ),
+    "message": dict(
+        昵称="小林",
+        QQ="10003678",
+        消息摘要="有人一起交流游戏道具交易规则吗？",
+        原因="模型未匹配到明确规则，我无法自主判断是否违规。",
+        处理说明="确认违规后尝试撤回原消息，达到处罚条件时按群规禁言。",
+    ),
+    "appeal": dict(昵称="小林", QQ="10003678", 申诉理由="讨论攻略时误触发了刷屏规则。"),
+    "card": dict(昵称="山茶", QQ="10002345", 目标QQ="10002345", 新名片="山茶 · 新人"),
+    "command": dict(
+        昵称="小林", QQ="10003678", 指令内容="未识别的动词「暂停」 · 建议使用「禁言」"
+    ),
+    "risk": dict(昵称="山茶", QQ="10002345", 操作内容="全群禁言 10 分钟"),
+    "friend": dict(QQ="10002345", 申请内容="你好，我是群里的山茶。"),
+    "response": dict(
+        任务="群消息复核", 处理结果="你不能复核自己发出的消息。请其他管理员或群主处理。"
+    ),
+    "join_result": dict(
+        QQ="10002345",
+        审核结果="已通过入群",
+        审核方式="人工复核",
+        审核依据="硬规则未匹配",
+    ),
+    "reminder": dict(
+        任务="入群申请",
+        编号="a12bc345de67",
+        到期时间="18:30:00",
+        选项=choice_text("join"),
+    ),
+    "role_watch": dict(异常说明="当前是普通成员，无法执行禁言等管理操作。"),
+    "alert": dict(暂停分钟="5"),
+}
+
+
+def preview(body):
+    kind = body.get("kind")
+    target = body.get("target", "current")
+    if (
+        not isinstance(kind, str)
+        or kind not in SCENES
+        or target not in ("current", "custom", "private")
+    ):
+        raise ValueError("请选择有效的场景和预览位置")
+    if kind == "actions":
+        body = {**body, "actions": body.get("text"), "text": SCENES["message"].text}
+        kind = "message"
+    values = SAMPLES[kind].copy()
+    if kind == "friend":
+        target = "private"
+    elif target == "current":
+        values.update(PUBLIC_SAMPLES.get(kind, {}))
+    templates = {kind: validate(kind, body.get("text"))}
+    if kind in CHOICES:
+        templates["actions"] = validate(
+            "actions", body.get("actions", SCENES["actions"].text)
+        )
+    msg = render(
+        kind,
+        templates,
+        0 if kind == "friend" else 123456,
+        {"current": -123456, "custom": -654321, "private": 223344}[target],
+        "a12bc345de67",
+        values,
+        bot=10001234,
+    )
+    if body.get("debug") is True and kind != "friend":
+        msg = tag_message(msg)
+    if isinstance(msg, str):
+        msg = [{"type": "text", "data": {"text": msg}}]
+    return dict(
+        parts=[
+            dict(mention=True, text="@" + values["昵称"])
+            if p["type"] == "at"
+            else dict(mention=False, text=p["data"]["text"])
+            for p in msg
+        ]
+    )
+
+
+PUBLIC_SAMPLES = {
+    "appeal": {"申诉理由": "已隐藏，请私下核实"},
+    "card": {"新名片": "请核对原申请"},
+    "risk": {"操作内容": "全群禁言，请核对原指令"},
+    "command": {"指令内容": "请核对原指令"},
+    "join_result": {"审核依据": ""},
+}
+
+
+def panel_action(store, body):
+    if body.get("scope") != "*":
+        return {"error": "审核文案统一在全局设置"}
+    try:
+        if body["action"] == "review_templates":
+            with store.db() as db:
+                return catalog(latest(db))
+        if body["action"] == "review_template_preview":
+            return preview(body)
+        return save(store, body.get("changes"))
+    except ValueError as exc:
+        return {"error": str(exc)}
+    except sqlite3.Error:
+        return {"error": "暂时无法访问审核文案，请稍后重试"}

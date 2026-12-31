@@ -78,6 +78,8 @@ def exercise(folder):
                     "runtime.js",
                     "health.js",
                     "runtime.css",
+                    "review-texts.js",
+                    "review-texts.css",
                     "logo.png",
                 ):
                     route.fulfill(path=str(root / "views" / "manager" / filename))
@@ -124,20 +126,83 @@ def exercise(folder):
                         width,
                     )
                     assert page.evaluate("""() => Array.from(document.querySelectorAll(
-                        '.config-card,.mini-rule,#categories,.segments,.option-row,.catalog-grid,.heading,#tabs,dialog[open],.quote-body,.catalog-title,.pack-editor,.part-row,.model-access,.access-target,.access-body'
+                        '.config-card,.mini-rule,#categories,.segments,.option-row,.catalog-grid,.heading,#tabs,dialog[open],.quote-body,.catalog-title,.pack-editor,.part-row,.model-access,.access-target,.access-body,.copy-main,.copy-edit,.copy-bubble,.copy-tools,.copy-scenes'
                     )).every(el=>el.scrollWidth<=el.clientWidth+1)"""), (
                         label,
                         width,
                         page.evaluate("""() => Array.from(document.querySelectorAll(
-                        '.config-card,.mini-rule,#categories,.segments,.option-row,.catalog-grid,.heading,#tabs,dialog[open],.quote-body,.catalog-title,.pack-editor,.part-row,.model-access,.access-target,.access-body'
+                        '.config-card,.mini-rule,#categories,.segments,.option-row,.catalog-grid,.heading,#tabs,dialog[open],.quote-body,.catalog-title,.pack-editor,.part-row,.model-access,.access-target,.access-body,.copy-main,.copy-edit,.copy-bubble,.copy-tools,.copy-scenes'
                     )).filter(el=>el.scrollWidth>el.clientWidth+1).map(el=>[el.className,el.id,el.scrollWidth,el.clientWidth])"""),
                     )
                     if width in (1440, 385):
                         capture(f"{label}-{width}")
                 page.set_viewport_size({"width": 1440, "height": 920})
 
-            assert page.locator("#tabs button").count() == 5
+            assert page.locator("#tabs button").count() == 6
             assert page.get_by_text("配置备份与版本恢复").count() == 0
+            # 全局文案可在没有托管群的情况下设置，预览不会向外发消息。
+            press("审核文案", page.locator("#tabs"))
+            copy = page.locator("#reviewTexts")
+            area = copy.locator("#reviewText")
+            bubble = copy.locator("#copyBubble")
+            bubble.filter(has_text="我无法自主判断").wait_for()
+            assert page.locator("#scope").is_hidden()
+            assert copy.locator(".copy-scenes button").count() == 13
+            assert "32 级" in bubble.inner_text() and "山茶" in bubble.inner_text()
+            sizes("copy-join")
+            press("群消息复核", copy)
+            copy.locator(".copy-mention").wait_for()
+            assert "违规" in bubble.inner_text() and "正常" in bubble.inner_text()
+            assert "批准" not in bubble.inner_text()
+            sizes("copy-message")
+            copy.get_by_label("预览接收位置").select_option("private")
+            bubble.filter(has_text="来源群").wait_for()
+            assert not copy.locator(".copy-mention").count()
+            assert "@机器人" not in bubble.inner_text()
+            copy.get_by_label("预览调试标记").check()
+            bubble.filter(has_text="【Q群管理工具】").wait_for()
+            capture("copy-private")
+            page.evaluate("document.documentElement.setAttribute('data-theme','dark')")
+            capture("copy-dark")
+            page.evaluate("document.documentElement.removeAttribute('data-theme')")
+            copy.get_by_label("预览调试标记").uncheck()
+            copy.get_by_label("预览接收位置").select_option("current")
+            press("入群申请", copy)
+            base_text = area.input_value()
+            area.fill("测试 {无效变量}")
+            copy.locator(".copy-invalid", has_text="不支持").wait_for()
+            assert copy.locator("#saveReviewTexts").is_disabled()
+            area.fill("【群主请核对】\n{QQ} ")
+            press("{昵称}", copy)
+            bubble.filter(has_text="请核对").wait_for()
+            assert "山茶" in bubble.inner_text()
+            assert page.locator("#tabs .has-changes").count() == 1
+            press("群消息复核", copy)
+            press("编辑通用回复提示", copy)
+            area.fill("请在{有效期}内回复{选项}\n也可以发 {指令}")
+            bubble.filter(has_text="也可以发").wait_for()
+            press("通用模板库", page.locator("#tabs"))
+            press("审核文案", page.locator("#tabs"))
+            bubble.filter(has_text="也可以发").wait_for()
+            press("保存全局文案", copy)
+            press("确认保存", page.locator("dialog[open]"))
+            copy.locator(".copy-status", has_text="全局生效").wait_for()
+            press("入群申请", copy)
+            bubble.filter(has_text="请核对").wait_for()
+            assert "也可以发" in bubble.inner_text()
+            page.reload()
+            page.locator("#tabs button").first.wait_for()
+            press("审核文案", page.locator("#tabs"))
+            bubble.filter(has_text="群主请核对").wait_for()
+            press("恢复默认", copy)
+            assert area.input_value() == base_text
+            press("通用回复提示", copy)
+            press("恢复默认", copy)
+            press("保存全局文案", copy)
+            press("确认保存", page.locator("dialog[open]"))
+            copy.locator(".copy-status", has_text="全局生效").wait_for()
+            assert not copy.locator('.copy-scenes button[data-state="已修改"]').count()
+            print("全局文案默认值、变量、分会话预览、草稿、保存及恢复检查通过")
             press("通用模板库", page.locator("#tabs"))
             assert page.locator("#scope").is_hidden()
             assert (

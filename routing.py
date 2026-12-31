@@ -5,14 +5,41 @@ import re
 import secrets
 import time
 
-from .delivery import destinations
+from . import review_texts
+from .delivery import destinations, message_change
 from .monitor import ReminderLog
 from .onebot import OneBot
 from .operations import safe
 from .policy import group_allowed, model_authorized, resolve
 from .rules import actor_rule
 
+# 过期后只保留一小时的会话关联以说明失败原因，绝不延长处理权限。
+EXPIRED_RECEIPT_TTL = 3600
+ACCESS_ERRORS = {
+    "blacklist": "你在来源群的操作黑名单中，无法审核。请联系群主核对权限。",
+    "outside_allowlist": "来源群限制了操作人白名单，你的 QQ 未在名单中。",
+    "invalid_list": "操作人名单格式有误，审核已暂停。请检查插件中的权限名单。",
+}
+POLICY_ERRORS = {
+    "emergency": "已开启全局急停，请先在「运行设置」恢复运行。",
+    "disabled": "该机器人已关闭来源群的管理，不能处理旧通知。",
+    "conflict": "来源群的管理机器人存在冲突，请在「群聊管理」核对。",
+    "invalid": "管理范围或权限配置格式有误，请先检查运行设置。",
+}
+
+
+def policy_issue(config, bot, gid, op):
+    state = resolve(config, bot, gid, op)
+    if not state.enabled:
+        return POLICY_ERRORS.get(state.reason, "该群的管理操作已停用。")
+    if state.simulate:
+        return "当前为模拟运行，不能执行审核。请检查全局模式和本群的模拟设置。"
+    return ""
+
+
 DECISIONS = {
+    "违规": "pass",
+    "正常": "reject",
     "批准": "pass",
     "通过": "pass",
     "同意": "pass",
@@ -35,36 +62,36 @@ def receipt(args):
     )
 
 
-def review_text(kind, gid, dest, key, body, public_body=None):
-    """同群默认只显示安全摘要，私聊或指定审核群可查看复核详情。"""
-    if kind in ("reminder", "role_watch"):
-        title = "审核即将到期" if kind == "reminder" else "机器人权限异常"
-        return f"【{title}】来源群 {gid}\n{safe(body, 420)}"
-    if kind == "alert":
-        return "【处罚暂停】" + safe(body, 420)
-    local = dest == -gid
-    detail = (public_body or "请群主或管理员核对原请求。") if local else body
-    title = {
-        "join": "入群审核",
-        "join_result": "入群审核结果",
-        "appeal": "申诉复核",
-        "risk": "操作审批",
-        "message": "群消息复核",
-        "command": "指令复核",
-        "card": "名片审核",
-    }[kind]
-    source = "" if local else f"来源群 {gid}\n"
-    message = f"【{title}】{source}{safe(detail, 520)}"
-    if kind == "join_result":
-        return message
-    prefix = "@机器人 " if dest < 0 else ""
-    if kind == "appeal":
-        command, hint = "处理申诉", "24 小时内复核，不自动解除处罚"
-        quote = "「处理申诉」"
-    else:
-        command, hint = "批准", "15 分钟内有效，可将批准换成拒绝或忽略"
-        quote = "「批准」「拒绝」或「忽略」"
-    return f"{message}\n{prefix}{command} {key}\n{hint}\n可直接引用本条回复{quote}"
+def review_text(
+    kind,
+    gid,
+    dest,
+    key,
+    body,
+    public_body=None,
+    *,
+    bot=0,
+    templates=None,
+    blocked=False,
+):
+    """只允许审核目的会话使用对应的字段，旧式文本参数仍按本群摘要投递。"""
+    if isinstance(body, str):
+        detail = (public_body or "请群主或管理员核对原请求。") if dest == -gid else body
+        title = review_texts.SCENES[kind].name
+        return review_texts.render(
+            kind,
+            {**(templates or {}), kind: "【" + title + "】\n{正文}"},
+            gid,
+            dest,
+            key,
+            {"正文": safe(detail, 520)},
+            bot=bot,
+            blocked=blocked,
+        )
+    fields = body if dest != -gid else {**body, **(public_body or {})}
+    return review_texts.render(
+        kind, templates or {}, gid, dest, key, fields, bot=bot, blocked=blocked
+    )
 
 
 class Router:
@@ -94,7 +121,12 @@ class Router:
         with self.store.db() as db:
             row = db.execute(
                 "SELECT ticket FROM review_quotes WHERE bot=? AND dest=? AND mid=? AND expires>?",
-                (bot, -chat if chat else actor, str(replies[0]), int(time.time())),
+                (
+                    bot,
+                    -chat if chat else actor,
+                    str(replies[0]),
+                    int(time.time()) - EXPIRED_RECEIPT_TTL,
+                ),
             ).fetchone()
         return [word, row[0]] if row and row[0] else None
 
@@ -150,8 +182,13 @@ class Router:
                         None,
                     )
         with self.store.db() as db:
-            db.execute("DELETE FROM routes WHERE expires<=?", (int(now),))
-            db.execute("DELETE FROM review_quotes WHERE expires<=?", (int(now),))
+            db.execute(
+                "DELETE FROM routes WHERE expires<=?", (int(now) - EXPIRED_RECEIPT_TTL,)
+            )
+            db.execute(
+                "DELETE FROM review_quotes WHERE expires<=?",
+                (int(now) - EXPIRED_RECEIPT_TTL,),
+            )
 
     async def command(self, call, bot, gid, actor, word, target, command, op, cfg):
         now = time.time()
@@ -169,9 +206,14 @@ class Router:
             gid,
             key,
             "command",
-            f"申请人 QQ {actor} · 未识别动词「{word}」 · 候选指令 {command} · 批准只返回标准写法，不执行操作",
+            dict(
+                QQ=str(actor),
+                指令内容=review_texts.field(
+                    f"未识别的动词「{word}」 · 建议使用「{command}」", 130
+                ),
+            ),
             op,
-            public_body=f"申请人 QQ {actor} · 请核对原指令，批准只返回标准写法。",
+            public_body={"指令内容": "请核对原指令。"},
         )
 
     def decide_command(self, bot, gid, actor, key, decision):
@@ -179,13 +221,14 @@ class Router:
         if not task or task[1:3] != (bot, gid) or task[0] + 900 <= time.time():
             return "指令已处理或已过期"
         _, _, _, requester, target, command, op, cfg = task
-        if (
-            actor in (requester, target)
-            or not self.permitted(bot, gid, op)
-            or not self.store.unchanged(f"{bot}:{gid}", cfg)
-            or actor_rule(self.p.config, bot, gid, requester)
-        ):
-            return "不能自批或配置已变化"
+        if actor in (requester, target):
+            return "你是指令发起人或目标成员，请其他管理员复核。"
+        if error := policy_issue(self.p.config, bot, gid, op):
+            return error
+        if actor_rule(self.p.config, bot, gid, requester):
+            return "指令发起人受到操作名单限制，不能执行。"
+        if not self.store.unchanged(f"{bot}:{gid}", cfg):
+            return "提交指令后群设置发生变化，请按最新规则重新提交指令。"
         self.commands.pop(key)
         self.p.manager.record(
             bot,
@@ -219,9 +262,9 @@ class Router:
             gid,
             key,
             "card",
-            f"申请人 QQ {actor} · 目标 QQ {target} · 新名片 {value}",
+            dict(QQ=str(actor), 目标QQ=str(target), 新名片=review_texts.field(value)),
             op,
-            public_body=f"申请人 QQ {actor} · 目标 QQ {target} · 请核对原名片修改请求。",
+            public_body={"新名片": "请核对原申请"},
         )
 
     async def decide_card(self, call, bot, gid, key, actor, decision, valid):
@@ -237,8 +280,12 @@ class Router:
                 and self.store.unchanged(f"{bot}:{gid}", cfg)
             )
 
-        if actor in (target, requester) or not guard():
-            return "不能自批或配置已更改"
+        if actor in (target, requester):
+            return "你是名片申请人或目标成员，请其他管理员复核。"
+        if error := policy_issue(self.p.config, bot, gid, op):
+            return error
+        if not guard():
+            return "提交名片申请后群设置发生变化，请重新提交名片申请。"
         self.cards.pop(key)
         self.p.manager.record(
             bot,
@@ -277,9 +324,8 @@ class Router:
         state,
         behavior=False,
         source="human",
+        speaker="",
     ):
-        from .semantics import excerpt
-
         if not cfg["message_human"] or not self.targets(bot, gid):
             return
         now = time.time()
@@ -319,15 +365,34 @@ class Router:
             "waiting",
             None,
         )
-        effect = "批准仅记录违规"
-        if cfg["punish"] and cfg["seconds"] <= state.limit:
-            effect = f"批准后按群规检查处罚门槛，基础禁言 {cfg['seconds']} 秒"
-            if cfg["recall"] and group_allowed(
-                self.p.config, f"{bot}:{gid}", "message_groups"
-            ):
-                effect += "，可能撤回原消息"
-        body = f"发言人 QQ {uid} · {label} · {effect} · 拒绝表示正常 · 摘要：{excerpt(text)[:160] or '已隐藏'}"
         scope = f"{bot}:{gid}"
+        effect = []
+        if not cfg["recall"]:
+            effect.append("保留原消息（未开启撤回）")
+        elif not group_allowed(self.p.config, scope, "message_groups"):
+            effect.append("保留原消息（未授权撤回）")
+        else:
+            effect.append("尝试撤回原消息")
+        if not cfg["punish"]:
+            effect.append("不自动禁言")
+        elif cfg["seconds"] > state.limit:
+            effect.append("禁言时长超过上限，不执行禁言")
+        else:
+            effect.append(f"达到处罚条件时禁言，基础时长 {cfg['seconds']} 秒")
+        reason = (
+            label
+            if behavior or source != "human"
+            else label.replace("LLM ", "模型") + "，我无法自主判断是否违规"
+        )
+        if behavior and label.startswith("固定规则"):
+            reason = f"命中{label}，需要管理员判断是否违规"
+        body = dict(
+            QQ=str(uid),
+            昵称=review_texts.field(speaker, 32),
+            消息摘要=review_texts.snippet(text, 120, empty="非文字消息"),
+            原因=reason,
+            处理说明="确认违规后，" + "，".join(effect) + "。",
+        )
         await self.push(
             call,
             bot,
@@ -336,57 +401,73 @@ class Router:
             "message",
             body,
             "mute",
-            public_body=f"发言人 QQ {uid} · 请核对原消息。{effect}，拒绝表示正常。",
             guard=lambda: (
                 key in self.flags
                 and self.flags[key][4] is not None
                 and time.time() < now + 900
-                and self.store.unchanged(scope, cfg)
+                and not message_change(self.store.config(scope), cfg)
                 and group_allowed(self.p.config, scope, "auto_groups")
                 and (behavior or model_authorized(self.p.config, scope))
             ),
         )
 
-    async def decide_message(self, call, bot, gid, key, actor, decision, valid):
+    async def decide_message(self, call, bot, gid, key, actor, decision, route_issue):
         item = self.flags.get(key)
         if not item or item[1:3] != (bot, gid):
-            return "消息已处理或已失效"
+            return "找不到这条消息的复核任务。插件重载后旧通知会失效，请核对原消息。"
         created, _, _, uid, mid, cfg, state, behavior, source = item
+        if mid is None:
+            return "已有管理员处理了这条消息，请勿重复审核。"
+        if actor == uid:
+            return "你不能复核自己发出的消息。请其他管理员或群主处理。"
         scope = f"{bot}:{gid}"
 
-        def guard():
-            return (
-                valid()
-                and time.time() < created + 900
-                and actor != uid
-                and group_allowed(self.p.config, scope, "auto_groups")
-                and (behavior or model_authorized(self.p.config, scope))
-                and self.store.unchanged(scope, cfg)
-                and resolve(self.p.config, bot, gid, "mute") == state
-                and self.permitted(bot, gid, "mute")
-            )
+        def issue():
+            if error := route_issue():
+                return error
+            if time.time() >= created + 900:
+                return "这条群消息复核已超过 15 分钟，请核对原消息。"
+            if error := policy_issue(self.p.config, bot, gid, "mute"):
+                return error
+            if not group_allowed(self.p.config, scope, "auto_groups"):
+                return "本群未授权自动操作，无法执行群消息复核。请检查「运行设置 → 本群授权」。"
+            if not behavior and not model_authorized(self.p.config, scope):
+                return "本群的模型判断授权已撤销，旧的模型复核任务已失效。"
+            if resolve(self.p.config, bot, gid, "mute") != state:
+                return "本群禁言时长上限已变化，请核对原消息后重新处理。"
+            changed = message_change(self.store.config(scope), cfg)
+            if changed:
+                return f"送审后，本群的{changed}已修改。旧通知已失效，请核对原消息后单独处理。"
+            return ""
 
-        if not guard():
-            return "审核权限不足或群配置已变化"
-        # 同一事件循环内先认领再等待协议调用，防止多人重复处罚。
-        self.flags[key] = (created, bot, gid, uid, None, cfg, state, behavior, source)
-        if mid is None:
-            return "消息已处理"
+        if error := issue():
+            return error
+        # 在等待协议前认领，同一通知即使发到多个接收位置也只执行一次。
+        claimed = (created, bot, gid, uid, None, cfg, state, behavior, source)
+        self.flags[key] = claimed
         result = "ignored" if decision == "ignore" else "dismissed"
+        recall = None
+        explanation = ""
         if decision == "pass":
-            result = await self.store.enforce(
+            result, recall, explanation = await self.store.enforce(
                 call,
                 self.p.config,
                 bot,
                 gid,
                 uid,
                 mid,
-                cfg,
+                self.store.config(scope),
                 state,
                 source,
-                guard,
+                lambda: not issue(),
                 approved=True,
             )
+            if result == "lookup_failed":
+                if error := issue():
+                    explanation = error
+                elif self.flags.get(key) is claimed:
+                    self.flags[key] = item
+                    explanation += "请核对群成员状态，在有效期内重新回复原通知。"
         self.p.manager.record(
             bot,
             gid,
@@ -400,20 +481,32 @@ class Router:
             result,
             None,
         )
-        return {
-            "ignored": "已忽略",
-            "dismissed": "已判定正常",
-            "success": "已确认违规并执行禁言",
-            "observed": "已记录违规，未执行处罚",
-            "counting": "已记录违规，未达到处罚门槛",
-            "warning": "已记录违规，未执行禁言",
-            "warning_cooldown": "已记录，提醒处于冷却期",
-            "limited": "已记录违规，触发处罚限流",
-            "protected": "已记录违规，成员受保护或机器人权限不足",
-            "blocked": "配置已变化，未执行",
-            "tripped": "已触发处罚熔断，本次未执行",
-            "paused": "处罚暂停中，本次未执行",
-        }.get(result, "处罚结果待核实，请查看审计记录")
+        if result == "blocked":
+            explanation = issue() or "执行时设置发生变化，已停止后续操作。"
+            if recall in ("success", "unknown"):
+                explanation = "撤回请求发出后审核条件发生变化，已停止禁言。"
+        if result == "observed" and cfg["punish"] and cfg["seconds"] > state.limit:
+            explanation = f"已确认违规，禁言时长超过 {state.limit} 秒上限，未执行禁言。"
+        reply = explanation or {
+            "ignored": "已忽略，保留原消息。",
+            "dismissed": "已判定正常，保留原消息。",
+            "success": "已确认违规并执行禁言。",
+            "observed": "已确认违规，未开启自动禁言。",
+            "counting": "已记录违规，未达到禁言门槛。",
+            "warning": "已记录违规，未执行禁言。",
+            "warning_cooldown": "已记录违规，提醒处于冷却期。",
+            "limited": "已触发处罚限流，没有重复处理。",
+            "tripped": "已达到本群每分钟处罚上限，暂停执行。",
+            "paused": "本群处罚暂停中，本次未执行。",
+            "unknown": "未能确认禁言结果，请核对群成员状态。",
+        }.get(result, "未能确认本次处理结果，请查看操作审计。")
+        return reply + {
+            "success": "已撤回原消息。",
+            "unknown": "未能确认撤回结果，请在 QQ 核对原消息。",
+            "unauthorized": "本群未授权「撤回与精华」，没有撤回原消息。",
+            "disabled": "本群未开启「撤回违规消息」，保留原消息。",
+            "paused": "本群处罚暂停中，未撤回原消息。",
+        }.get(recall, "")
 
     async def alert(self, call, bot, gid, minutes):
         await self.push(
@@ -422,7 +515,7 @@ class Router:
             gid,
             None,
             "alert",
-            f"群 {gid} 已达到一分钟内的处罚上限。暂停消息禁言和撤回 {minutes} 分钟，请检查近期命中记录。",
+            dict(暂停分钟=str(minutes)),
             "mute",
         )
 
@@ -441,6 +534,7 @@ class Router:
         only_dest=None,
         guard=None,
         public_body=None,
+        blocked=False,
     ):
         api = OneBot(call, gid, self.store, bot)
         ttl = 86400 if kind == "appeal" else 900
@@ -478,7 +572,28 @@ class Router:
         if only_dest is not None:
             dests.intersection_update({only_dest})
         with self.store.db() as db:
-            db.execute("DELETE FROM routes WHERE expires<=?", (int(time.time()),))
+            db.execute(
+                "DELETE FROM routes WHERE expires<=?",
+                (int(time.time()) - EXPIRED_RECEIPT_TTL,),
+            )
+
+        templates = review_texts.active(self.store)
+        # 非本群接收人看不到真实提及。仅在事件没有携带昵称、模板又需要它时查一次。
+        template = templates.get(kind, review_texts.SCENES[kind].text)
+        if (
+            isinstance(body, dict)
+            and "QQ" in body
+            and not body.get("昵称")
+            and ("{昵称}" in template or ("{提及}" in template and dests - {-gid}))
+        ):
+            try:
+                member, _ = await asyncio.wait_for(api.member(int(body["QQ"])), 3)
+                name = review_texts.field(
+                    member.get("card") or member.get("nickname"), 32
+                )
+                body = {**body, "昵称": name}
+            except Exception:
+                pass
 
         async def send(dest):
             try:
@@ -502,24 +617,33 @@ class Router:
                     or not self.store.unchanged(f"{bot}:{gid}", snapshot)
                 ):
                     return
-                message = review_text(kind, gid, dest, key, body, public_body)
+                message = review_text(
+                    kind,
+                    gid,
+                    dest,
+                    key,
+                    body,
+                    public_body,
+                    bot=bot,
+                    templates=templates,
+                    blocked=blocked,
+                )
+                params = {"message": message}
+                if isinstance(message, str):
+                    params["auto_escape"] = True
                 if dest < 0:
                     result = await api.call_private(
-                        "send_group_msg",
-                        group_id=-dest,
-                        message=message,
-                        auto_escape=True,
+                        "send_group_msg", group_id=-dest, **params
                     )
                 else:
                     result = await api.call_private(
-                        "send_private_msg",
-                        user_id=dest,
-                        message=message,
-                        auto_escape=True,
+                        "send_private_msg", user_id=dest, **params
                     )
                 if kind in ("alert", "join_result", "role_watch", "reminder"):
                     log(dest, "success")
                     return
+                if isinstance(result, dict) and isinstance(result.get("data"), dict):
+                    result = result["data"]
                 mid = result.get("message_id") if isinstance(result, dict) else None
                 with self.store.db() as db:
                     if mid is not None and re.fullmatch(
@@ -606,26 +730,64 @@ class Router:
             ).fetchone()
         if not row:
             return
+        gid, kind, _ = row
+        result = await self._handle_task(call, bot, dest, actor, cmd, key, mid, row)
+        if not isinstance(result, str) or not result:
+            return result
+        # 实际处理结果由程序给出，文案只能改变显示方式，不能跳过失败原因。
+        return review_texts.render(
+            "response",
+            review_texts.active(self.store),
+            gid,
+            dest,
+            None,
+            dict(任务=review_texts.SCENES[kind].name, 处理结果=result),
+            bot=bot,
+        )
+
+    async def _handle_task(self, call, bot, dest, actor, cmd, key, mid, row):
         gid, kind, expires = row
 
-        def valid():
-            return (
-                expires > time.time()
-                and dest in self.targets(bot, gid)
-                and not actor_rule(self.p.config, bot, gid, actor)
-            )
+        def route_issue():
+            if expires <= time.time():
+                limit = "24 小时" if kind == "appeal" else "15 分钟"
+                return f"这条审核已超过 {limit} 的有效期，未执行。请核对原申请或消息。"
+            if dest not in self.targets(bot, gid):
+                return "审核接收位置已更改，请在当前指定的群或私聊中处理。"
+            denied = actor_rule(self.p.config, bot, gid, actor)
+            if denied:
+                return ACCESS_ERRORS.get(denied, "你的账号不在允许审核的范围内。")
+            if self.p.config.get("emergency_stop", True) is not False:
+                return POLICY_ERRORS["emergency"]
+            return ""
 
+        def valid():
+            return not route_issue()
+
+        if error := route_issue():
+            return error
         try:
-            if not valid() or await OneBot(call, gid).rank(actor) < 2 or not valid():
-                return "审核已过期、配置已变更或没有原群管理权限"
+            rank = await OneBot(call, gid).rank(actor)
+        except Exception:
+            return "暂时查不到你在来源群的身份，尚未处理。请检查机器人连接后重试。"
+        if error := route_issue():
+            return error
+        if rank < 2:
+            group = "本群" if dest == -gid else f"来源群 {gid}"
+            return f"QQ 返回你在{group}的身份是普通成员。只有该群群主或管理员可以审核。"
+        try:
+            if cmd in ("违规", "正常") and kind != "message":
+                return "「违规」和「正常」仅用于群消息复核"
+            if kind == "message" and cmd in ("通过", "同意"):
+                return "请明确回复「违规」「正常」或「忽略」，尚未处理原消息"
             decision = DECISIONS[cmd]
             if kind == "appeal":
                 if decision != "appeal":
                     return "请使用 处理申诉 编号"
                 if not self.permitted(bot, gid, "mute"):
-                    return "原群已停用或处于模拟模式"
+                    return policy_issue(self.p.config, bot, gid, "mute")
                 return await self.p.activities.handle(
-                    call, bot, gid, actor, False, args, mid
+                    call, bot, gid, actor, False, [cmd, key], mid
                 )
             if decision == "appeal" or (kind != "join" and cmd.endswith("入群")):
                 return "审核指令与任务类型不符"
@@ -637,7 +799,7 @@ class Router:
                 return self.decide_command(bot, gid, actor, key, decision)
             if kind == "message":
                 return await self.decide_message(
-                    call, bot, gid, key, actor, decision, valid
+                    call, bot, gid, key, actor, decision, route_issue
                 )
             if kind == "join":
                 return await self.p.review.decide(
@@ -656,4 +818,4 @@ class Router:
                 review_guard=valid,
             )
         except Exception:
-            return "未确认审核结果，请核对原群权限和审计记录"
+            return "执行审核时遇到异常，暂时无法确认结果。请先查看本群操作审计，避免重复处理。"

@@ -8,6 +8,7 @@ import re
 import secrets
 import time
 
+from . import review_texts
 from .onebot import OneBot
 from .operations import safe
 from .policy import config_list, group_allowed, resolve
@@ -108,7 +109,7 @@ class Private:
         from copy import deepcopy
 
         from .community import ISSUES
-        from .semantics import excerpt, hard_content
+        from .semantics import hard_content
 
         if not self.enabled(bot) or not flag or uid == bot:
             return
@@ -160,6 +161,10 @@ class Private:
                 key = next(
                     k for k, v in self.friends.items() if v[1:] == (bot, uid, flag)
                 )
+                templates = review_texts.active(
+                    getattr(getattr(self.manager, "router", None), "store", None)
+                )
+                body = dict(QQ=str(uid), 申请内容=review_texts.snippet(text, 120))
                 for dest in dict.fromkeys(cfg.get("friend_reviewers", [])[:20]):
                     if (
                         not current()
@@ -172,7 +177,9 @@ class Private:
                             "send_private_msg",
                             user_id=int(dest),
                             auto_escape=True,
-                            message=f"好友申请 QQ {uid} · {safe(excerpt(text), 120) or '已隐藏'} · 15 分钟内回复 同意好友 {key} 或 拒绝好友 {key}",
+                            message=review_texts.render(
+                                "friend", templates, 0, int(dest), key, body, bot=bot
+                            ),
                         )
                     except Exception:
                         self.manager.record(
@@ -288,7 +295,9 @@ class Private:
             if not self.enabled(bot):
                 return "私聊管理已停用"
             if op == "persona":
-                if params["binding"] not in config_list(self.config, "profile_bindings"):
+                if params["binding"] not in config_list(
+                    self.config, "profile_bindings"
+                ):
                     return "绑定已变更，请重新发起"
                 for index, (method, data) in enumerate(params["changes"]):
                     if (

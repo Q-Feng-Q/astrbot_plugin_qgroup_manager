@@ -8,9 +8,10 @@ import time
 from collections import OrderedDict
 from contextlib import closing, contextmanager
 from datetime import datetime
+from typing import NamedTuple
 
-from . import discipline, insights
-from .delivery import has_review, same_rules
+from . import discipline, insights, review_texts
+from .delivery import has_review, message_change, same_rules
 from .discipline import BEHAVIOR
 from .fixed import first, match_word, normalize, validate_rules
 from .notices import DEFAULTS as NOTICE_DEFAULTS
@@ -258,6 +259,12 @@ def effective_config(shared, values):
     return validate(defaults | values)
 
 
+class Enforcement(NamedTuple):
+    result: str
+    recall: str | None = None
+    explanation: str = ""
+
+
 class Community:
     def __init__(self, path):
         self.path = path
@@ -294,6 +301,7 @@ class Community:
 
             discipline.migrate(db)
             insights.migrate(db)
+            review_texts.migrate(db)
 
     @contextmanager
     def db(self):
@@ -625,6 +633,7 @@ class Community:
                         state,
                         behavior=True,
                         source=reason,
+                        speaker=speaker,
                     )
                 return
             if choice != "deny":
@@ -682,6 +691,7 @@ class Community:
                         guard,
                         text=text,
                         require_semantic=True,
+                        speaker=speaker,
                     )
                 return
             if verdict == "ignore":
@@ -696,7 +706,16 @@ class Community:
                     and self.unchanged(scope, cfg)
                 ):
                     await self.router.flag(
-                        call, bot, gid, uid, mid, text, LABELS[verdict], cfg, state
+                        call,
+                        bot,
+                        gid,
+                        uid,
+                        mid,
+                        text,
+                        LABELS[verdict],
+                        cfg,
+                        state,
+                        speaker=speaker,
                     )
                 return
         if reason in ("clear", "exempt", "duplicate"):
@@ -710,7 +729,17 @@ class Community:
                 return f"{uid} 今日发言已达 {n} 次"
             return
         await self.enforce(
-            call, config, bot, gid, uid, mid, cfg, state, reason, text=text
+            call,
+            config,
+            bot,
+            gid,
+            uid,
+            mid,
+            cfg,
+            state,
+            reason,
+            text=text,
+            speaker=speaker,
         )
 
     async def enforce(
@@ -729,19 +758,39 @@ class Community:
         text="",
         approved=False,
         require_semantic=False,
+        speaker="",
     ):
         scope = f"{bot}:{gid}"
         api = OneBot(call, gid, self, bot)
         result = "observed"
         member = None
         recalled = False
+        recall_status = None
+        explanation = ""
         auto = group_allowed(config, scope, "auto_groups")
         punish = cfg["punish"] and cfg["seconds"] <= state.limit
+
+        def recall_enabled():
+            return cfg["recall"] and group_allowed(config, scope, "message_groups")
+
+        reviewed_recall = approved and recall_enabled()
+        if approved:
+            recall_status = (
+                "disabled"
+                if not cfg["recall"]
+                else ("unauthorized" if not reviewed_recall else "skipped")
+            )
         warn = not cfg["punish"] and (
             cfg["points_enabled"] or active(cfg, "warning_notice")
         )
         warning_claimed = False
-        if auto and not state.simulate and warn and not cfg["points_enabled"]:
+        if (
+            auto
+            and not state.simulate
+            and warn
+            and not cfg["points_enabled"]
+            and not approved
+        ):
             # 纯提醒模式下先做冷却判断，避免重复查询 QQ 群身份。
             warning_claimed = self.notices.claim(
                 (scope, uid, "warning"), cfg["notice_cooldown"]
@@ -749,26 +798,46 @@ class Community:
             warn = warning_claimed
             if not warn:
                 result = "warning_cooldown"
-        if state.simulate and (punish or warn):
+        if state.simulate and (punish or warn or reviewed_recall):
             result = "simulated"
-        elif auto and (punish or warn):
-            member, rank = await api.member(uid)
-            if rank != 1 or (punish and await api.rank(bot) < 2):
+        elif auto and (punish or warn or reviewed_recall):
+            checking = "发言人"
+            try:
+                member, rank = await api.member(uid)
+                if rank != 1:
+                    result = "protected"
+                    explanation = "发言人是群主或管理员，已保护该成员，未撤回或禁言。"
+                else:
+                    checking = "机器人"
+                    if (punish or reviewed_recall) and await api.rank(bot) < 2:
+                        result = "protected"
+                        explanation = "机器人在来源群是普通成员，无法撤回或禁言。请先为机器人授予管理员权限。"
+                    elif punish:
+                        result = "pending"
+                    elif warn:
+                        result = "warning"
+            except Exception:
+                explanation = f"暂时无法核实{checking}在来源群的身份，未撤回或禁言。"
+                if approved:
+                    # 仅在查询身份阶段失败时才允许重试，此时尚未计分，也未发出写请求。
+                    return Enforcement("lookup_failed", None, explanation)
                 result = "protected"
-            else:
-                result = "pending" if punish else "warning"
 
         def current():
             return (
                 guard()
                 and resolve(config, bot, gid, "mute") == state
-                and self.unchanged(scope, cfg)
+                and (
+                    not message_change(self.config(scope), cfg)
+                    if approved
+                    else self.unchanged(scope, cfg)
+                )
                 and (group_allowed(config, scope, "auto_groups")) == auto
             )
 
         async with self._serial:
             if not current():
-                return "blocked"
+                return Enforcement("blocked", recall_status)
             plan = await asyncio.to_thread(
                 self.reserve, scope, uid, cfg, state, reason, result, approved
             )
@@ -786,46 +855,67 @@ class Community:
                 state,
                 behavior=not require_semantic,
                 source=reason,
+                speaker=speaker,
             )
-            return result
+            return Enforcement(result, recall_status, explanation)
         if (
             result == "tripped"
             and hasattr(self, "router")
             and self.unchanged(scope, cfg)
         ):
             await self.router.alert(call, bot, gid, cfg["fuse_minutes"])
-        if result == "pending":
-            if not current():
-                with self.db() as db:
-                    db.execute(
-                        "UPDATE violations SET result='blocked',points=0,ticket=NULL WHERE rowid=?",
-                        (row,),
-                    )
-                return "blocked"
+        # 人工确认违规后才允许单独撤回。自动路径仍仅在执行处罚时撤回。
+        manual_delete = (
+            reviewed_recall
+            and auto
+            and not state.simulate
+            and result in ("observed", "counting", "warning", "warning_cooldown")
+        )
+        if manual_delete:
+            with self.db() as db:
+                paused = db.execute(
+                    "SELECT 1 FROM breakers WHERE scope=? AND until>?",
+                    (scope, int(time.time())),
+                ).fetchone()
+            if paused:
+                manual_delete = False
+                recall_status = "paused"
+        if (result == "pending" or manual_delete) and not current():
+            with self.db() as db:
+                db.execute(
+                    "UPDATE violations SET result='blocked',points=0,ticket=NULL WHERE rowid=?",
+                    (row,),
+                )
+            return Enforcement("blocked", recall_status)
+        if (
+            (result == "pending" or manual_delete)
+            and recall_enabled()
+            and (not approved or reviewed_recall)
+        ):
             try:
-                if cfg["recall"] and group_allowed(config, scope, "message_groups"):
-                    try:
-                        await api.call_private("delete_msg", message_id=int(mid))
-                        recalled = True
-                    except Exception:
-                        recalled = False
-                    with self.db() as db:
-                        db.execute(
-                            "INSERT INTO violations(scope,uid,t,reason,result) VALUES(?,?,?,?,?)",
-                            (
-                                scope,
-                                uid,
-                                int(time.time()),
-                                "recall",
-                                "recall_success" if recalled else "recall_unknown",
-                            ),
-                        )
-                    if not current():
-                        raise ValueError
-                await api.change("mute", uid, duration, "")
-                result = "success"
+                if not re.fullmatch(r"-?[1-9][0-9]{0,19}", str(mid)):
+                    raise ValueError("消息编号无效")
+                await api.call_private("delete_msg", message_id=int(mid))
+                recalled = True
             except Exception:
-                result = "unknown"
+                recalled = False
+            recall_status = "success" if recalled else "unknown"
+            with self.db() as db:
+                db.execute(
+                    "INSERT INTO violations(scope,uid,t,reason,result) VALUES(?,?,?,?,?)",
+                    (scope, uid, int(time.time()), "recall", "recall_" + recall_status),
+                )
+        elif reviewed_recall and not recall_enabled():
+            recall_status = "unauthorized"
+        if result == "pending":
+            if current():
+                try:
+                    await api.change("mute", uid, duration, "")
+                    result = "success"
+                except Exception:
+                    result = "unknown"
+            else:
+                result = "blocked"
             with self.db() as db:
                 db.execute(
                     "UPDATE violations SET result=? WHERE rowid=?", (result, row)
@@ -861,9 +951,9 @@ class Community:
                 try:
                     member, rank = await api.member(uid)
                 except Exception:
-                    return result
+                    return Enforcement(result, recall_status, explanation)
                 if rank != 1:
-                    return result
+                    return Enforcement(result, recall_status, explanation)
             if guard():
                 await self.notices.send(
                     api,
@@ -877,7 +967,7 @@ class Community:
                     count=count,
                     points=plan.score,
                 )
-        return result
+        return Enforcement(result, recall_status, explanation)
 
     def reserve(self, scope, uid, cfg, state, reason, result, approved=False):
         with self.db() as db:

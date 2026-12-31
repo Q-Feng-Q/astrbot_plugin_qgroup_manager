@@ -88,7 +88,7 @@
   "message_groups": {
     "type": "list",
     "default": [],
-    "description": "运行设置中的「撤回与精华」，每项为 机器人QQ:群号。自动撤回还需开启自动操作与处罚。"
+    "description": "运行设置中的「撤回与精华」，每项为 机器人QQ:群号。违规撤回还需授权自动操作并在本群开启「撤回违规消息」。"
   },
   "tool_groups": {
     "type": "list",

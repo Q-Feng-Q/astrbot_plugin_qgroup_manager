@@ -11,7 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 try:
     import astrbot  # noqa: F401
 except ImportError:
-    raise unittest.SkipTest("未安装 AstrBot")
+    raise unittest.SkipTest("未安装 AstrBot") from None
 from aiocqhttp import Event
 from astrbot.api.platform import AstrBotMessage, MessageMember, MessageType
 from astrbot.core.platform.sources.aiocqhttp.aiocqhttp_message_event import (
@@ -131,6 +131,156 @@ class Framework(unittest.IsolatedAsyncioTestCase):
         event.message_obj.sender.user_id = "10003"
         replies = [r async for r in self.plugin.assistant(event)]
         self.assertIn("仅本群", replies[0].chain[0].text)
+        self.ctx.llm_generate.assert_not_called()
+
+    async def test_group_review_real_mention_quote_and_delete_only_after_admin_reply(
+        self,
+    ):
+        scope = "10001:12345"
+        self.cfg.update(dry_run=False, auto_groups=[scope], message_groups=[scope])
+        self.plugin.store.save(
+            scope,
+            0,
+            dict(
+                recall=True,
+                punish=False,
+                debug_mode=True,
+                fixed_rules=[
+                    dict(
+                        scene="message",
+                        action="human",
+                        mode="template",
+                        value="link",
+                        enabled=True,
+                    )
+                ],
+            ),
+        )
+        sent = []
+        deleted = []
+
+        async def send(action, **params):
+            if action == "send_group_msg":
+                sent.append(params)
+                return {"data": {"message_id": -710}}
+            if action == "delete_msg":
+                deleted.append(params)
+                return {}
+            role = "member" if params["user_id"] == 10003 else "admin"
+            return {"data": dict(params, role=role)}
+
+        async def quoted_message(action, **params):
+            if action == "get_msg":
+                self.assertEqual(params["message_id"], -710)
+                return dict(
+                    time=1700000000,
+                    self_id=10001,
+                    group_id=12345,
+                    user_id=10001,
+                    post_type="message",
+                    message_type="group",
+                    sub_type="normal",
+                    message_id=-710,
+                    sender=dict(user_id=10001, nickname="小七", card="小七"),
+                    message=sent[0]["message"],
+                    raw_message="入群管理通知",
+                )
+            return {"card": "测试成员"}
+
+        self.api.side_effect = send
+        adapter = object.__new__(AiocqhttpAdapter)
+        adapter.metadata = SimpleNamespace(name="aiocqhttp", id="local")
+        adapter.bot = SimpleNamespace(
+            api=SimpleNamespace(call_action=self.api),
+            call_action=AsyncMock(side_effect=quoted_message),
+        )
+
+        async def incoming(user, mid, parts):
+            raw = Event(
+                dict(
+                    self_id=10001,
+                    group_id=12345,
+                    post_type="message",
+                    message_type="group",
+                    sender=dict(user_id=user, card="群友"),
+                    user_id=user,
+                    message_id=mid,
+                    message=parts,
+                )
+            )
+            return adapter.create_event(await adapter.convert_message(raw))
+
+        original = await incoming(
+            10003,
+            524,
+            [dict(type="text", data={"text": "帮忙看下 https://example.org/page"})],
+        )
+        self.assertFalse([r async for r in self.plugin.assistant(original)])
+        self.assertEqual(deleted, [])
+        self.assertEqual(len(sent), 1)
+        self.assertEqual(sent[0]["group_id"], 12345)
+        self.assertEqual(sent[0]["self_id"], 10001)
+        self.assertEqual(
+            [p["data"]["qq"] for p in sent[0]["message"] if p["type"] == "at"],
+            ["10003"],
+        )
+        self.assertTrue(
+            sent[0]["message"][0]["data"]["text"].startswith("【Q群管理工具】")
+        )
+        parts = [
+            dict(type="reply", data={"id": "-710"}),
+            dict(type="at", data={"qq": "10001"}),
+            dict(type="text", data={"text": " 违规"}),
+        ]
+        unprivileged = await incoming(10003, 526, parts)
+        failure = [r async for r in self.plugin.assistant(unprivileged)]
+        self.assertIn("普通成员", failure[0].chain[0].text)
+        self.assertFalse(deleted)
+        admin = await incoming(10002, 527, parts)
+        self.assertTrue(any(type(x).__name__ == "Reply" for x in admin.get_messages()))
+        reply = [r async for r in self.plugin.assistant(admin)]
+        self.assertIn("已撤回原消息", reply[0].chain[0].text)
+        self.assertTrue(admin.is_stopped())
+        self.assertEqual(deleted, [dict(message_id=524, self_id=10001)])
+        self.ctx.llm_generate.assert_not_called()
+
+    async def test_adapter_compose_manual_join_with_profile_and_comment(self):
+        scope = "10001:12345"
+        self.cfg.update(dry_run=False, auto_groups=[scope])
+        self.plugin.store.save(scope, 0, dict(join_mode="rules"))
+        sent = []
+
+        async def api(action, **params):
+            if action == "get_stranger_info":
+                return dict(user_id=10003, nickname="新朋友", qqLevel=29)
+            if action == "send_group_msg":
+                sent.append(params)
+                return dict(message_id=345)
+            raise AssertionError(action)
+
+        self.api.side_effect = api
+        adapter = object.__new__(AiocqhttpAdapter)
+        adapter.metadata = SimpleNamespace(name="aiocqhttp", id="local")
+        adapter.bot = SimpleNamespace(api=SimpleNamespace(call_action=self.api))
+        raw = Event(
+            dict(
+                post_type="request",
+                request_type="group",
+                sub_type="add",
+                flag="private-request",
+                self_id=10001,
+                group_id=12345,
+                user_id=10003,
+                comment="问题：来意？\n答案：交流游戏技巧",
+            )
+        )
+        event = adapter.create_event(await adapter.convert_message(raw))
+        await self.plugin.notices(event)
+        self.assertEqual(len(sent), 1)
+        self.assertTrue(sent[0]["auto_escape"])
+        for value in ("新朋友", "29 级", "交流游戏技巧", "无法自主判断"):
+            self.assertIn(value, sent[0]["message"])
+        self.assertNotIn("private-request", sent[0]["message"])
         self.ctx.llm_generate.assert_not_called()
 
     async def test_quote_from_review_group(self):

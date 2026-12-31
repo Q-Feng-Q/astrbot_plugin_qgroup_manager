@@ -125,6 +125,8 @@ def exercise(folder):
                 "runtime.js",
                 "health.js",
                 "runtime.css",
+                "review-texts.js",
+                "review-texts.css",
                 "logo.png",
             ):
                 route.fulfill(path=str(STATS / name))

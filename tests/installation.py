@@ -428,6 +428,8 @@ async def verify(root):
                         "runtime.js",
                         "health.js",
                         "runtime.css",
+                        "review-texts.js",
+                        "review-texts.css",
                     ):
                         assert (plugin_root / "views" / "manager" / asset).is_file()
                 result = await request()
@@ -585,8 +587,40 @@ async def verify(root):
             assert grant["semantic"] is True and grant["audit"][0][4] == "grant_model"
             assert dict(cfg) == original | {"semantic_groups": [account]}
             assert "error" in (await request(access))["data"]
+            review_options = dict(action="review_templates", scope="*")
+            entries = (await request(review_options))["data"]["items"]
+            assert len(entries) == 13 and all(
+                item["text"] == item["default"] for item in entries
+            )
+            review_text = "入群待审核 {昵称}（QQ {QQ}）\n{等级} · {申请内容}\n{原因}"
+            update = dict(
+                action="review_templates_save",
+                scope="*",
+                changes=dict(join=dict(rev=0, text=review_text)),
+            )
+            assert "error" not in (await request(update))["data"]
+            assert (await request(update))["data"]["code"] == "conflict"
+            sample = (
+                await request(
+                    dict(
+                        action="review_template_preview",
+                        scope="*",
+                        kind="join",
+                        text=review_text,
+                    )
+                )
+            )["data"]
+            assert (
+                "山茶" in sample["parts"][0]["text"]
+                and "无法自主判断" in sample["parts"][0]["text"]
+            )
             worker = meta.star_cls.worker
             assert (await pm.reload(NAME))[0] and worker.done()
+            restored = (await request(review_options))["data"]["items"]
+            assert (
+                next(x["text"] for x in restored if x["kind"] == "join") == review_text
+            )
+            print("全局审核文案、预览、并发保护和重载保留检查通过")
             assert len(ctx.registered_web_apis) == 2
             state = (await request())["data"]
             assert state["rule_templates"][template_key]["public"] == "共同交流"
@@ -635,6 +669,10 @@ async def verify(root):
             await pm.turn_on_plugin(NAME)
             assert list((await request())["data"]["groups"]) == ["*"]
             assert (await request())["data"]["groups"]["*"]["rev"] == 1 + int(legacy)
+            restarted = (await request(review_options))["data"]["items"]
+            assert (
+                next(x["text"] for x in restarted if x["kind"] == "join") == review_text
+            )
             await pm.uninstall_plugin(NAME, delete_config=False, delete_data=False)
             assert (await request())["status"] == "error"
             assert (root / "data" / "plugin_data" / NAME / "community.db").is_file()

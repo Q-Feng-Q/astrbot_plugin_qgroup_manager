@@ -17,6 +17,67 @@ def same_rules(current, previous):
     )
 
 
+MESSAGE_FIELDS_TO_CHECK = {
+    "群消息匹配条件": (
+        "words",
+        "builtin",
+        "exempt",
+        "message_model",
+        "llm_rules",
+        "llm_all",
+    ),
+    "刷屏与时段规则": (
+        "flood",
+        "window",
+        "night",
+        "duplicate_limit",
+        "behavior_action",
+    ),
+    "群消息审核策略": (
+        "message_human",
+        "message_default",
+        "quota_policy",
+        "sensitive_policy",
+        "failure_policy",
+    ),
+    "禁言或撤回设置": (
+        "punish",
+        "seconds",
+        "repeat",
+        "escalate",
+        "recall",
+        "fuse_limit",
+        "fuse_minutes",
+    ),
+    "违规积分规则": (
+        "points_enabled",
+        "points_hours",
+        "points_content",
+        "points_behavior",
+        "points_review",
+        "points_mute",
+    ),
+}
+
+
+def message_change(current, previous):
+    """只比较消息判断和执行所依赖的设置，群统计、欢迎语等不应阻断审核。"""
+    for label, keys in MESSAGE_FIELDS_TO_CHECK.items():
+        if any(current.get(k) != previous.get(k) for k in keys):
+            return label
+
+    def message_rules(cfg):
+        return [
+            row
+            for row in cfg.get("fixed_rules", [])
+            if row["scene"] == "message" and row["enabled"]
+        ]
+
+    if message_rules(current) != message_rules(previous):
+        return "群消息固定规则"
+    return ""
+
+
 def review_mode(cfg):
     """兼容旧版指定群和只私聊的配置。新群默认在本群审核。"""
     mode = cfg.get("review_mode", "auto")

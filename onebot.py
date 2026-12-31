@@ -27,7 +27,9 @@ class OneBot:
 
     async def member(self, uid):
         info = await self.request("get_group_member_info", user_id=uid, no_cache=True)
-        if int(info["user_id"]) != uid or int(info["group_id"]) != self.group:
+        if isinstance(info, dict) and isinstance(info.get("data"), dict):
+            info = info["data"]
+        if str(info["user_id"]) != str(uid) or str(info["group_id"]) != str(self.group):
             raise ValueError("Member mismatch")
         return info, RANK[info["role"]]
 

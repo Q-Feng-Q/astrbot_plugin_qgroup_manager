@@ -3,6 +3,7 @@ import re
 import sqlite3
 from contextlib import closing
 
+from . import review_texts
 from .community import (
     DEFAULT,
     SettingsChanged,
@@ -507,6 +508,14 @@ class Panel:
             return await self.directory.roles(body["scopes"])
         if scope != "*" and scope not in group_scopes(p.config)[0]:
             raise ValueError("群不在管理范围")
+        if action in (
+            "review_templates",
+            "review_template_preview",
+            "review_templates_save",
+        ):
+            if getattr(p, "worker", True) is None:
+                return {"error": "插件已停用"}
+            return review_texts.panel_action(p.store, body)
         if action == "runtime_options":
             return self.runtime.options(scope)
         if action == "group_health":

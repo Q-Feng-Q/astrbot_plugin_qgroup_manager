@@ -8,6 +8,7 @@
 <link rel="stylesheet" href="./style.css">
 <link rel="stylesheet" href="./stats.css">
 <link rel="stylesheet" href="./runtime.css">
+<link rel="stylesheet" href="./review-texts.css">
 </head>
 <body>
 <header>
@@ -22,7 +23,7 @@
   <div class="caption groupcap">已开启管理<button id="sync" aria-label="发现群聊" title="发现群聊"></button></div>
   <div class="search"><input id="search" placeholder="搜索群名或群号" aria-label="搜索群名或群号"></div>
   <div id="groups"></div>
-  <div class="sidefoot">AstrBot <span>v0.18.0</span></div>
+  <div class="sidefoot">AstrBot <span>v0.19.0</span></div>
 </aside>
 <main>
   <div class="heading"><div><h1 id="title">群管概览</h1><p id="sub">正在连接 AstrBot…</p></div><div id="groupTools"></div><select id="scope" aria-label="切换管理范围"></select></div>
@@ -43,6 +44,7 @@
   </section>
   <section id="home"></section>
   <section id="library" hidden></section>
+  <section id="reviewTexts" hidden aria-label="全局审核文案"></section>
   <section id="settings" hidden>
     <div id="groupStatus" aria-label="已保存的群设置状态"></div>
     <div id="categories" role="group" aria-label="本群设置分类"></div>

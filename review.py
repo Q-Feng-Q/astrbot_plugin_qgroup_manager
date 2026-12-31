@@ -1,11 +1,13 @@
 """审批请求凭据只驻留内存，不交给日志、模型或浏览器。"""
 
+import asyncio
 import logging
+import re
 import secrets
 import time
 from dataclasses import dataclass, field
 
-from . import insights
+from . import insights, review_texts
 from .community import resolve_fallback
 from .fixed import first, match_word
 from .onebot import OneBot
@@ -45,10 +47,17 @@ def join_policy(cfg):
     return {
         k: v
         for k, v in cfg.items()
-        if k.startswith("join_")
-        or k in ("review_group", "review_users", "review_mode")
-        or k.endswith("_policy")
-        or k == "leave_review"
+        if (k.startswith("join_") and k != "join_result_notice")
+        or k
+        in (
+            "review_group",
+            "review_users",
+            "review_mode",
+            "failure_policy",
+            "quota_policy",
+            "sensitive_policy",
+            "leave_review",
+        )
     } | {"fixed_rules": [row for row in cfg["fixed_rules"] if row["scene"] == "join"]}
 
 
@@ -109,6 +118,75 @@ def join_fallback(cfg, hint, forced):
     return choice
 
 
+@dataclass(frozen=True)
+class Applicant:
+    nickname: str = "未获取"
+    level: int | None = None
+    hidden: bool = False
+
+    @property
+    def grade(self):
+        if self.hidden:
+            return "已隐藏"
+        return f"{self.level} 级" if self.level is not None else "未获取"
+
+
+async def applicant(api, uid):
+    """一次查询同时服务于自动通过的等级限制和人工通知。等级隐藏时不采用协议里的占位值。"""
+    try:
+        raw = await asyncio.wait_for(
+            api.call_private("get_stranger_info", user_id=uid, no_cache=True), 3
+        )
+        info = raw.get("data", raw)
+        if not isinstance(info, dict) or str(
+            info.get("user_id", info.get("uin", ""))
+        ) != str(uid):
+            return Applicant()
+        nickname = next(
+            (
+                review_texts.field(info[name], 32)
+                for name in ("nickname", "nick", "name")
+                if isinstance(info.get(name), str) and info[name].strip()
+            ),
+            "未获取",
+        )
+        hidden = any(
+            str(info.get(key, "")).strip().lower() not in ("", "0", "false", "none")
+            for key in ("isHideQQLevel", "is_hide_qq_level")
+        )
+        if hidden:
+            return Applicant(nickname, hidden=True)
+        for key in ("qqLevel", "qq_level", "level"):
+            value = str(info.get(key, "")).strip()
+            if re.fullmatch("[0-9]{1,3}", value):
+                return Applicant(nickname, int(value))
+        return Applicant(nickname)
+    except Exception:
+        return Applicant()
+
+
+def manual_reason(rule, cfg, hint, profile, grade_check):
+    if grade_check:
+        minimum = cfg["join_level"]
+        if profile.level is None:
+            reason = "申请人隐藏了等级" if profile.hidden else "未能获取 QQ 等级"
+            return f"{reason}，无法核实是否达到 {minimum} 级。请管理员审核。"
+        return f"未达到自动通过所需的 {minimum} 级，请管理员审核。"
+    if rule.blocked:
+        return f"该申请命中{rule.basis}，只能拒绝或忽略。"
+    if rule.forced:
+        if cfg["join_mode"] == "manual":
+            return "本群采用人工审核，请管理员决定是否通过。"
+        return f"{rule.basis}，按群规需要管理员审核。"
+    if hint == "uncertain":
+        reason = "硬规则和模型均未匹配"
+    elif hint == "disabled":
+        reason = "硬规则未匹配，未使用模型"
+    else:
+        reason = "硬规则未匹配，" + LABELS[hint].replace("LLM ", "模型")
+    return f"{reason}，我无法自主判断。请管理员审核。"
+
+
 class Review:
     def __init__(self, community, manager, config):
         self.store = community
@@ -153,15 +231,35 @@ class Review:
             and self.store.config(f"{bot}:{gid}")["join_mode"] != "off"
         )
 
-    def current(self, item):
+    def current_issue(self, item):
         scope = f"{item.bot}:{item.group}"
+        state = resolve(self.config, item.bot, item.group, "join")
+        if not state.enabled:
+            return (
+                "全局急停已开启，无法处理入群申请。"
+                if state.reason == "emergency"
+                else "本群管理已停用，请先核对管理机器人。"
+            )
+        if state.simulate:
+            return "当前为模拟运行，无法处理真实入群申请。"
+        if not group_allowed(self.config, scope, "auto_groups"):
+            return (
+                "本群未授权自动操作，无法处理入群申请。请检查「运行设置 → 本群授权」。"
+            )
         cfg = self.store.config(scope)
-        if not self.enabled(item.bot, item.group) or join_policy(cfg) != item.policy:
-            return False
+        if cfg["join_mode"] == "off":
+            return "本群已关闭入群审核，请在 QQ 群通知中处理。"
+        if join_policy(cfg) != item.policy:
+            return "入群规则或审核去向在送审后被修改，请在 QQ 群通知中重新核对申请。"
         _, latest, left = self.store.join_facts(scope, item.uid)
-        return latest == item.attempt_id and (
-            not cfg["leave_review"] or item.left == bool(left)
-        )
+        if latest != item.attempt_id:
+            return "申请人已重新提交，请处理最新的入群通知。"
+        if cfg["leave_review"] and item.left != bool(left):
+            return "申请人的退群状态已变化，请在 QQ 群通知中核实。"
+        return ""
+
+    def current(self, item):
+        return not self.current_issue(item)
 
     async def receive(self, call, bot, gid, uid, flag, text):
         self.expire()
@@ -222,8 +320,10 @@ class Review:
             label = LABELS[hint]
             if number is not None:
                 # 先按模型输入的标准脱敏，仅在中文回执里恢复规则前缀的全角标点。
-                rule = excerpt(cfg["join_llm_rules"][number - 1]).replace(":", "：", 1)
-                label = f"LLM 第 {number} 条 · {rule}"
+                matched = excerpt(cfg["join_llm_rules"][number - 1]).replace(
+                    ":", "：", 1
+                )
+                label = f"LLM 第 {number} 条 · {matched}"
             item.basis = label
             if hint in ("allow", "deny"):
                 if not model_authorized(self.config, scope):
@@ -239,23 +339,19 @@ class Review:
             item.layer = "default"
             item.basis = "按默认策略处理 · " + label
             decision = {"allow": "pass", "deny": "reject", "ignore": "ignore"}[default]
-        if decision == "pass" and cfg["join_level"]:
-            try:
-                info = await item.api.call_private(
-                    "get_stranger_info", user_id=uid, no_cache=True
-                )
-                if (
-                    int(info["user_id"]) != uid
-                    or int(info["level"]) < cfg["join_level"]
-                ):
-                    decision = "manual"
-            except Exception:
-                decision = "manual"
-            if decision == "manual":
-                label = "等级不足或查询失败 · " + item.basis
-                item.basis = label
-                if default != "human":
-                    decision = "reject" if default == "deny" else "ignore"
+        grade_check = decision == "pass" and bool(cfg["join_level"])
+        profile = Applicant()
+        if grade_check or decision == "manual":
+            profile = await applicant(item.api, uid)
+            if not self.current(item) or item.expires <= time.time():
+                return
+        if grade_check and (profile.level is None or profile.level < cfg["join_level"]):
+            decision = (
+                "manual"
+                if default == "human"
+                else ("reject" if default == "deny" else "ignore")
+            )
+            item.basis = manual_reason(rule, cfg, hint, profile, True)
         if not self.current(item) or item.expires <= time.time():
             return
         if decision == "ignore":
@@ -276,6 +372,14 @@ class Review:
                 ),
             )
         self.audit(item, 0, "undecided", "waiting")
+        fields = dict(
+            QQ=str(uid),
+            昵称=profile.nickname,
+            等级=profile.grade,
+            申请内容=review_texts.snippet(text),
+            申请次数=str(attempts),
+            原因=manual_reason(rule, cfg, hint, profile, grade_check),
+        )
         if hasattr(self, "router"):
             await self.router.push(
                 call,
@@ -283,10 +387,9 @@ class Review:
                 gid,
                 key,
                 "join",
-                f"申请人 QQ {uid} · {label} · 入群回答：{excerpt(text)[:160] or '未填写或已隐藏'}",
+                fields,
                 "join",
-                public_body=f"申请人 QQ {uid} · 请在 QQ 群通知核实申请详情。"
-                + ("命中限制，只能拒绝或忽略。" if item.blocked else ""),
+                blocked=item.blocked,
                 guard=lambda: (
                     self.pending.get(key) is item
                     and self.current(item)
@@ -294,7 +397,16 @@ class Review:
                 ),
             )
             return
-        return f"有新的入群申请 {uid}。请管理员在15分钟内 @机器人 通过入群 {key}，或使用拒绝入群、忽略入群。"
+        return review_texts.render(
+            "join",
+            review_texts.active(self.store),
+            gid,
+            -gid,
+            key,
+            fields,
+            bot=bot,
+            blocked=item.blocked,
+        )
 
     async def decide(
         self, key, bot, gid, actor, admin, decision, guard=None, reply_dest=None
@@ -307,28 +419,35 @@ class Review:
             return "无效审核方式"
         if actor < 0 or (actor > 0 and hasattr(self, "router") and not guard):
             return "请由原群管理员在 QQ 审核"
-        if actor > 0 and (
-            actor == item.uid
-            or await item.api.rank(actor) < 2
-            or actor_rule(self.config, bot, gid, actor)
-        ):
-            return "没有审批权限"
-        if await item.api.rank(bot) < 2 or (
-            actor > 0 and actor_rule(self.config, bot, gid, actor)
-        ):
-            return "未开放审核或机器人权限不足"
-        # 所有协议查询之后重新读取最初的审批条件，不用新配置给旧任务放行。
-        if not self.current(item):
+        if actor == item.uid and actor > 0:
+            return "不能审核自己的入群申请，请其他管理员处理。"
+        if actor > 0:
+            try:
+                if await item.api.rank(actor) < 2:
+                    return "你在来源群是普通成员，请由该群群主或管理员审核。"
+            except Exception:
+                return "无法读取你在来源群的身份，尚未处理申请。请稍后重试。"
+        try:
+            if await item.api.rank(bot) < 2:
+                return "机器人在来源群是普通成员，无法审批入群。请先为机器人授予管理员权限。"
+        except Exception:
+            return "无法读取机器人在来源群的身份，尚未处理申请。请核对机器人连接。"
+        if actor > 0 and actor_rule(self.config, bot, gid, actor):
+            return "你的账号受到来源群操作名单限制，不能审核。"
+        # 等待协议期间，原申请可能已被替换或其他管理员抢先处理。
+        if issue := self.current_issue(item):
             if self.pending.pop(key, None) is item:
                 self.audit(item, actor, "ignore", "stale")
-            return "审核配置或申请状态已变化，旧任务已失效，请在 QQ 核实"
+            return issue
         snapshot = self.store.config(f"{bot}:{gid}")
         if decision == "pass" and item.blocked:
             return f"命中{item.basis}，不能批准，可拒绝或忽略"
         if guard and not guard():
-            return "审核配置已变化"
-        if item.expires <= time.time() or self.pending.pop(key, None) is not item:
-            return "任务已过期或已处理"
+            return "当前会话已无法处理这条申请，请查看最新的审核通知。"
+        if item.expires <= time.time():
+            return "入群申请已超过 15 分钟，请在 QQ 群通知中处理。"
+        if self.pending.pop(key, None) is not item:
+            return "其他管理员已处理这条入群申请，不会重复执行。"
         if decision == "ignore":
             self.audit(item, actor, "ignore", "ignored")
             return "已忽略"
@@ -348,7 +467,12 @@ class Review:
         result = "已通过入群" if decision == "pass" else "已拒绝入群"
         if snapshot["join_result_notice"] and hasattr(self, "router"):
             method = "人工复核" if actor else "自动审核"
-            body = f"申请人 QQ {item.uid} · {result} · {method} · {item.basis}"
+            body = dict(
+                QQ=str(item.uid),
+                审核结果=result,
+                审核方式=method,
+                审核依据=review_texts.field(item.basis, 160),
+            )
             try:
                 await self.router.push(
                     item.api.call,
@@ -360,7 +484,7 @@ class Review:
                     "join",
                     skip_dest=reply_dest,
                     snapshot=snapshot,
-                    public_body=f"申请人 QQ {item.uid} · {result} · {method}",
+                    public_body={"审核依据": ""},
                 )
             except Exception as exc:
                 log.warning("入群回执投递失败 %s", type(exc).__name__)

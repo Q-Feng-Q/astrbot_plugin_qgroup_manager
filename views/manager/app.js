@@ -1,3 +1,4 @@
+import {createReviewTexts} from './review-texts.js'
 import {createRuntime} from './runtime.js'
 import {createHealth} from './health.js'
 import {createDashboard} from './stats.js'
@@ -46,7 +47,8 @@ function button(text,fn,cls=''){const b=node('button',text,cls);b.type='button';
 paths.directory=paths.users
 paths.notices='M18 8a6 6 0 1 0-12 0c0 6-3 7-3 9h18c0-2-3-3-3-9M10 21h4'
 paths.library=paths.folder
-const pages={home:'工作台',directory:'群聊管理',dashboard:'群聊统计',library:'通用模板库',audit:'操作审计'}
+paths.reviewTexts='M4 4h16v11H9l-5 5V4zM8 8h8M8 11h5'
+const pages={home:'工作台',directory:'群聊管理',dashboard:'群聊统计',library:'通用模板库',reviewTexts:'审核文案',audit:'操作审计'}
 const noticeKinds={
  welcome:['入群欢迎','成员实际入群后发送，可以引用本群群规。','add'],
  farewell:['退群提示','离群后无法提及该成员，查不到昵称时使用 QQ 号。','users'],
@@ -96,6 +98,7 @@ Object.assign(hints,{
 })
 Object.assign(names,{correction:'纠正误判',warning:'记录违规',review:'待人工复核',held:'未配置复核，已暂缓',superseded:'已有新申请',stale:'审核条件已变化',reminder:'审核提醒',role_watch:'权限检查'})
 names.warning_cooldown='提醒冷却中'
+names.lookup_failed='群内身份查询失败'
 const tr=v=>Object.hasOwn(names,v)?names[v]:v
 const keys=()=>Object.keys(state.groups).filter(k=>k!=='*')
 const selected=()=>scope==='*'?keys():[scope]
@@ -164,7 +167,8 @@ function nav(){
  draftPanel.update()
  $('tabs').replaceChildren()
  for(const [id,title] of Object.entries(pages)){
-  const b=button(title,()=>id==='library'?openLibrary():change(scope,id),page===id?'active':'');b.prepend(icon(id))
+  const b=button(title,()=>id==='library'?openLibrary():change(id==='reviewTexts'?'*':scope,id),page===id?'active':'');b.prepend(icon(id))
+  if(id==='reviewTexts'){b.classList.add('text-templates-nav');b.classList.toggle('has-changes',reviewTexts.dirty())}
   b.setAttribute('aria-label',title)
   if(page===id)b.setAttribute('aria-current','page')
   $('tabs').append(b)
@@ -432,7 +436,7 @@ function groupIssues(k){
  if(c.policy==='conflict')notes.push('同一群配置了多个主账号，请在群聊管理中只保留一个。')
  if(c.policy==='invalid')notes.push('管理配置无效，请检查 enabled_groups、max_seconds 和 overrides。')
  if(!c.auto&&(v.join_mode!=='off'||v.punish||Object.keys(noticeKinds).some(k=>noticeActive(v,k))||v.report_at))notes.push('已配置自动规则，需先为本群开启「自动操作」。')
- if(v.punish&&v.recall&&!c.messages)notes.push('已设置处罚时撤回，但本群尚未授权「撤回与精华」。')
+ if(v.recall&&!c.messages)notes.push('已开启撤回违规消息，但本群尚未授权「撤回与精华」。')
  if(!hasRoute(k)&&(v.join_result_notice||v.join_mode==='manual'||v.behavior_action==='human'||v.fixed_rules?.some(r=>r.enabled&&r.action==='human')))notes.push('请启用本群、指定群或私聊审核通知。')
  return notes
 }
@@ -1363,9 +1367,10 @@ function contentView(left,right){
  ])
  score.querySelector('.fold-body').append(field('notice_cooldown','警告合并间隔（秒）'),points)
  const punish=card('处罚与群内提醒','notices',flag('punish','自动处罚','需要机器人具有管理员权限及本群自动操作授权。',[
-   field('repeat','一分钟内触发次数','达到次数后处罚。'),field('seconds','禁言秒数'),field('recall','尝试撤回原消息','还需在「运行设置」开启本群的「撤回与精华」。'),
+   field('repeat','一分钟内触发次数','达到次数后处罚。'),field('seconds','禁言秒数'),
   field('escalate'),fold('处罚频率限制','避免短时间内连续处罚',field('fuse_limit'),field('fuse_minutes'))
- ]),noticeEditor('warning_notice'),noticeEditor('penalty_notice'),
+ ]),field('recall','撤回违规消息','管理员判定违规后尝试撤回，无需达到禁言门槛。自动禁言时也会尝试撤回。需授权「自动操作」和「撤回与精华」。'),
+  noticeEditor('warning_notice'),noticeEditor('penalty_notice'),
   score)
  left.append(basic,card('规则未判定时','spark',fallbackFields('message')))
  right.append(filters,punish,card('其他内容','rules',
@@ -1509,7 +1514,7 @@ function routingView(left,right){
   details.hidden=mode!=='custom'
   const v={...config(),review_mode:mode}
   const local=mode==='current'||(mode==='custom'&&v.review_group===scope.split(':')[1])
-  intro.textContent=local?'群里只发审核摘要，不公开入群回答、申诉原文或聊天摘录。':mode==='custom'?'审核详情在指定群里可见，请选可信的管理群。':'仅向下方指定的 QQ 私聊。留空则不发审核通知。'
+  intro.textContent=local?'本群会看到申请人资料、脱敏后的入群申请和消息摘要。申诉原文仍隐藏。':mode==='custom'?'审核详情在指定群里可见，请选可信的管理群。':'仅向下方指定的 QQ 私聊。留空则不发审核通知。'
   recipients.schedule()
   summary.replaceChildren(icon('notices'),node('b','接收位置'),node('span',routeLabel(v)))
  }
@@ -1522,7 +1527,8 @@ function routingView(left,right){
    field('failure_policy'),field('quota_policy'),field('sensitive_policy'),field('delivery_policy'),field('timeout_policy'))),
   card('在 QQ 中处理','chat',
    hint('只有来源群的群主和管理员可以审核。高风险操作不能由发起人批准。'),
-   node('code','@机器人 批准 编号','command-line'),hint('也可引用通知直接回复「批准」「拒绝」或「忽略」。私聊省略 @机器人。')))
+   hint('引用入群通知回复「通过」「拒绝」或「忽略」。群消息复核回复「违规」「正常」或「忽略」。'),
+   button('编辑全局审核文案',()=>change('*','reviewTexts'),'link')))
  reviewChoices()
 }
 function groupManagement(left,right){
@@ -1570,7 +1576,7 @@ function fields(){
  if(data.checks?.policy==='invalid'||data.checks?.policy==='conflict')alerts.push('管理范围异常，请先核对机器人和所在群。')
  else if(section!==3&&!state.stop&&!state.simulate&&!data.checks?.auto)alerts.push('本群暂未授权自动操作，入群处理和自动处罚不会执行。')
  if(section===1&&data.paused_until>Date.now()/1000)alerts.push('消息处罚暂停至 '+new Date(data.paused_until*1000).toLocaleString('zh-CN'))
- if(section===1&&setting('punish')&&setting('recall')&&!data.checks?.messages)alerts.push('本群尚未授权「撤回与精华」，处罚时无法撤回消息。')
+ if(section===1&&setting('recall')&&!data.checks?.messages)alerts.push('本群尚未授权「撤回与精华」，确认违规后也无法撤回消息。')
  if(alerts.length){
   const warning=node('div','','check-warning runtime-warning')
   warning.append(node('span',alerts.join(' ')))
@@ -2171,6 +2177,7 @@ function render(){
   home:'点击群聊的发言数查看日榜，点击群名调整设置。',
   settings:'',
   library:'管理可复用的模板。请在各群设置中点击「引用模板」。',
+  reviewTexts:'所有机器人共用这套文案。接收位置和审核权限仍在各群单独设置。',
   test:groupName(scope)+' · 使用当前草稿，默认不调用模型。',
   audit:'每群展示最近 50 条处理记录和 30 条自动规则记录。'
  })[page]
@@ -2182,7 +2189,7 @@ function render(){
  }
  if(page==='dashboard'&&keys().length)$('scope').remove(0)
  $('scope').value=scope
- $('scope').hidden=groupView()||page==='dashboard'||page==='directory'||page==='library'||!keys().length
+ $('scope').hidden=groupView()||page==='dashboard'||page==='directory'||page==='library'||page==='reviewTexts'||!keys().length
  const tools=$('groupTools')
  tools.replaceChildren();tools.hidden=page!=='settings'
  if(page==='settings'){
@@ -2209,10 +2216,15 @@ function render(){
  if(page==='settings')fields()
  if(page==='library')drawLibrary()
  else $('library').replaceChildren()
+ if(page==='reviewTexts')reviewTexts.draw();else reviewTexts.leave()
  if(page==='audit')audit()
  trialId++;$('result').textContent=''
 }
 
+const reviewTexts=createReviewTexts({
+ $,node,icon,button,note,post:body=>api.apiPost('action',body),active:()=>page==='reviewTexts',
+ busy:()=>busy,lock:v=>{busy=v},confirm:decisionDialog
+})
 const runtime=createRuntime({
  $,node,icon,button,dialog,showDialog,decisionDialog,toggleInput,note,keys,
  post:body=>api.apiPost('action',body),busy:()=>busy,lock:v=>{busy=v},
@@ -2338,7 +2350,7 @@ $('run').onclick=run(async()=>{
  }catch(e){if(request!==trialId)return;$('result').textContent='试跑失败，请检查输入和配置';throw e}
  finally{$('run').disabled=false}
 })
-window.addEventListener('beforeunload',event=>{if(drafts.size){event.preventDefault();event.returnValue=''}})
+window.addEventListener('beforeunload',event=>{if(drafts.size||reviewTexts.dirty()){event.preventDefault();event.returnValue=''}})
 
 run(async()=>{
  for(let i=0;i<60&&!api;i++){api=window.AstrBotPluginView||window.AstrBotPluginPage;if(!api)await new Promise(r=>setTimeout(r,100))}

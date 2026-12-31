@@ -5,8 +5,9 @@ import logging
 import time
 from datetime import datetime, timedelta, timezone
 
-from .delivery import same_rules
+from .delivery import message_change, same_rules
 from .policy import group_allowed, group_scopes, model_authorized
+from .review_texts import choice_text
 
 log = logging.getLogger(__name__)
 TASKS = {
@@ -133,7 +134,7 @@ class Monitor:
             if kind == "message":
                 if (
                     item[4] is not None
-                    and same_rules(cfg, item[5])
+                    and not message_change(cfg, item[5])
                     and (item[7] or model_authorized(self.p.config, scope))
                 ):
                     return "mute"
@@ -176,10 +177,14 @@ class Monitor:
         if not self.journal.claim(bot, gid, key, kind, dest, expires, int(time.time())):
             return
         deadline = datetime.fromtimestamp(expires, timezone(timedelta(hours=8)))
-        hint = "处理申诉" if kind == "appeal" else "批准、拒绝或忽略"
-        body = (
-            f"{TASKS[kind]} · {key} · 北京时间 {deadline:%H:%M:%S} 到期。\n"
-            f"请核对原审核通知，引用原通知回复{hint}。超时不会自动执行。"
+        blocked = kind == "join" and getattr(
+            self.p.review.pending.get(key), "blocked", False
+        )
+        body = dict(
+            任务=TASKS[kind],
+            编号=key,
+            到期时间=f"{deadline:%H:%M:%S}",
+            选项=choice_text(kind, blocked),
         )
         await self.router.push(
             call, bot, gid, key, "reminder", body, op, only_dest=dest, guard=valid
@@ -218,7 +223,7 @@ class Monitor:
                 gid,
                 None,
                 "role_watch",
-                f"机器人 {bot} · {ISSUES[role]}",
+                dict(异常说明=ISSUES[role]),
                 "mute",
                 guard=valid,
             )

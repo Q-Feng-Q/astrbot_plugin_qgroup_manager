@@ -85,9 +85,13 @@ class ReviewDelivery(unittest.TestCase):
                     if kind != "join_result":
                         self.assertIn("@机器人 ", output)
                         self.assertIn("abcde12345", output)
-                        self.assertIn(
-                            "处理申诉" if kind == "appeal" else "批准", output
-                        )
+                        action = {
+                            "appeal": "处理申诉",
+                            "message": "违规",
+                            "join": "通过",
+                        }.get(kind, "批准")
+                        self.assertIn(f"@机器人 {action} abcde12345", output)
+                        self.assertEqual(output.count("忽略"), int(kind != "appeal"))
                 for dest in (-23456, 34567):
                     output = review_text(
                         kind, GROUP, dest, "abcde12345", detail, "安全摘要"

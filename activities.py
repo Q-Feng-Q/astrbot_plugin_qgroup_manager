@@ -6,6 +6,7 @@ import secrets
 import time
 from datetime import datetime
 
+from . import review_texts
 from .community import TZ
 from .onebot import OneBot
 from .policy import group_allowed, resolve
@@ -199,9 +200,11 @@ class Activities:
                     gid,
                     key,
                     "appeal",
-                    f"申诉人 QQ {actor} · {' '.join(args[1:])}",
+                    dict(
+                        QQ=str(actor), 申诉理由=review_texts.snippet(" ".join(args[1:]))
+                    ),
                     "mute",
-                    public_body=f"成员 QQ {actor} 提交了申诉，请管理员核实。",
+                    public_body={"申诉理由": "已隐藏，请私下核实"},
                 )
                 return
             return f"申诉已登记 {key}，等待管理员复核"

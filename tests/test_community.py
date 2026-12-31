@@ -36,6 +36,8 @@ class Suite(unittest.IsolatedAsyncioTestCase):
     async def call(self, action, **kw):
         if action == "get_group_member_info":
             return dict(kw, role=self.roles[kw["user_id"]])
+        if action == "get_stranger_info":
+            return dict(user_id=kw["user_id"], nickname="小林")
         self.calls.append((action, kw))
 
     async def message(self, text, uid=10002, mid=1):
