@@ -61,13 +61,29 @@ async def check_group_management(ctx, request, legacy):
                     data = {"user_id": self.bot, "nickname": f"机器人{self.bot}"}
                 elif action == "get_group_list":
                     data = [{"group_id": 12345, "group_name": "联调群"}]
+                elif action == "get_group_member_list":
+                    assert params["group_id"] == 12345
+                    data = [
+                        dict(
+                            group_id=12345,
+                            user_id=71111,
+                            role="admin",
+                            card="联调管理员",
+                        )
+                    ]
                 elif action == "send_group_msg":
                     sent.append(params)
                     data = {"message_id": 123}
                 else:
                     assert action == "get_group_member_info"
-                    assert params["user_id"] == self.bot and params["group_id"] == 12345
-                    data = dict(params, role="owner" if self.bot == 10001 else "member")
+                    assert params["group_id"] == 12345
+                    if params["user_id"] == 71111:
+                        data = dict(params, role="admin", card="联调管理员")
+                    else:
+                        assert params["user_id"] == self.bot
+                        data = dict(
+                            params, role="owner" if self.bot == 10001 else "member"
+                        )
                 asyncio.get_running_loop().call_soon(
                     ResultStore.add,
                     dict(status="ok", retcode=0, data=data, echo=payload["echo"]),
@@ -80,7 +96,8 @@ async def check_group_management(ctx, request, legacy):
             {str(bot): Socket(bot) for bot in (10001, 10002)}
         )
         ctx.platform_manager.platform_insts = [adapter]
-        view = (await request(dict(action="sync", scope="*")))["data"]
+        # 检查旧授权可能已经在离线时读过群列表。连接上线后模拟点击「重新发现」。
+        view = (await request(dict(action="sync", scope="*", force=True)))["data"]
         assert view["directory"]["entries"] == {a: "联调群", b: "联调群"}
         assert list(view["groups"]) == ["*"]
         roles = await request(dict(action="roles", scope="*", scopes=[a, b]))
@@ -237,6 +254,38 @@ async def check_group_management(ctx, request, legacy):
     ]
     print("已通过规则模板引用、草稿隔离和本群欢迎语展开检查")
     print("已通过分群通知、模拟静默、真实适配器的提及消息与重复事件检查")
+    query = Event(
+        dict(
+            post_type="message",
+            message_type="group",
+            self_id=10001,
+            group_id=12345,
+            user_id=71111,
+            message_id=401,
+            sender=dict(user_id=71111, card="联调管理员"),
+            message=[
+                dict(type="at", data={"qq": "10001"}),
+                dict(type="text", data={"text": " 发送群聊统计 2020-02-29"}),
+            ],
+        )
+    )
+    incoming = adapter.create_event(await adapter.convert_message(query))
+    with patch.dict(
+        plugin.config, dict(emergency_stop=False, dry_run=False, auto_groups=[])
+    ):
+        replies = [r async for r in plugin.assistant(incoming)]
+        assert len(replies) == 1 and incoming.is_stopped()
+        await incoming.send(replies[0])
+    assert (
+        len(sent) == 2 and sent[1]["self_id"] == 10001 and sent[1]["group_id"] == 12345
+    )
+    picture = sent[1]["message"]
+    assert len(picture) == 1 and picture[0]["type"] == "image"
+    payload = picture[0]["data"]["file"]
+    assert payload.startswith("base64://") and base64.b64decode(
+        payload[9:], validate=True
+    ).startswith(b"\x89PNG")
+    print("已通过统计指令从群消息到 OneBot 原群单张图片的完整检查")
     other = await request(dict(action="manage", scope=b, enabled=True, role="member"))
     assert "error" in other["data"]
     adapter.bot._wsr_api_clients.clear()
@@ -308,6 +357,7 @@ async def check_review_reload(ctx, pm, account):
     assert calls.count("send_group_msg") == 2
     queued = (next(iter(plugin.review.pending)), next(iter(plugin.router.flags)))
     assert len(sent) == 2 and isinstance(sent[0], str)
+    assert sent[1][0] == dict(type="reply", data=dict(id="236"))
     assert [p["data"]["qq"] for p in sent[1] if p["type"] == "at"] == ["10007"]
     assert len([p for p in sent[1] if p["type"] == "image"]) == 1
     assert any(p["type"] == "text" and queued[1] in p["data"]["text"] for p in sent[1])
@@ -493,6 +543,16 @@ async def verify(root):
             old_template = None
             preserved = None
             previous_message = None
+            prior_admin = None
+
+            async def inspect_member(action, **params):
+                assert params["group_id"] == 12345
+                info = dict(group_id=12345, user_id=71111, role="member", card="小林")
+                if action == "get_group_member_list":
+                    return [info]
+                assert action == "get_group_member_info" and params["user_id"] == 71111
+                return info
+
             for version in (0, 1):
                 archive = root / "package.zip"
                 build(archive, version)
@@ -538,6 +598,24 @@ async def verify(root):
                     for key, expected in preserved.items():
                         assert cfg[key] == expected
                     account = "10001:12345"
+                    if prior_admin:
+                        roster = (
+                            await request(dict(action="plugin_admins", scope=account))
+                        )["data"]
+                        assert roster["rev"] == prior_admin["rev"]
+                        assert [row["qq"] for row in roster["members"]] == ["71111"]
+                        removed = await request(
+                            dict(
+                                action="plugin_admin_change",
+                                scope=account,
+                                enabled=False,
+                                confirmed=True,
+                                qq="71111",
+                                rev=roster["rev"],
+                            )
+                        )
+                        assert not removed["data"]["members"]
+                        print("机器人管理员更名后保留旧授权，后台撤销检查通过")
                     assert data["groups"][account]["checks"]["semantic"]
                     assert not data["groups"][account]["checks"]["auto"]
                     runtime = (
@@ -638,6 +716,24 @@ async def verify(root):
                         )
                         cfg.update(preserved)
                         cfg.save_config()
+                        if hasattr(meta.star_cls.store, "admins"):
+                            scope = "10001:12345"
+                            directory = meta.star_cls.panel.directory
+                            directory.calls[scope] = inspect_member
+                            directory.platforms[scope] = {"test"}
+                            prior_admin = (
+                                await request(
+                                    dict(
+                                        action="plugin_admin_change",
+                                        scope=scope,
+                                        enabled=True,
+                                        confirmed=True,
+                                        qq="71111",
+                                        rev=0,
+                                    )
+                                )
+                            )["data"]
+                            assert prior_admin["members"][0]["qq"] == "71111"
                     worker = meta.star_cls.worker
                 else:
                     assert worker.done()
@@ -766,14 +862,6 @@ async def verify(root):
                 and "无法自主判断" in sample["parts"][0]["text"]
             )
 
-            async def inspect_member(action, **params):
-                assert params["group_id"] == 12345
-                info = dict(group_id=12345, user_id=71111, role="member", card="小林")
-                if action == "get_group_member_list":
-                    return [info]
-                assert action == "get_group_member_info" and params["user_id"] == 71111
-                return info
-
             directory = meta.star_cls.panel.directory
             directory.calls[account] = inspect_member
             directory.platforms[account] = {"test"}
@@ -800,7 +888,7 @@ async def verify(root):
             assert reloaded_admins["rev"] == saved_admins["rev"]
             revoke = dict(admin_change, enabled=False, rev=reloaded_admins["rev"])
             assert not (await request(revoke))["data"]["members"]
-            print("插件管理员授权、重载、并发保护、撤销和群范围检查通过")
+            print("机器人管理员授权、重载、并发保护、撤销和群范围检查通过")
             restored = (await request(review_options))["data"]["items"]
             assert (
                 next(x["layout"] for x in restored if x["kind"] == "message") == "card"

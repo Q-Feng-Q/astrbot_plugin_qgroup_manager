@@ -32,8 +32,18 @@ STAT_SWITCHES = {
     "开启统计": True,
     "关闭统计": False,
 }
-STAT_COMMANDS = ("群聊统计", "群统计")
-USAGE = "请使用「群聊统计 总、日、周、月、年」中的一种，也可以说「群聊统计 上周」或「群聊统计 近7天」。"
+STAT_QUERIES = ("群聊统计", "群统计")
+STAT_COMMANDS = (
+    "发送群聊统计图",
+    "发送群聊统计",
+    "发群聊统计图",
+    "发群聊统计",
+    "发统计图",
+    "群聊统计图",
+    "群统计图",
+    *STAT_QUERIES,
+)
+USAGE = "请发送「@机器人 发送群聊统计」查看总榜，或在后面加「今天」「本周」「上月」「今年」「近7天」等周期。"
 
 
 def local_time(now=None):
@@ -152,11 +162,11 @@ def short_command(word):
     for prefix in STAT_COMMANDS:
         if word.startswith(prefix) and word != prefix:
             suffix = word[len(prefix) :]
-            if suffix in ("开启", "关闭"):
+            if prefix in STAT_QUERIES and suffix in ("开启", "关闭"):
                 return [prefix, suffix]
             try:
                 parse_period(suffix)
             except ValueError:
-                return None
+                continue
             return [prefix, suffix]
     return None

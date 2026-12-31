@@ -7,7 +7,13 @@ import time
 from typing import NamedTuple
 
 from . import review_card, review_texts
-from .delivery import destinations, message_change, message_sections, source_admin
+from .delivery import (
+    destinations,
+    message_change,
+    message_sections,
+    quote_message,
+    source_admin,
+)
 from .monitor import ReminderLog
 from .onebot import OneBot
 from .operations import safe
@@ -106,7 +112,10 @@ def review_text(
     """只允许审核目的会话使用对应的字段，旧式文本参数仍按本群摘要投递。"""
     if isinstance(body, str):
         detail = (
-            (public_body or "请群主、群管理员、插件管理员或 AstrBot 管理员核对原请求。")
+            (
+                public_body
+                or "请群主、群管理员、机器人管理员或 AstrBot 管理员核对原请求。"
+            )
             if dest == -gid
             else body
         )
@@ -793,7 +802,7 @@ class Router:
                     audit_reason + " · " if audit_reason != "review" else ""
                 ) + detail
         if astrbot_admin or plugin_admin:
-            identity = "插件管理员复核"
+            identity = "机器人管理员复核"
             if astrbot_admin:
                 identity = (
                     "AstrBot 管理员自审" if actor == uid else "AstrBot 管理员复核"
@@ -978,6 +987,18 @@ class Router:
                     can_quote=self.quote_support.get((bot, dest), 0) > time.time(),
                     picture=picture,
                 )
+                # 同群复核可直接定位发言。审核群和私聊不能引用另一个会话的消息号。
+                if dest == -gid and (
+                    kind == "message"
+                    or (
+                        kind == "reminder"
+                        and isinstance(body, dict)
+                        and body.get("task_kind") == "message"
+                    )
+                ):
+                    original = self.flags.get(key)
+                    if original and original[1:3] == (bot, gid):
+                        message = quote_message(message, original[4])
                 params = {"message": message}
                 if isinstance(message, str):
                     params["auto_escape"] = True
@@ -1067,7 +1088,7 @@ class Router:
             not admin
             and await OneBot(call, gid, self.store, bot).management_rank(actor) < 2
         ) or not authorized():
-            return "请由来源群群主、群管理员、插件管理员或 AstrBot 管理员复核"
+            return "请由来源群群主、群管理员、机器人管理员或 AstrBot 管理员复核"
         if action_denied(
             self.p.config,
             bot,
@@ -1211,8 +1232,8 @@ class Router:
                 return POLICY_ERRORS["emergency"]
             if not reviewer.grants_current():
                 return Refusal(
-                    "插件管理员授权变化",
-                    "你的来源群插件管理员权限已变化，已停止后续操作。",
+                    "机器人管理员授权变化",
+                    "你的来源群机器人管理员权限已变化，已停止后续操作。",
                 )
             checks = [kind, "review_" + kind]
             if kind == "message" and DECISIONS[cmd] == "pass":
@@ -1254,7 +1275,7 @@ class Router:
                 group = "本群" if dest == -gid else f"来源群 {gid}"
                 return Refusal(
                     "审核人是普通成员",
-                    f"你在{group}是普通成员，未获本群插件管理员授权，也未识别为该群的 AstrBot 管理员。请群主、群管理员、插件管理员或 AstrBot 管理员审核。",
+                    f"你在{group}是普通成员，未获本群机器人管理员授权，也未识别为该群的 AstrBot 管理员。请群主、群管理员、机器人管理员或 AstrBot 管理员审核。",
                 )
         try:
             if kind in ("message", "join", "command", "card"):

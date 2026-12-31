@@ -163,7 +163,7 @@
   "friend_reviewers": {
     "type": "list",
     "default": [],
-    "description": "好友申请私聊通知的机器人管理员 QQ，留空由管理员私聊查询"
+    "description": "好友申请私聊通知的 AstrBot 管理员 QQ，留空由 AstrBot 管理员私聊查询"
   },
   "friend_human": {
     "type": "bool",

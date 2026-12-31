@@ -570,7 +570,7 @@ class Review:
         if decision not in ("pass", "reject", "ignore"):
             return "无效审核方式"
         if actor < 0 or (actor > 0 and hasattr(self, "router") and not route_issue):
-            return "请由来源群群主、群管理员、插件管理员或 AstrBot 管理员在 QQ 审核"
+            return "请由来源群群主、群管理员、机器人管理员或 AstrBot 管理员在 QQ 审核"
         if actor == item.uid and actor > 0:
             return Refusal(
                 "审核人是申请人", "不能审核自己的入群申请，请其他管理员处理。"
@@ -587,7 +587,7 @@ class Review:
                 if await api.management_rank(actor) < 2:
                     return Refusal(
                         "审核人是普通成员",
-                        "你在来源群是普通成员，未获插件管理员授权，也未识别为该群的 AstrBot 管理员。请其他管理员审核。",
+                        "你在来源群是普通成员，未获机器人管理员授权，也未识别为该群的 AstrBot 管理员。请其他管理员审核。",
                     )
             except Exception:
                 return Refusal(
@@ -613,7 +613,8 @@ class Review:
             )
         if not api.grants_current():
             return Refusal(
-                "插件管理员授权变化", "你的来源群插件管理员权限已变化，尚未处理申请。"
+                "机器人管理员授权变化",
+                "你的来源群机器人管理员权限已变化，尚未处理申请。",
             )
         # 等待协议期间，原申请可能已被替换或其他管理员抢先处理。
         if issue := self.current_issue(item):

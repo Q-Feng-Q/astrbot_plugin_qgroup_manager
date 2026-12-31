@@ -263,6 +263,9 @@ class ReviewFlow(ReviewFixture):
         private = self.actions("send_private_msg")[0]
         self.assertNotIn("auto_escape", group)
         parts = group["message"]
+        self.assertEqual(parts[0], dict(type="reply", data=dict(id="22")))
+        self.assertEqual(parts[1]["type"], "text")
+        self.assertTrue(parts[1]["data"]["text"].startswith("【Q群管理工具】"))
         self.assertEqual(
             [p for p in parts if p["type"] == "at"],
             [dict(type="at", data=dict(qq=str(USER)))],
@@ -280,6 +283,26 @@ class ReviewFlow(ReviewFixture):
                 self.assertNotIn(word, plain(msg))
             self.assertIn(key, plain(msg))
         self.assertFalse(self.actions("delete_msg"))
+
+    async def test_reply_uses_signed_original_id_and_never_binds_it_to_decision(self):
+        self.use_text()
+        key = await self.flag(mid=-123)
+        self.assertEqual(self.sends()[0][0], dict(type="reply", data=dict(id="-123")))
+        for mid, expected in (("-123", None), ("-889", ["违规", key])):
+            reply = self.router.quoted(
+                BOT, GROUP, ADMIN, [("reply", mid), ("at", str(BOT)), ("text", "违规")]
+            )
+            self.assertEqual(reply, expected)
+        self.assertFalse(self.actions("delete_msg"))
+        self.assertIn("正常", await self.handle(key, "正常"))
+        self.assertFalse(self.actions("delete_msg"))
+
+    async def test_invalid_message_id_keeps_one_notification_without_a_quote(self):
+        self.use_text()
+        await self.flag(mid="0")
+        self.assertEqual(len(self.sends()), 1)
+        self.assertNotIn("reply", [part["type"] for part in self.sends()[0]])
+        self.assertIn("「违规」", plain(self.sends()[0]))
 
     async def test_other_review_room_receives_no_mention_or_back_post(self):
         self.use_text()

@@ -1,7 +1,10 @@
 """安装 AstrBot 4.30.5 后运行，全部数据只写临时目录。"""
 
+import base64
+import io
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -133,6 +136,120 @@ class Framework(unittest.IsolatedAsyncioTestCase):
         self.assertIn("仅本群", replies[0].chain[0].text)
         self.ctx.llm_generate.assert_not_called()
 
+    async def _request_stats(self, command, *, actor="10002", admin=False):
+        event = self.event(
+            [
+                dict(type="at", data={"qq": "10001"}),
+                dict(type="text", data={"text": command}),
+            ]
+        )
+        event.message_obj.sender.user_id = actor
+        if admin:
+            event.role = "admin"
+        result = [r async for r in self.plugin.assistant(event)]
+        self.assertTrue(event.is_stopped())
+        self.ctx.llm_generate.assert_not_called()
+        return result
+
+    async def test_send_group_statistics_renders_exactly_one_image_of_this_group(self):
+        from PIL import Image
+
+        scope = "10001:12345"
+        self.plugin.store.save(scope, 0, dict(stats=True, debug_mode=True))
+        self.plugin.panel.group_names[scope] = "方舟交流一群"
+        self.plugin.store.speakers[scope, "10003"] = (time.monotonic(), "小鱼")
+        with self.plugin.store.db() as db:
+            db.executemany(
+                "INSERT INTO daily VALUES(?,?,?,?)",
+                [
+                    (scope, "2025-01-02", 10003, 17),
+                    ("10001:22345", "2025-01-02", 10003, 5),
+                    ("10002:12345", "2025-01-02", 10003, 20),
+                ],
+            )
+        service = self.plugin.panel.statistics
+        with patch.object(service, "render", wraps=service.render) as render:
+            for cmd, period in (
+                ("发送群聊统计", "总"),
+                ("发送群聊统计图 2025-01-02", "日"),
+                ("发统计图本周", "周"),
+            ):
+                replies = await self._request_stats(cmd)
+                self.assertEqual(len(replies), 1)
+                tag, picture = replies[0].chain
+                self.assertIn("【Q群管理工具】", tag.text)
+                self.assertEqual(type(picture).__name__, "Image")
+                self.assertTrue(picture.file.startswith("base64://"))
+                with Image.open(
+                    io.BytesIO(base64.b64decode(picture.file[9:], validate=True))
+                ) as im:
+                    self.assertEqual(im.format, "PNG")
+                    im.verify()
+                data = render.await_args.args[0]
+                self.assertEqual(
+                    (data["period"], data["bot"], data["group"]),
+                    (period, "10001", "12345"),
+                )
+                if period != "周":
+                    self.assertEqual((data["total"], data["active"]), (17, 1))
+        self.assertTrue(
+            all(c.args[0] == "get_group_member_info" for c in self.api.await_args_list)
+        )
+
+    async def test_send_stats_is_read_only_and_honors_authorization(self):
+        scope = "10001:12345"
+        self.cfg.update(dry_run=False)
+        service = self.plugin.panel.statistics
+        cmd = "发送群聊统计"
+        reply = await self._request_stats(cmd)
+        self.assertIn("开启群聊统计", reply[0].chain[0].text)
+        self.assertFalse(self.plugin.store.config(scope)["stats"])
+        self.plugin.store.save(scope, 0, dict(stats=True))
+        with patch.object(service, "render", return_value=b"png") as render:
+            reply = await self._request_stats(cmd + " 关闭")
+            self.assertIn("请发送", reply[0].chain[0].text)
+            self.assertTrue(self.plugin.store.config(scope)["stats"])
+            for word in (cmd, "关闭群聊统计"):
+                reply = await self._request_stats(
+                    word, actor="10003", admin=word != cmd
+                )
+                self.assertIn("仅本群", reply[0].chain[0].text)
+            render.assert_not_awaited()
+            reply = await self._request_stats(cmd, actor="10003", admin=True)
+            self.assertEqual(type(reply[0].chain[0]).__name__, "Image")
+            self.cfg["action_deny"] = [scope + ":10003:stats"]
+            self.assertFalse(await self._request_stats(cmd, actor="10003", admin=True))
+            self.cfg["action_deny"] = []
+            self.cfg["emergency_stop"] = True
+            self.assertFalse(await self._request_stats(cmd))
+            render.assert_awaited_once()
+
+    async def test_robot_admin_can_request_image_but_not_after_revocation(self):
+        scope = "10001:12345"
+        self.plugin.store.save(scope, 0, {"stats": True})
+        ledger = self.plugin.store.admins
+        ledger.change(self.plugin.manager, scope, 10003, True, -1, rev=0)
+        service = self.plugin.panel.statistics
+
+        async def revoke(data):
+            ledger.change(
+                self.plugin.manager,
+                scope,
+                10003,
+                False,
+                -1,
+                rev=ledger.snapshot(scope)["rev"],
+            )
+            return b"png"
+
+        with patch.object(service, "render", return_value=b"png") as render:
+            reply = await self._request_stats("群聊统计图", actor="10003")
+            self.assertEqual(type(reply[0].chain[0]).__name__, "Image")
+            render.side_effect = revoke
+            self.assertFalse(
+                await self._request_stats("发送群聊统计 本月", actor="10003")
+            )
+
     async def test_group_review_real_mention_quote_and_delete_only_after_admin_reply(
         self,
     ):
@@ -239,8 +356,9 @@ class Framework(unittest.IsolatedAsyncioTestCase):
             [p["data"]["qq"] for p in sent[0]["message"] if p["type"] == "at"],
             ["10003"],
         )
+        self.assertEqual(sent[0]["message"][0], dict(type="reply", data=dict(id="524")))
         self.assertTrue(
-            sent[0]["message"][0]["data"]["text"].startswith("【Q群管理工具】")
+            sent[0]["message"][1]["data"]["text"].startswith("【Q群管理工具】")
         )
         parts = [
             dict(type="reply", data={"id": "-710"}),
@@ -420,7 +538,7 @@ class Framework(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(ev.is_stopped())
             return replies[0].chain[0].text
 
-        self.assertIn("已添加", await command(10002, 500, "添加插件管理员", True))
+        self.assertIn("已添加", await command(10002, 500, "添加机器人管理员", True))
         self.assertIn("已开启", await command(10003, 501, "开启群聊统计"))
         self.cfg["action_deny"] = [scope + ":10003:stats_switch"]
         self.assertIn("无法设置", await command(10003, 502, "关闭群聊统计"))

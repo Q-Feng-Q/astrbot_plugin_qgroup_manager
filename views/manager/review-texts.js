@@ -172,7 +172,7 @@ export function createReviewTexts({$,node,button,icon,note,post,active,busy,lock
     draft.layout=mode
     for(const b of switches.children)b.setAttribute('aria-pressed',String(b.dataset.mode===mode))
     label.textContent=mode==='card'?'备用文字':'通知正文'
-    help.textContent=mode==='card'?'卡片展示摘要、原因和处理方式。图片无法生成时，自动改发备用文字。':'直接发送文字，适合不方便看图的群。审核编号可复制。'
+    help.textContent='发到本群时引用原发言。'+(mode==='card'?'卡片展示摘要、原因和处理方式，无法生成时改发备用文字。':'直接发送文字，审核编号可复制。')
    }
    if(matches(item,draft))drafts.delete(selected)
    else drafts.set(selected,draft)

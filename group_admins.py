@@ -9,15 +9,19 @@ from .onebot import OneBot, event_time
 from .policy import group_scopes, resolve
 
 WORDS = {
-    "添加插件管理员": "grant_admin",
-    "设置插件管理员": "grant_admin",
-    "移除插件管理员": "revoke_admin",
-    "取消插件管理员": "revoke_admin",
-    "删除插件管理员": "revoke_admin",
-    "插件管理员": "list_admins",
-    "插件管理员列表": "list_admins",
-    "查看插件管理员": "list_admins",
+    "添加机器人管理员": "grant_admin",
+    "设置机器人管理员": "grant_admin",
+    "移除机器人管理员": "revoke_admin",
+    "取消机器人管理员": "revoke_admin",
+    "删除机器人管理员": "revoke_admin",
+    "机器人管理员": "list_admins",
+    "机器人管理员列表": "list_admins",
+    "查看机器人管理员": "list_admins",
 }
+# v0.22 旧指令仍映射到相同的本群授权。名单和审计中的操作标识保持不变。
+WORDS.update(
+    {word.replace("机器人管理员", "插件管理员"): op for word, op in WORDS.items()}
+)
 ACCOUNT = re.compile(r"[1-9][0-9]{4,11}")
 
 
@@ -107,16 +111,16 @@ class Admins:
                 (scope,),
             ).fetchone()[0]
             if rev != current:
-                raise ValueError("本群插件管理员名单已变化，请刷新后重试")
+                raise ValueError("本群机器人管理员名单已变化，请刷新后重试")
             previous = db.execute(
                 "SELECT enabled FROM plugin_admin_changes WHERE scope=? AND uid=? ORDER BY revision DESC LIMIT 1",
                 (scope, uid),
             ).fetchone()
             if bool(previous and previous[0]) == enabled:
                 raise ValueError(
-                    "该成员已经是插件管理员"
+                    "该成员已经是机器人管理员"
                     if enabled
-                    else "该成员不在插件管理员名单中"
+                    else "该成员不在机器人管理员名单中"
                 )
             db.execute(
                 """INSERT INTO plugin_admin_changes(scope,uid,enabled,actor,created,joined,request)
@@ -204,7 +208,7 @@ async def command(
             op,
             0,
             "fixed",
-            "插件管理员",
+            "机器人管理员",
             "reject",
             "blocked",
             request,
@@ -222,7 +226,7 @@ async def command(
     try:
         if not valid() or await api.rank(actor) != 3:
             return reject(
-                "只有本群 QQ 群主可以在群里管理插件管理员。后台可在「群管理」中操作。"
+                "只有本群 QQ 群主能用群指令维护机器人管理员名单。后台可在「群管理」中操作。"
             )
         data = ledger.snapshot(scope)
         if op == "list_admins":
@@ -230,16 +234,18 @@ async def command(
                 return reject("群管理设置已变化")
             members = [m["qq"] for m in data["members"]]
             if not members:
-                return "本群暂无插件管理员。可发送 @机器人 添加插件管理员 @群友"
+                return "本群暂无机器人管理员。可发送 @机器人 添加机器人管理员 @群友"
             return (
-                "本群插件管理员（共 "
+                "本群机器人管理员（共 "
                 + str(len(members))
                 + " 人）\n"
                 + "、".join(members[:40])
                 + ("\n完整名单请在后台查看。" if len(members) > 40 else "")
             )
         if len(args) != 2 or not args[1].strip() or len(args[1]) > 80 or not request:
-            return reject("请直接 @机器人 添加插件管理员 @群友 或 移除插件管理员 QQ号")
+            return reject(
+                "请直接 @机器人 添加机器人管理员 @群友 或 移除机器人管理员 QQ号"
+            )
         name = args[1].strip()
         if ACCOUNT.fullmatch(name):
             target = int(name)
@@ -293,7 +299,7 @@ async def command(
                 "simulated",
                 request,
             )
-            return "当前为模拟模式，未更改本群插件管理员。"
+            return "当前为模拟模式，未更改本群机器人管理员。"
     except Exception:
         return reject("暂时无法核实本群群主或目标成员身份，未更改授权。")
     try:
@@ -310,11 +316,11 @@ async def command(
     except ValueError as exc:
         return reject(str(exc))
     except sqlite3.Error:
-        return "授权保存失败，请核对本群插件管理员名单。"
+        return "授权保存失败，请核对本群机器人管理员名单。"
     if enable:
-        result = f"已添加本群插件管理员 QQ {target}。可使用本群已开放的管理指令和审核功能，不占 QQ 群管理员名额。"
+        result = f"已添加本群机器人管理员 QQ {target}。可使用本群已开放的管理指令和审核功能，不占 QQ 群管理员名额。"
     else:
-        result = f"已移除 QQ {target} 在本群的插件管理员权限。"
+        result = f"已移除 QQ {target} 在本群的机器人管理员权限。"
     return result + warning
 
 

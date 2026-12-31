@@ -72,6 +72,9 @@ class ReviewCards(ReviewFixture):
             {p["user_id"] for p in self.actions("send_private_msg")}, {ADMIN, OWNER}
         )
         group = self.actions("send_group_msg")[0]["message"]
+        self.assertEqual(group[0], dict(type="reply", data=dict(id="22")))
+        self.assertEqual(sum(p["type"] == "reply" for p in group), 1)
+        self.assertTrue(group[1]["data"]["text"].startswith("【Q群管理工具】"))
         self.assertEqual(mentions(group), [str(USER)])
         self.assertIn("@机器人 违规 " + key, plain(group))
         self.assertEqual(len(images(group)), 1)
@@ -88,6 +91,7 @@ class ReviewCards(ReviewFixture):
             self.assertEqual(images(msg), [payload])
         for private in self.actions("send_private_msg"):
             msg = private["message"]
+            self.assertNotIn("reply", [p["type"] for p in msg])
             self.assertFalse(mentions(msg))
             self.assertIn("来源群 " + str(GROUP), plain(msg))
             self.assertIn("小林", plain(msg))
@@ -106,6 +110,7 @@ class ReviewCards(ReviewFixture):
         msg = self.sends()[0]
         self.assertEqual(len(images(msg)), 1)
         self.assertFalse(mentions(msg))
+        self.assertNotIn("reply", [p["type"] for p in msg])
         self.assertIn("来源群 " + str(GROUP), plain(msg))
         self.assertIn("小林", plain(msg))
         parts = [("reply", "-889"), ("text", "正常")]
@@ -140,6 +145,7 @@ class ReviewCards(ReviewFixture):
         self.assertEqual(len(self.sends()), 1)
         msg = self.sends()[0]
         self.assertFalse(images(msg))
+        self.assertEqual(msg[0], dict(type="reply", data=dict(id="22")))
         self.assertEqual(mentions(msg), [str(USER)])
         for word in ("备用", "测试一下", "固定规则", key):
             self.assertIn(word, plain(msg))

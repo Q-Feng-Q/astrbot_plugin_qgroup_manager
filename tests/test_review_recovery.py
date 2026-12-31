@@ -461,6 +461,9 @@ class Recovery(flow.ReviewFixture):
             await monitor.remind(*args)
             self.assertEqual(len(self.sends()), 2)
             self.assertIn("@机器人 违规 " + key, plain(self.sends()[-1]))
+            self.assertEqual(
+                self.sends()[-1][0], dict(type="reply", data=dict(id="22"))
+            )
             self.assertNotIn("引用", plain(self.sends()[-1]))
             self.assertEqual(
                 self.router.quoted(

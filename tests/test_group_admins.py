@@ -81,9 +81,9 @@ class GroupAdmins(ReviewFixture):
         return await self.panel.action({"action": action, "scope": SCOPE, **kwargs})
 
     async def test_owner_only_mentions_names_list_and_revoke(self):
-        parts = [("at", str(BOT)), ("text", "添加插件管理员 "), ("at", str(MOD))]
-        self.assertEqual(parse(parts, BOT, self.config), ["添加插件管理员", str(MOD)])
-        self.assertIsNone(parse([("text", "添加插件管理员 10007")], BOT, self.config))
+        parts = [("at", str(BOT)), ("text", "添加机器人管理员 "), ("at", str(MOD))]
+        self.assertEqual(parse(parts, BOT, self.config), ["添加机器人管理员", str(MOD)])
+        self.assertIsNone(parse([("text", "添加机器人管理员 10007")], BOT, self.config))
         for who, admin in ((ADMIN, False), (MOD, False), (USER, True)):
             self.assertIn(
                 "只有本群 QQ 群主",
@@ -93,36 +93,51 @@ class GroupAdmins(ReviewFixture):
         self.assertIn(
             "已添加", await self.cmd(*parse(parts, BOT, self.config), mid=600)
         )
-        self.assertIn(str(MOD), await self.cmd("插件管理员列表"))
+        self.assertIn(str(MOD), await self.cmd("机器人管理员列表"))
         self.assertIn(
-            "只有本群 QQ 群主", await self.cmd("添加插件管理员", str(USER), actor=MOD)
+            "只有本群 QQ 群主", await self.cmd("添加机器人管理员", str(USER), actor=MOD)
         )
         self.assertIn(
-            "只有本群 QQ 群主", await self.cmd("移除插件管理员", str(MOD), actor=ADMIN)
+            "只有本群 QQ 群主",
+            await self.cmd("移除机器人管理员", str(MOD), actor=ADMIN),
         )
-        self.assertIn("已移除", await self.cmd("移除插件管理员", "小风"))
-        self.assertIn("请勿重复", await self.cmd("添加插件管理员", str(MOD), mid=600))
+        self.assertIn("已移除", await self.cmd("移除机器人管理员", "小风"))
+        self.assertIn("请勿重复", await self.cmd("添加机器人管理员", str(MOD), mid=600))
         self.assertFalse(self.snapshot()["members"])
         self.assertFalse(self.writes())
 
+    async def test_previous_commands_use_the_same_list_and_permissions(self):
+        self.assertIn(
+            "只有本群 QQ 群主", await self.cmd("添加插件管理员", str(MOD), actor=ADMIN)
+        )
+        self.assertIn(
+            "已添加本群机器人管理员", await self.cmd("添加插件管理员", str(MOD))
+        )
+        self.assertIn(str(MOD), await self.cmd("机器人管理员列表"))
+        self.assertIn("已移除", await self.cmd("移除机器人管理员", str(MOD)))
+        self.assertIn("已添加", await self.cmd("添加机器人管理员", str(SECOND)))
+        self.assertIn(str(SECOND), await self.cmd("插件管理员列表"))
+        self.assertIn("已移除", await self.cmd("取消插件管理员", str(SECOND)))
+        self.assertFalse(self.snapshot()["members"] or self.writes())
+
     async def test_match_requires_scope_bound_confirmation_and_owner_recheck(self):
-        self.assertIn("2 位同名", await self.cmd("设置插件管理员", "风"))
+        self.assertIn("2 位同名", await self.cmd("设置机器人管理员", "风"))
         self.assertFalse(self.snapshot()["members"])
         self.assertIn("没有待选", await self.cmd("选", "2", actor=ADMIN))
         self.assertIn("已添加", await self.cmd("选", "2"))
         self.assertEqual([r["qq"] for r in self.snapshot()["members"]], [str(SECOND)])
-        await self.cmd("添加插件管理员", "风")
+        await self.cmd("添加机器人管理员", "风")
         self.roles[OWNER] = "admin"
         self.assertIn("只有本群", await self.cmd("选", "1"))
         self.roles[OWNER] = "owner"
-        await self.cmd("添加插件管理员", "风")
+        await self.cmd("添加机器人管理员", "风")
         self.rows.reverse()
         self.rows[0]["card"] = "变更"
         self.assertIn("已变化", await self.cmd("选", "1"))
         self.assertFalse(self.store.admins.grant(SCOPE, MOD))
 
     async def test_duplicate_names_with_same_text_but_changed_order(self):
-        await self.cmd("添加插件管理员", "风")
+        await self.cmd("添加机器人管理员", "风")
         self.rows.reverse()
         result = await self.cmd("选", "1")
         self.assertIn(str(MOD), result)
@@ -131,14 +146,14 @@ class GroupAdmins(ReviewFixture):
 
     async def test_target_must_be_current_member_and_no_bot_or_real_admin(self):
         for uid in [BOT, ADMIN, OWNER, 99999]:
-            self.assertNotIn("已添加", await self.cmd("添加插件管理员", str(uid)))
+            self.assertNotIn("已添加", await self.cmd("添加机器人管理员", str(uid)))
         self.config["actor_deny"] = [f"{SCOPE}:{MOD}"]
-        self.assertIn("名单", await self.cmd("添加插件管理员", str(MOD)))
+        self.assertIn("名单", await self.cmd("添加机器人管理员", str(MOD)))
         self.config["actor_deny"] = []
         self.config["dry_run"] = True
-        self.assertIn("模拟", await self.cmd("添加插件管理员", str(MOD)))
+        self.assertIn("模拟", await self.cmd("添加机器人管理员", str(MOD)))
         self.config["emergency_stop"] = True
-        self.assertIn("关闭", await self.cmd("添加插件管理员", str(MOD)))
+        self.assertIn("关闭", await self.cmd("添加机器人管理员", str(MOD)))
         self.assertEqual(self.snapshot()["rev"], 0)
 
     async def test_panel_scope_validation_confirmation_conflict_and_reload(self):
@@ -323,7 +338,7 @@ class GroupAdmins(ReviewFixture):
                 "SELECT rule_id FROM audit WHERE operation='message' AND actor=? ORDER BY id DESC LIMIT 1",
                 (MOD,),
             ).fetchone()
-            self.assertIn("插件管理员复核", row[0])
+            self.assertIn("机器人管理员复核", row[0])
 
     async def test_plugin_moderator_cannot_self_review_and_loses_access_immediately(
         self,

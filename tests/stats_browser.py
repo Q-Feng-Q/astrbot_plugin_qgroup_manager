@@ -125,6 +125,7 @@ def exercise(folder):
                 "runtime.js",
                 "health.js",
                 "runtime.css",
+                "admins.js",
                 "review-texts.js",
                 "review-texts.css",
                 "logo.png",

@@ -1,5 +1,6 @@
 """按机器人和群选择审核会话，统一标记插件实际发出的消息。"""
 
+import re
 from collections.abc import Mapping
 
 PLUGIN_LABEL = "【Q群管理工具】"
@@ -152,18 +153,34 @@ def tag_text(value):
     return value if value.startswith(PLUGIN_LABEL) else f"{PLUGIN_LABEL} {value}"
 
 
+def quote_message(message, mid):
+    """仅引用 OneBot 事件的原消息号，不把发言正文、卡片或回执号拼进引用段。"""
+    if not re.fullmatch(r"-?[1-9][0-9]{0,19}", str(mid)):
+        return message
+    if isinstance(message, str):
+        message = [{"type": "text", "data": {"text": message}}]
+    return [{"type": "reply", "data": {"id": str(mid)}}, *message]
+
+
 def tag_message(message):
     if isinstance(message, str):
         return tag_text(message)
     if isinstance(message, list):
-        if message and message[0].get("type") == "text":
-            first = message[0]
+        # 引用始终是首段，调试标识放在它之后的正文里。
+        start = 1 if message and message[0].get("type") == "reply" else 0
+        if len(message) > start and message[start].get("type") == "text":
+            first = message[start]
             data = first.get("data", {})
             return [
+                *message[:start],
                 dict(first, data=dict(data, text=tag_text(data.get("text", "")))),
-                *message[1:],
+                *message[start + 1 :],
             ]
-        return [{"type": "text", "data": {"text": PLUGIN_LABEL + " "}}, *message]
+        return [
+            *message[:start],
+            {"type": "text", "data": {"text": PLUGIN_LABEL + " "}},
+            *message[start:],
+        ]
     return message
 
 

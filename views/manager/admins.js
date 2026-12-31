@@ -1,28 +1,28 @@
 // 名单独立保存，不把授权放进群规草稿或模板。
 export function adminCard({node,button,card,pair,hint,icon,note,confirm,post,scope,groupName,current,busy,lock}){
  const [bot,gid]=scope.split(':')
- const box=card('插件管理员','users'),head=box.querySelector('.config-head')
+ const box=card('机器人管理员','users'),head=box.querySelector('.config-head')
  box.id='pluginAdmins'
  const count=node('span','', 'pill gray')
  const refresh=button('刷新',load,'link')
- refresh.prepend(icon('refresh'));refresh.setAttribute('aria-label','刷新插件管理员')
+ refresh.prepend(icon('refresh'));refresh.setAttribute('aria-label','刷新机器人管理员')
  head.append(count,refresh)
  const search=node('div','','admin-search'),field=node('input')
  field.placeholder='QQ 号、昵称或群名片';field.maxLength=80;field.autocomplete='off'
- field.setAttribute('aria-label','查找插件管理员候选人')
+ field.setAttribute('aria-label','查找机器人管理员候选人')
  const find=button('查找',lookup,'primary')
  find.prepend(icon('search'))
  search.append(field,find)
  const message=node('div','','admin-state'),choices=node('div','','admin-candidates')
  const roster=node('div','','admin-roster')
  message.setAttribute('role','status')
- roster.setAttribute('aria-label','本群插件管理员')
+ roster.setAttribute('aria-label','本群机器人管理员')
  const tip=node('details','','admin-tip')
  tip.append(node('summary','查看权限及群主指令'),
   hint('可执行本群已开放的管理指令，也能处理指定会话中的本群审核。高风险操作仍需另一个人确认。不能转授权限、任免 QQ 官方管理员或进入 AstrBot 后台。'),
-  node('code','@机器人 添加插件管理员 @群友'),
-  node('code','@机器人 移除插件管理员 @群友'),
-  node('code','@机器人 插件管理员列表'))
+  node('code','@机器人 添加机器人管理员 @群友'),
+  node('code','@机器人 移除机器人管理员 @群友'),
+  node('code','@机器人 机器人管理员列表'))
  box.append(hint('只在本群生效，不占 QQ 管理员名额。确认后立即保存，成员退群时自动移除。'),search,message,choices,roster,tip)
  const names=new Map()
  let data=null,serial=0,saving=false
@@ -60,7 +60,7 @@ export function adminCard({node,button,card,pair,hint,icon,note,confirm,post,sco
   count.textContent=next.members.length+' 人'
   choices.replaceChildren()
   roster.replaceChildren(...next.members.map(m=>row(m,false)))
-  if(!next.members.length)roster.append(hint('还没有插件管理员，可查找本群成员添加。'))
+  if(!next.members.length)roster.append(hint('还没有机器人管理员，可查找本群成员添加。'))
  }
  async function load(){
   if(saving)return
@@ -95,7 +95,7 @@ export function adminCard({node,button,card,pair,hint,icon,note,confirm,post,sco
   if(!live()||!data||busy()||saving)return
   const rev=data.rev
   const what=enabled?'添加':'移除'
-  const ok=await confirm(what+'插件管理员',[
+  const ok=await confirm(what+'机器人管理员',[
    groupName+'（群号 '+gid+'） · 机器人 '+bot,
    (title==='QQ '+person.qq?'':title+' · ')+'QQ '+person.qq,
    enabled?'确认后可在本群使用管理指令和人工审核。不会改变 QQ 官方身份、模型或群规则。':'确认后立即撤销本插件授予的管理权限。该成员原有的 QQ 或 AstrBot 管理员身份不受影响。'
@@ -109,7 +109,7 @@ export function adminCard({node,button,card,pair,hint,icon,note,confirm,post,sco
    if(out.error){show(out.error,true);return}
    if(enabled&&person.name)names.set(person.qq,person.name)
    field.value='';paint(out);show(out.warning,!!out.warning)
-   note('已'+what+'本群插件管理员 QQ '+person.qq)
+   note('已'+what+'本群机器人管理员 QQ '+person.qq)
   }catch{if(live())show('未能确认操作结果，请刷新名单后核对。',true)}
   finally{box.inert=false;lock(false);saving=false;waiting(false)}
  }

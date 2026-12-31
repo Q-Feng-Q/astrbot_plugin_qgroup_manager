@@ -523,7 +523,14 @@ def exercise(folder):
             tab("群管理")
             assert "友善交流" in page.locator("#field-group_rules").input_value()
             box = page.locator("#pluginAdmins")
-            search = box.get_by_label("查找插件管理员候选人")
+            box.locator("summary").click()
+            assert "@机器人 添加机器人管理员 @群友" in box.inner_text()
+            assert "@机器人 移除机器人管理员 @群友" in box.inner_text()
+            assert "@机器人 机器人管理员列表" in box.inner_text()
+            assert "插件管理员" not in box.inner_text()
+            assert "@机器人 发送群聊统计" in page.locator("body").inner_text()
+            box.locator("summary").click()
+            search = box.get_by_label("查找机器人管理员候选人")
             search.fill("小林")
             press("查找", box)
             rows = box.locator(".admin-candidates .admin-row")
@@ -549,12 +556,12 @@ def exercise(folder):
             page.set_viewport_size({"width": 385, "height": 860})
             page.locator("#mobileGroups").select_option(b)
             assert page.locator("#field-group_rules").input_value() == ""
-            box.get_by_text("还没有插件管理员", exact=False).wait_for()
+            box.get_by_text("还没有机器人管理员", exact=False).wait_for()
             assert not roster.count()
             page.locator("#mobileGroups").select_option(a)
             press("移除 QQ 71111", box)
             press("确认移除", modal)
-            box.get_by_text("还没有插件管理员", exact=False).wait_for()
+            box.get_by_text("还没有机器人管理员", exact=False).wait_for()
             assert not store.admins.grant(a, 71111)
             panel.directory.calls.pop(a, None)
             panel.directory.platforms.pop(a, None)
@@ -841,7 +848,12 @@ def exercise(folder):
             press("操作审计", page.locator("#tabs"))
             assert "撤销授权" in page.locator("#audit .records").inner_text()
             audit_view = page.locator("#audit .records").inner_text()
-            for text in ("QQ 已通知入群", "未获知", "添加插件管理员", "移除插件管理员"):
+            for text in (
+                "QQ 已通知入群",
+                "未获知",
+                "添加机器人管理员",
+                "移除机器人管理员",
+            ):
                 assert text in audit_view, text
             only_issues = page.get_by_label("只看审核异常")
             only_issues.check()

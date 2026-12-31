@@ -153,7 +153,7 @@ class Statistics:
                 None,
             )
         if enabled:
-            return "本群已开启发言统计。可 @机器人 群聊统计 本周 查看图片，也支持日、月、年和总榜。"
+            return "本群已开启发言统计。发送「@机器人 发送群聊统计」获取总榜图片，也可以加「今天」「本周」「本月」等周期。"
         return "本群已关闭发言统计，停止记录和榜单推送，历史数据保留。"
 
     def blocked(self, scope):

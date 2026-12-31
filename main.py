@@ -26,7 +26,13 @@ from .review import Review
 from .routing import Router, receipt
 from .rules import action_denied, actor_rule
 from .semantics import Semantic
-from .stats_periods import STAT_COMMANDS, STAT_SWITCHES, USAGE, parse_period
+from .stats_periods import (
+    STAT_COMMANDS,
+    STAT_QUERIES,
+    STAT_SWITCHES,
+    USAGE,
+    parse_period,
+)
 from .stats_service import speaker_name
 
 
@@ -38,7 +44,7 @@ def _bot_call(event):
     return call
 
 
-@register(NAME, "Q-Feng-Q", "Q群管理工具", "v0.22.0")
+@register(NAME, "Q-Feng-Q", "Q群管理工具", "v0.23.0")
 class QGroupManager(Star):
     def __init__(self, context: Context, config=None):
         super().__init__(context)
@@ -485,28 +491,38 @@ class QGroupManager(Star):
 
                 from .dashboard import summary
 
+                action = STAT_SWITCHES.get(args[0])
+                if args[0] in STAT_QUERIES and args[1:] in (["开启"], ["关闭"]):
+                    action = args[1] == "开启"
+                # 本群已认证的 AstrBot 管理员也能查询图片。统计开关仍核对实时群权限。
+                read_as_admin = action is None and event.is_admin() is True
                 call = _bot_call(event)
-                try:
-                    admin_api = OneBot(call, gid, self.store, bot)
-                    rank = await admin_api.management_rank(actor)
-                except Exception:
-                    rank = 0
+                admin_api = OneBot(call, gid, self.store, bot)
+                rank = 0
+                if not read_as_admin:
+                    try:
+                        rank = await admin_api.management_rank(actor)
+                    except Exception:
+                        if stats_allowed():
+                            yield self.reply(
+                                event, "无法核实你在本群的管理身份，请稍后重试。"
+                            )
+                        return
                 if not stats_allowed():
                     return
-                if rank < 2:
-                    yield self.reply(
-                        event,
-                        "仅本群群主或管理员可查看或设置群聊统计，包括本群插件管理员",
+                if not read_as_admin and rank < 2:
+                    why = (
+                        "仅本群群主、群管理员、机器人管理员或 AstrBot 管理员可以查看统计图。"
+                        if action is None
+                        else "仅本群群主、群管理员或机器人管理员可以开关发言统计。"
                     )
+                    yield self.reply(event, why)
                     return
-                action = STAT_SWITCHES.get(args[0])
                 if args[0] in STAT_SWITCHES and len(args) > 1:
                     yield self.reply(
                         event, "请直接说「开启群聊统计」或「关闭群聊统计」。"
                     )
                     return
-                if args[1:] in (["开启"], ["关闭"]):
-                    action = args[1] == "开启"
                 if action is not None:
                     yield self.reply(
                         event,
@@ -535,10 +551,13 @@ class QGroupManager(Star):
                     png = await self.panel.statistics.render(data)
                     result = event.chain_result([Image.fromBytes(png)])
                 except Exception:
-                    result = event.plain_result(summary(data))
+                    result = event.plain_result(
+                        "统计图片生成失败，以下为文字榜单。\n" + summary(data)
+                    )
                 if (
                     stats_allowed()
                     and admin_api.grants_current()
+                    and (not read_as_admin or event.is_admin() is True)
                     and self.store.config(scope)["stats"]
                 ):
                     yield self.tagged(event, result)

@@ -303,7 +303,7 @@ class Activities:
             )
             members = await api.request("get_group_member_list", no_cache=True)
             if not api.grants_current():
-                return "插件管理员权限已变化，请重新核实"
+                return "机器人管理员权限已变化，请重新核实"
             result = [
                 str(m["user_id"])
                 for m in members

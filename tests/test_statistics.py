@@ -112,11 +112,22 @@ class Calendar(unittest.TestCase):
             ("群聊统计本周", ["群聊统计", "本周"]),
             ("群统计近30天", ["群统计", "近30天"]),
             ("群聊统计", ["群聊统计"]),
+            ("发送群聊统计", ["发送群聊统计"]),
+            ("发送群聊统计 本月", ["发送群聊统计", "本月"]),
+            ("发送群聊统计上周", ["发送群聊统计", "上周"]),
+            ("发送群聊统计图周榜", ["发送群聊统计图", "周榜"]),
+            ("群聊统计图", ["群聊统计图"]),
+            ("发统计图今天", ["发统计图", "今天"]),
+            ("群聊统计图片", ["群聊统计", "图片"]),
+            ("发送群聊统计关闭", None),
+            ("发送群聊统计怎么用", None),
+            ("/发送群聊统计", None),
             ("群聊统计怎么用", None),
             ("/群聊统计", None),
         ):
             self.assertEqual(read(text), expected)
         self.assertIsNone(parse([("text", "开启群聊统计")], 10001, {}))
+        self.assertIsNone(parse([("text", "发送群聊统计")], 10001, {}))
         self.assertIsNone(parse([("at", "10002"), ("text", "群统计")], 10001, {}))
 
     def test_display_names_are_same_group_and_actor_only(self):
