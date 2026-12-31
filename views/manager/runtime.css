@@ -60,6 +60,17 @@ dialog:has(>.runtime-body){width:min(706px,95vw);max-height:94dvh;overscroll-beh
 .runtime-body .runtime-empty{margin:15px 0 7px;color:var(--mute);line-height:1.6}
 .runtime-actions{flex-wrap:wrap}
 .runtime-actions small{color:var(--mute);font-size:12px}
+.risk-body .risk-target{padding:13px 0 10px;font-weight:600;overflow-wrap:anywhere}
+.risk-summary{padding:12px 14px;background:var(--wash);color:var(--tone);border-radius:10px}
+.risk-summary b{font-size:15px;font-variant-numeric:tabular-nums}
+.risk-summary small{display:block;color:inherit;line-height:1.65;margin-top:3px}
+.risk-summary strong{white-space:nowrap}
+.risk-options{border:1px solid var(--line);border-radius:11px;margin-top:11px;padding:0 14px}
+.risk-options summary{cursor:pointer;line-height:22px;padding:11px 0;font-size:14px}
+.risk-options summary span{float:right;color:var(--mute);font-size:12px;font-variant-numeric:tabular-nums}
+.risk-options[open] summary{border-bottom:1px solid var(--line)}
+.risk-options .runtime-permission{margin:0;padding:10px 0}
+.risk-options .runtime-permission input{flex-shrink:0}
 .runtime-error:not(:empty){flex-basis:100%;font-size:13px;color:#b62f44;overflow-wrap:anywhere}
 .runtime-error:empty{display:none}
 [data-theme=dark] #mode{background:var(--wash);color:var(--tone)}

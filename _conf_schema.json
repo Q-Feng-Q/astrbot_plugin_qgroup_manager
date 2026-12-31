@@ -56,7 +56,7 @@
     "description": "本群独立模型。可在运行设置中按群选择。每行填写 机器人QQ:群号=模型供应商ID，未指定的群跟随默认模型。"
   },
   "whole_ban_groups": {
-    "description": "额外允许全群禁言与解除审批的范围，机器人QQ:群号，默认全部禁止",
+    "description": "允许有权限的管理员直接开启与解除全群禁言。每行填写 机器人QQ:群号，默认关闭。",
     "type": "list",
     "default": []
   },
@@ -68,7 +68,7 @@
   "risk_permissions": {
     "type": "list",
     "default": [],
-    "description": "高风险申请范围，每项 机器人QQ:群号:操作英文名，需双人审批"
+    "description": "高危指令授权。可在本群「群管理」中单独开启，每项 机器人QQ:群号:操作英文名。授权后管理员直接执行，踢人、拉黑和清理共用 10 分钟 5 人限额。"
   },
   "interaction_groups": {
     "type": "list",

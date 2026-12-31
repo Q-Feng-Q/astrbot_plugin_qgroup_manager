@@ -14,6 +14,26 @@ const preset=['兼职','返利','刷单','扫码','私聊','低价代充','引�
 const riskTerms=['赌博','网赌','博彩','下注','带单','翻本','跑分日结','洗钱','代收款','租卡','实名号','灰产','偏门','赚快钱','躺赚','日入','垫资','追损','荐股','套现','开盒','违禁品','假证','加我','看主页','私信']
 const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b)
 const termsOf=text=>[...new Set(text.split(/\n/).map(x=>x.trim()).filter(Boolean))]
+const riskyCommands=[
+ ['移出成员',[
+  ['risk_kick','踢人','移出群聊，允许重新申请加入。'],
+  ['risk_blacklist','拉黑','移出群聊并请求 QQ 拒绝再次入群。'],
+  ['risk_cleanup','清理不活跃成员','至少 30 天未活跃，每次最多 3 人。']
+ ]],
+ ['群内管理',[
+  ['whole_ban','全群禁言与解除','允许管理员开启和解除全群禁言。'],
+  ['risk_recall','批量撤回','从最近 50 条中撤回指定成员最多 5 条消息。'],
+  ['risk_promote','设管理员','任命 QQ 群管理员，要求机器人是群主。'],
+  ['risk_demote','取消管理员','撤销 QQ 群管理员，要求机器人是群主。'],
+  ['risk_title','设置头衔','机器人必须是群主，仍按头衔内容规则检查。'],
+  ['risk_ask_title','成员申请头衔','成员可提出申请，仍由管理员审核。']
+ ]],
+ ['资料与公告',[
+  ['risk_rename','改群名'],['risk_notice','发公告'],['risk_everyone','提醒全体'],
+  ['risk_portrait','改群头像'],['risk_photo_notice','发图片公告'],
+  ['risk_upload','上传群文件'],['risk_remove_file','删除群文件']
+ ]]
+]
 
 export function createRuntime({$,node,icon,button,dialog,showDialog,decisionDialog,toggleInput,note,
  post,busy,lock,current,keys,group,adopt}){
@@ -45,9 +65,72 @@ export function createRuntime({$,node,icon,button,dialog,showDialog,decisionDial
    const data=await post({action:'runtime_options',scope})
    if(data.error)throw Error(data.error)
    if(data.scope!==scope||!data.values)throw Error('运行设置不可用，请更新插件后重新打开面板')
-   draw(data,focus)
+   if(focus==='risk'&&scope!=='*')drawRisk(data)
+   else draw(data,focus)
   }catch(e){note(e.message||'运行设置加载失败，请刷新面板')}
   finally{lock(false)}
+ }
+ function drawRisk({scope,values,revision,kick_status:quota,writable}){
+  if(!quota)throw Error('请更新插件后重新打开高危指令授权')
+  const body=node('div','','runtime-body risk-body'),fields=new Map(),counts=[]
+  const target=(group(scope).name||'本群')+' · 群号 '+scope.split(':')[1]+' · 机器人 '+scope.split(':')[0]
+  const summary=node('div','','risk-summary '+(quota.remaining?'amber':'green'))
+  const statusLabel=node('b',quota.remaining?'踢人已暂停 · 还剩约 '+Math.ceil(quota.remaining/60)+' 分钟':
+   '近 '+quota.window+' 分钟已用 '+quota.used+' / '+quota.limit+' 人')
+  const policy=node('small','踢人、拉黑和清理共用限额。超额时拦截本次操作，暂停 '+quota.cooldown+' 分钟，并在本群 @群主。')
+  const restore=node('small','仅群主可发送 ')
+  restore.append(node('strong','@机器人 恢复踢人'),' 提前解除暂停。')
+  summary.append(statusLabel,policy,restore)
+  body.append(node('p',target,'risk-target'),summary)
+  const info=!values.commands?'群管理指令已关闭。':values.mode==='live'?'':modes[values.mode][0]+'中。'
+  body.append(node('p',info+'正式运行时，有权限的管理员可直接执行已开启的指令。踢人等指令可省略理由。','runtime-hint'))
+  const actions=node('div','','dialog-actions runtime-actions'),error=node('div','','runtime-error')
+  error.setAttribute('role','alert')
+  const status=node('small'),submit=button('保存本群授权',save,'primary')
+  for(const [name,items] of riskyCommands){
+   const box=node('details','','risk-options'),heading=node('summary'),count=node('span')
+   box.open=!counts.length
+   heading.append(node('b',name),count);box.append(heading)
+   for(const [key,label,desc] of items){
+    const row=node('label','','runtime-permission'),copy=node('div')
+    const control=toggleInput(label,values[key],update)
+    control.id='runtime-'+key;control.disabled=!writable
+    fields.set(key,{control,label})
+    copy.append(node('b',label))
+    if(desc)copy.append(node('small',desc))
+    row.append(copy,control);box.append(row)
+   }
+   counts.push(()=>{count.textContent=items.filter(([key])=>fields.get(key).control.checked).length+' / '+items.length+' 已开启'})
+   body.append(box)
+  }
+  function changes(){
+   const patch={}
+   for(const [key,{control}] of fields)if(control.checked!==values[key])patch[key]=control.checked
+   return patch
+  }
+  function update(){
+   for(const paint of counts)paint()
+   const count=Object.keys(changes()).length
+   status.textContent=!writable?'配置只读':count?'已更改 '+count+' 项':'仅本群生效'
+   submit.disabled=!writable||!count
+  }
+  async function save(){
+   if(busy()||submit.disabled)return
+   const patch=changes(),lines=[target]
+   for(const [key,on] of Object.entries(patch))lines.push((on?'开启':'关闭')+'「'+fields.get(key).label+'」')
+   if(Object.values(patch).includes(true))lines.push('授权后，有权限的管理员可直接执行相关指令。成员申请头衔仍需审核。')
+   if(!await decisionDialog('确认本群授权',lines,'确认保存')||!body.isConnected)return
+   lock(true);dialog.inert=true;error.textContent=''
+   let result
+   try{
+    result=await post({action:'runtime_save',scope,revision,confirmed:true,patch})
+    if(result.error||!result.state)throw Error(result.error||'请刷新面板核对授权')
+   }catch(e){error.textContent=e.message||'授权保存失败，请刷新后重试';return}
+   finally{dialog.inert=false;lock(false)}
+   dialog.close();adopt(result.state);note(result.warning||'本群高危指令授权已保存')
+  }
+  actions.append(error,status,button('取消',()=>dialog.close()),submit)
+  update();showDialog('高危指令授权',body,actions)
  }
  function draw(data,focus){
   const {scope,values:base}=data,local=scope!=='*'

@@ -70,11 +70,8 @@ class Suite(unittest.IsolatedAsyncioTestCase):
 
     async def test_kick(self):
         self.config["risk_permissions"] = [self.scope + ":kick"]
-        reply = await self.message("踢人 10003 广告")
-        key = re.search("[0-9a-f]{12}", reply)[0]
-        await self.message("批准 " + key, 10002, 2)
-        self.assertFalse(self.calls)
-        await asyncio.gather(*(self.message("批准 " + key, 10004, n) for n in (3, 4)))
+        results = await asyncio.gather(*(self.message("踢人 10003") for _ in range(3)))
+        self.assertEqual(sum(bool(text and "已执行" in text) for text in results), 1)
         self.assertEqual(
             self.calls,
             [
@@ -87,17 +84,14 @@ class Suite(unittest.IsolatedAsyncioTestCase):
 
     async def test_revoked(self):
         self.config["risk_permissions"] = [self.scope + ":blacklist"]
-        reply = await self.message("拉黑 10003 广告")
-        key = re.search("[0-9a-f]{12}", reply)[0]
         self.roles[10003] = "admin"
-        await self.message("批准 " + key, 10004, 2)
+        reply = await self.message("拉黑 10003 广告")
+        self.assertIn("权限不足", reply)
         self.assertFalse(self.calls)
 
     async def test_group(self):
         self.config["risk_permissions"] = [self.scope + ":rename"]
-        reply = await self.message("改群名 测试群")
-        key = re.search("[0-9a-f]{12}", reply)[0]
-        await self.message("批准 " + key, 10004, 2)
+        self.assertIn("已执行", await self.message("改群名 测试群"))
         self.assertEqual(self.calls[0][1]["group_name"], "测试群")
 
     async def test_disabled(self):
@@ -254,9 +248,7 @@ class Suite(unittest.IsolatedAsyncioTestCase):
             asset_names=["test.png", "../x"],
         )
         self.assertNotIn("批准", await self.message("上传群文件 ../x"))
-        answer = await self.message("上传群文件 test.png")
-        key = re.search("[0-9a-f]{12}", answer)[0]
-        await self.message("批准 " + key, 10004, 2)
+        self.assertIn("已执行", await self.message("上传群文件 test.png", mid=2))
         self.assertEqual(self.calls[0][1]["file"], "/media/10001_12345/test.png")
 
     async def test_poll(self):
@@ -393,12 +385,15 @@ class Suite(unittest.IsolatedAsyncioTestCase):
             return await original(action, **kw)
 
         self.call = call
-        reply = await self.message("批量撤回 10003 1")
-        key = re.search("[0-9a-f]{12}", reply)[0]
+        key = self.manager.approvals.create(
+            10001, 12345, 10002, "recall", '[10003, "1", [1]]', "aiocqhttp:10001:12345:1"
+        )
         messages[0]["message_id"] = 2
         reply = await self.message("批准 " + key, 10004, 2)
         self.assertIn("变化", reply)
         self.assertFalse(self.calls)
+        self.assertIn("已执行", await self.message("批量撤回 10003 1", mid=3))
+        self.assertEqual(self.calls, [("delete_msg", {"message_id": 2})])
 
     async def test_profile(self):
         from astrbot_plugin_qgroup_manager.messaging import Private
@@ -992,12 +987,7 @@ class Suite(unittest.IsolatedAsyncioTestCase):
 
     async def test_routed_risk(self):
         self.setup_routes()
-        self.assertIsNone(await self.message("全群禁言 维护"))
-        key = re.search("[a-f0-9]{12}", self.calls[0][1]["message"])[0]
-        self.calls.clear()
-        await self.router.handle(self.call, 10001, 0, 10002, ["批准", key], 2)
-        self.assertFalse(self.calls)
-        await self.router.handle(self.call, 10001, 88888, 10006, ["批准", key], 3)
+        self.assertIn("开启", await self.message("全群禁言 维护"))
         self.assertEqual(
             self.calls, [("set_group_whole_ban", dict(group_id=12345, enable=True))]
         )

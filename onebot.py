@@ -8,6 +8,10 @@ from .delivery import tagged_params
 RANK = {"owner": 3, "admin": 2, "member": 1}
 
 
+class Rejected(ValueError):
+    """协议明确拒绝了请求，与断线、超时等结果未知的情况分开处理。"""
+
+
 def event_time(value):
     """只接受 OneBot 的秒级时间戳。缺失或异常时由调用方决定是否使用。"""
     raw = str(value)
@@ -26,11 +30,20 @@ class OneBot:
 
     async def call_private(self, action, **params):
         params = tagged_params(self.store, self.bot, self.group, action, params)
-        result = await asyncio.wait_for(self.call(action, **params), timeout=10)
-        if isinstance(result, dict) and (
-            result.get("retcode", 0) != 0 or result.get("status", "ok") != "ok"
-        ):
-            raise ValueError("OneBot request failed")
+        try:
+            result = await asyncio.wait_for(self.call(action, **params), timeout=10)
+        except Exception as exc:
+            # aiocqhttp 把明确失败封装为 ActionFailed，原始结果可能含敏感信息。
+            response = getattr(exc, "result", None)
+            if isinstance(response, dict) and response.get("status") == "failed":
+                raise Rejected("OneBot request failed") from None
+            raise
+        if isinstance(result, dict):
+            status = result.get("status", "ok")
+            if status == "failed" or (status == "ok" and result.get("retcode", 0) != 0):
+                raise Rejected("OneBot request failed")
+            if status != "ok":
+                raise ValueError("OneBot result not confirmed")
         return result
 
     async def member(self, uid):

@@ -88,6 +88,62 @@ class RuntimeTest(unittest.TestCase):
             revision=(options or self.options(scope))["revision"],
         )
 
+    def test_risk_grants_are_scoped_backed_up_and_cannot_reset_kicks(self):
+        self.cfg.update(
+            risk_permissions=[f"{B}:kick", f"{A}:notice"], whole_ban_groups=[B]
+        )
+        self.cfg.save_config()
+        before = self.options()
+        self.assertFalse(before["values"]["risk_kick"])
+        self.assertTrue(before["values"]["risk_notice"])
+        self.assertNotIn("risk_kick", self.options("*")["values"])
+        self.assertIn("error", self.apply({"risk_kick": True}, "*"))
+        for invalid in [
+            {"risk_kick": 1},
+            {"risk_permissions": [f"{B}:kick"]},
+            {"risk_unsupported": True},
+            {"kick_status": {}},
+            {"resume_kick": True},
+        ]:
+            self.assertIn("error", self.apply(invalid))
+        self.assertIn("error", self.apply({"risk_kick": True}, confirmed=False))
+        self.assertFalse(
+            self.apply({"risk_kick": True, "whole_ban": True})["global_changed"]
+        )
+        self.assertEqual(
+            self.cfg["risk_permissions"], [f"{B}:kick", f"{A}:notice", f"{A}:kick"]
+        )
+        self.assertEqual(self.cfg["whole_ban_groups"], [B, A])
+        self.assertEqual(self.cfg, self.cfg.read())
+        self.assertTrue(self.cfg["emergency_stop"])
+        self.assertEqual(
+            self.apply({"risk_cleanup": True}, options=before)["code"],
+            "settings_changed",
+        )
+        with self.plugin.store.db() as db:
+            self.assertEqual(
+                json.loads(
+                    db.execute("SELECT scopes FROM risk_scope_history").fetchone()[0]
+                ),
+                [f"{B}:kick", f"{A}:notice"],
+            )
+            self.assertEqual(
+                json.loads(
+                    db.execute("SELECT scopes FROM whole_ban_scope_history").fetchone()[
+                        0
+                    ]
+                ),
+                [B],
+            )
+        guard = self.plugin.manager.kicks
+        guard.reserve(10001, 12345, "full", 5)
+        guard.reserve(10001, 12345, "pause", 1)
+        self.apply({"risk_kick": False, "whole_ban": False})
+        self.assertEqual(self.cfg["whole_ban_groups"], [B])
+        self.assertEqual(self.cfg["risk_permissions"], [f"{B}:kick", f"{A}:notice"])
+        self.assertGreater(self.options()["kick_status"]["remaining"], 0)
+        self.assertEqual(self.options(B)["kick_status"]["remaining"], 0)
+
     def test_release_stop_together_with_model_and_specific_grants(self):
         before = self.options()
         self.assertEqual(before["values"]["mode"], "stop")

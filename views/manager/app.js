@@ -84,8 +84,8 @@ Object.assign(labels,{
 const sections=['入群规则','内容审核','审核通知','群管理']
 const modeOptions={current:'本群',custom:'指定群',none:'不发群聊'}
 choices.review_mode={...modeOptions,auto:'自动判断'}
-const hints={fuse_limit:'同群一分钟内最多 1 至 3 次消息处罚。超出后暂停消息撤回和禁言，并通知审核会话。',fuse_minutes:'1 至 60 分钟，到期自动恢复。',card_default:'放行只允许本次名片修改，仍须通过权限校验。',title_default:'放行只通过内容检查，不代替高风险审批。',appeal_default:'放行表示受理后转交管理员，不自动解禁。',command_default:'放行仅提示标准命令，不直接执行。',message_default:'拒绝会按处罚设置处理。',join_default:'放行会尝试同意申请，请谨慎设置。',llm_all:'关闭时仅检查含预筛词的群消息。开启后检查所有未命中硬规则的文本，可能增加模型费用与审核通知。',llm_rules:'每行一条，最多 12 条。允许则放行，拒绝按消息防护设置处理。',join_llm_rules:'仅规则优先模式生效。允许仍需满足等级门槛，拒绝将直接拒绝申请。',review_group:'请输入一个独立的管理群号，机器人需要加入该群。',review_users:'每行一个 QQ 号，最多 20 人。只通知来源群群主、群管理员、机器人管理员或 AstrBot 管理员。',builtin:'识别常见的引流与刷单广告',words:'每行一个，命中任意一项触发',exempt:'每行一个 QQ 号，跳过消息检查',flood:'窗口内达到此数量判定刷屏，0 关闭',window:'刷屏计数的时间范围，单位秒',night:'北京时间，支持跨日。留空关闭',punish:'需同时开放本群自动操作权限',join_mode:'优先匹配拒绝词，再核对通过回答',report_at:'北京时间，留空不推送',recall:'需单独开放消息管理权限'}
-const names={update_group_model:'更新本群模型',runtime_settings:'运行设置',update_runtime:'更新全局设置',update_access:'更新本群授权',paused:'处罚暂停中',tripped:'已触发熔断',repeated:'重复发言',confirmed:'已确认',content:'内容规则',default:'默认方式',selected:'已选择',unmatched:'规则未匹配',allow:'放行',deny:'拒绝',dismissed:'判定正常',notify:'审核通知',review_group:'审核群',review_user:'审核私聊',unconfigured:'未配置接收人',fixed:'硬规则',llm:'模型判断',human:'人工审批',mute:'禁言',release:'解禁',join:'入群审核',member:'查询成员',card:'修改名片',lock:'全群禁言',unlock:'解除全群禁言',kick:'踢出成员',blacklist:'拉黑',promote:'设管理员',demote:'取消管理员',notice:'发公告',everyone:'提醒全体',title:'设置头衔',query:'信息查询',review:'人工复核',authorized:'权限通过',hierarchy:'权限不足',verb:'指令识别',message:'消息分析',join_review:'入群审核',simulation:'模拟运行',waiting:'待审批',success:'已完成',simulated:'模拟通过',pending:'执行中',unconfirmed:'待核实',failed:'失败',ignored:'已忽略',expired:'已过期',skipped:'已跳过',blocked:'已拦截',rejected:'已拒绝',suggested:'已建议',observed:'仅记录',word:'命中违禁词',flood:'触发刷屏限制',clear:'未命中',night:'宵禁时段',builtin:'命中广告词',manual:'转人工审核',pass:'通过',reject:'拒绝',exempt:'免检',ignore:'忽略',limited:'已限流',counting:'累计中',protected:'受保护',semantic:'语义判断',no_match:'未匹配',invalid:'参数无效',disabled:'未启用',emergency:'急停',ambiguous:'成员重名',rename:'修改群名',upload:'上传群文件',cleanup:'清理成员',recall:'批量撤回',like:'点赞',poke:'戳一戳',unknown:'待核实'}
+const hints={fuse_limit:'同群一分钟内最多 1 至 3 次消息处罚。超出后暂停消息撤回和禁言，并通知审核会话。',fuse_minutes:'1 至 60 分钟，到期自动恢复。',card_default:'放行只允许本次名片修改，仍须通过权限校验。',title_default:'管理员设置头衔仍检查身份。成员发起的申请需要管理员处理。',appeal_default:'放行表示受理后转交管理员，不自动解禁。',command_default:'放行仅提示标准命令，不直接执行。',message_default:'拒绝会按处罚设置处理。',join_default:'放行会尝试同意申请，请谨慎设置。',llm_all:'关闭时仅检查含预筛词的群消息。开启后检查所有未命中硬规则的文本，可能增加模型费用与审核通知。',llm_rules:'每行一条，最多 12 条。允许则放行，拒绝按消息防护设置处理。',join_llm_rules:'仅规则优先模式生效。允许仍需满足等级门槛，拒绝将直接拒绝申请。',review_group:'请输入一个独立的管理群号，机器人需要加入该群。',review_users:'每行一个 QQ 号，最多 20 人。只通知来源群群主、群管理员、机器人管理员或 AstrBot 管理员。',builtin:'识别常见的引流与刷单广告',words:'每行一个，命中任意一项触发',exempt:'每行一个 QQ 号，跳过消息检查',flood:'窗口内达到此数量判定刷屏，0 关闭',window:'刷屏计数的时间范围，单位秒',night:'北京时间，支持跨日。留空关闭',punish:'需同时开放本群自动操作权限',join_mode:'优先匹配拒绝词，再核对通过回答',report_at:'北京时间，留空不推送',recall:'需单独开放消息管理权限'}
+const names={update_risk:'更新高危指令授权',kick_limit:'移出人数超限',kick_paused:'移出成员暂停中',owner_resume:'群主提前恢复',not_paused:'当前未暂停',resume_kick:'恢复踢人',update_group_model:'更新本群模型',runtime_settings:'运行设置',update_runtime:'更新全局设置',update_access:'更新本群授权',paused:'处罚暂停中',tripped:'已触发熔断',repeated:'重复发言',confirmed:'已确认',content:'内容规则',default:'默认方式',selected:'已选择',unmatched:'规则未匹配',allow:'放行',deny:'拒绝',dismissed:'判定正常',notify:'审核通知',review_group:'审核群',review_user:'审核私聊',unconfigured:'未配置接收人',fixed:'硬规则',llm:'模型判断',human:'人工审批',mute:'禁言',release:'解禁',join:'入群审核',member:'查询成员',card:'修改名片',lock:'全群禁言',unlock:'解除全群禁言',kick:'踢出成员',blacklist:'拉黑',promote:'设管理员',demote:'取消管理员',notice:'发公告',everyone:'提醒全体',title:'设置头衔',query:'信息查询',review:'人工复核',authorized:'权限通过',hierarchy:'权限不足',verb:'指令识别',message:'消息分析',join_review:'入群审核',simulation:'模拟运行',waiting:'待审批',success:'已完成',simulated:'模拟通过',pending:'执行中',unconfirmed:'待核实',failed:'失败',ignored:'已忽略',expired:'已过期',skipped:'已跳过',blocked:'已拦截',rejected:'已拒绝',suggested:'已建议',observed:'仅记录',word:'命中违禁词',flood:'触发刷屏限制',clear:'未命中',night:'宵禁时段',builtin:'命中广告词',manual:'转人工审核',pass:'通过',reject:'拒绝',exempt:'免检',ignore:'忽略',limited:'已限流',counting:'累计中',protected:'受保护',semantic:'语义判断',no_match:'未匹配',invalid:'参数无效',disabled:'未启用',emergency:'急停',ambiguous:'成员重名',rename:'修改群名',upload:'上传群文件',cleanup:'清理成员',recall:'批量撤回',like:'点赞',poke:'戳一戳',unknown:'待核实'}
 Object.assign(names,{stats_switch:'群聊统计开关',stats_on:'开启统计',stats_off:'关闭统计',stats_share:'发送统计图',stats_image:'群聊统计图',model_access:'本群模型授权',grant_model:'授权本群',revoke_model:'撤销授权',management:'群聊管理',enable:'开启管理',disable:'关闭管理'})
 Object.assign(hints,{
  points_enabled:'开启后用积分决定是否处罚，替代一分钟内的触发次数。自动处罚、限流和熔断仍生效。',
@@ -1435,7 +1435,7 @@ function contentView(left,right){
  left.append(basic,card('规则未判定时','spark',fallbackFields('message')))
  right.append(filters,punish,card('其他内容','rules',
   secondaryScene('card','群名片审核','只检查通过本插件发起的名片修改。'),
-  secondaryScene('title','头衔审核','通过后仍需另一位管理员批准。'),
+  secondaryScene('title','头衔审核','管理员设置头衔时按内容规则检查。成员自己申请头衔仍需审核。'),
   secondaryScene('appeal','申诉受理','受理后交给管理员复核，不自动解禁。')))
 }
 function dailyLimit(v){
@@ -1587,7 +1587,7 @@ function routingView(left,right){
    field('failure_policy'),field('quota_policy'),field('sensitive_policy'),field('delivery_policy'),field('timeout_policy'))),
   card('在 QQ 中处理','chat',
    hint('来源群的群主、群管理员、机器人管理员和 AstrBot 管理员均可审核。指定群与私聊也按来源群权限判断。'),
-   hint('只有 AstrBot 管理员能复核自己发的群消息，判定违规则按本群规则处理。高风险操作仍需另一人批准。'),
+   hint('只有 AstrBot 管理员能复核自己发的群消息，判定违规则按本群规则处理。管理员直接执行的指令不发送审批通知。'),
    hint('入群用「通过」「拒绝」「忽略」，群消息用「违规」「正常」「忽略」。按通知中的指令带编号回复，支持引用时也可直接引用。'),
    hint(state.checks?.review_recovery===false?'当前缺少稳定的加密密钥。服务重启后，入群等含凭据的旧申请需在 QQ 中核对。':'重启后可继续处理有效的待办，截止时间不变。处理失败时请到「操作审计」查看具体原因。'),
    button('编辑全局审核文案',()=>change('*','reviewTexts'),'link')))
@@ -1615,6 +1615,8 @@ function groupManagement(left,right){
   groupName:groupName(activeScope),scope:activeScope,post:body=>api.apiPost('action',body),
   current:()=>scope===activeScope&&page==='settings'&&section===3,busy:()=>busy,lock:value=>{busy=value}
  }),modelSettings(),card('管理指令','settings',
+   button('高危指令授权',()=>runtime.open(scope,'risk'),'link'),
+   hint('踢人、拉黑和清理共用 10 分钟 5 人限额。超额后暂停并提醒群主。'),
    button('运行设置与本群授权',()=>runtime.open(scope,'access'),'link'),
   field('votes','投票门槛','填 0 关闭。'),
   fold('无法识别的管理指令','仅辅助识别，所有操作都要校验权限。',fallbackFields('command'))),

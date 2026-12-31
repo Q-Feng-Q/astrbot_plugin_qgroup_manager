@@ -414,7 +414,7 @@ class GroupAdmins(ReviewFixture):
         self.assertEqual(len(self.actions("delete_msg")), 1)
         self.assertFalse(self.actions("set_group_ban"))
 
-    async def test_risky_command_still_requires_two_people_and_no_official_elevation(
+    async def test_authorized_moderator_can_kick_but_not_promote_or_resume(
         self,
     ):
         self.change()
@@ -423,13 +423,7 @@ class GroupAdmins(ReviewFixture):
         await self.cmd("设管理员", str(USER), "群主委托", actor=MOD)
         self.assertFalse(self.sends())
         self.assertFalse(self.actions("set_group_admin"))
-        await self.cmd("踢出", str(USER), "持续广告", actor=MOD)
-        self.assertFalse(self.actions("set_group_kick"))
-        with self.store.db() as db:
-            key = db.execute("SELECT ticket FROM routes WHERE kind='risk'").fetchone()[
-                0
-            ]
-        self.assertIn("自己", await self.handle(key, "批准", MOD))
-        self.assertFalse(self.actions("set_group_kick"))
-        await self.handle(key, "批准", ADMIN)
+        self.assertIn("持续广告", await self.cmd("踢出", str(USER), "持续广告", actor=MOD))
+        self.assertFalse(self.sends())
+        self.assertIn("只有本群 QQ 群主", await self.cmd("恢复踢人", actor=MOD))
         self.assertEqual(len(self.actions("set_group_kick")), 1)

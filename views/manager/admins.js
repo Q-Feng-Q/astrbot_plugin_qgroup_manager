@@ -19,7 +19,7 @@ export function adminCard({node,button,card,pair,hint,icon,note,confirm,post,sco
  roster.setAttribute('aria-label','本群机器人管理员')
  const tip=node('details','','admin-tip')
  tip.append(node('summary','查看权限及群主指令'),
-  hint('可执行本群已开放的管理指令，也能处理指定会话中的本群审核。高风险操作仍需另一个人确认。不能转授权限、任免 QQ 官方管理员或进入 AstrBot 后台。'),
+  hint('可直接执行本群已开放的管理指令，也能处理本群审核。不能转授权限、任免 QQ 官方管理员、提前恢复踢人或进入 AstrBot 后台。'),
   node('code','@机器人 添加机器人管理员 @群友'),
   node('code','@机器人 移除机器人管理员 @群友'),
   node('code','@机器人 机器人管理员列表'))

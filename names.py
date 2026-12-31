@@ -37,6 +37,30 @@ async def matches(api, name):
     return found
 
 
+async def optional_reason_matches(api, name, reason):
+    """纯文本 @、带空格的名字和可选理由有歧义时，列出所有精确候选。"""
+    full = f"{name} {reason}".strip()
+    forms = {full}
+    if full.startswith("@") and not full[1:].isdigit():
+        forms.add(full[1:])
+    found, reasons = {}, {}
+    for row in await members(api):
+        card = (row.get("card") or "").strip()
+        nick = (row.get("nickname") or "").strip()
+        choices = [
+            text[len(label) :].strip()
+            for label in (card, nick)
+            if label
+            for text in forms
+            if text == label or text.startswith(label + " ")
+        ]
+        if choices:
+            uid = str(row["user_id"])
+            found[uid] = (card, nick)
+            reasons[uid] = min(choices, key=len)
+    return found, reasons
+
+
 @dataclass
 class Choice:
     args: tuple

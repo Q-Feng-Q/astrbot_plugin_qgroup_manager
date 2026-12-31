@@ -1,4 +1,4 @@
-"""管理双人审批。过期和已领取的任务均不可重放。"""
+"""保留成员头衔申请、显式内容复核及升级前的待办，过期和已领取任务不可重放。"""
 
 import secrets
 import sqlite3
@@ -54,6 +54,12 @@ class Approvals:
                 id=? AND bot=? AND gid=? AND state='waiting' AND expires>?""",
                 (key, bot, gid, int(time.time())),
             ).fetchone()
+
+    def has_source(self, request):
+        with closing(sqlite3.connect(self.path)) as db:
+            return db.execute(
+                "SELECT 1 FROM approvals WHERE source=? OR decision=?", (request, request)
+            ).fetchone() is not None
 
     def decide(self, key, bot, gid, actor, op, request):
         with closing(sqlite3.connect(self.path)) as db, db:

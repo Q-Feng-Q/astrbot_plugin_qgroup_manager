@@ -22,6 +22,8 @@ GROUP = {
     "everyone": "提醒全体",
 }
 RISK = {**MEMBER, **GROUP}
+OPTIONAL_REASON = {"kick", "blacklist", "promote", "demote"}
+REMOVALS = {"kick", "blacklist", "cleanup"}
 READ = {"files": "群文件", "notices": "群公告", "essence": "群精华", "info": "群信息"}
 OTHER = {"selfcard": "改自己名片", "like": "点赞", "poke": "戳一戳", "selfmute": "自禁"}
 WORDS = {v: k for k, v in {**RISK, **READ, **OTHER}.items()}
@@ -67,44 +69,48 @@ async def summary(api, op):
     return READ[op] + "（前十条）\n" + ("\n".join(lines) or "暂无记录")
 
 
-async def authorized(
+async def authorization_issue(
     api, op, actor, bot, target, reviewer=None, superuser=False, routed=False
 ):
-    # 插件授权不能任免 QQ 官方管理员，包括审批环节。
-    rank_for = api.rank if op in ("promote", "demote") else api.management_rank
+    """返回明确的拒绝原因。普通管理员与受托机器人管理员不能变更同级或更高身份。"""
+    official = op in ("promote", "demote")
+    rank_for = api.rank if official else api.management_rank
     actor_rank = await rank_for(actor)
+    if actor == bot:
+        return "机器人不能向自己发起管理操作。"
+    if op != "ask_title" and actor_rank < 2:
+        if official:
+            return "权限不足。只有 QQ 群主或 QQ 群管理员能发起官方管理员变更。"
+        return "权限不足。请由本群群主、群管理员或已获本群授权的机器人管理员操作。"
     robot = await api.rank(bot)
-    if op == "ask_title":
-        if robot != 3 or target != actor or actor == bot:
-            return False
-        if reviewer is None:
-            return True
-        return reviewer not in (bot, actor) and (
-            superuser is True or (routed and await rank_for(reviewer) >= 2)
-        )
-    if actor_rank < 2 or robot < 2:
-        return False
+    if (official or op in ("title", "ask_title")) and robot != 3:
+        return "机器人权限不足。任免 QQ 群管理员和设置头衔需要机器人是 QQ 群主。"
+    if robot < 2:
+        return "机器人权限不足。请先在 QQ 中把机器人设为本群管理员。"
     if reviewer is not None:
         if reviewer in (actor, target, bot):
-            return False
-        if superuser is not True and await rank_for(reviewer) < (2 if routed else 3):
-            return False
+            return "发起人、操作目标和机器人不能审核这项申请。"
+        if superuser is not True and (
+            (op == "ask_title" and not routed)
+            or await rank_for(reviewer) < (2 if routed else 3)
+        ):
+            return "审核人缺少来源群管理权限。"
+    if op == "ask_title":
+        return "" if target == actor else "只能为自己申请头衔。"
     if op in MEMBER:
         if target in (actor, bot):
-            return False
+            return "不能操作机器人或自己。"
         rank = await api.rank(target)
-        if op in ("promote", "demote", "title"):
-            # 机器人是 QQ 群主时，由具备群管理身份的申请人与 AstrBot 超管双签。
-            return robot == 3 and rank == (2 if op == "demote" else 1)
-        return rank < min(actor_rank, robot)
-    return True
+        if op == "demote":
+            return "" if rank == 2 else "只能取消 QQ 群管理员的管理员身份。"
+        if op in ("promote", "title"):
+            return "" if rank == 1 else "该指令只能用于普通群成员。"
+        if rank >= min(actor_rank, robot):
+            return "权限不足。目标的 QQ 群身份不低于操作者或机器人，无法执行。"
+    return ""
 
 
 async def apply(api, op, target, value):
-    if op in ("kick", "blacklist"):
-        return await api.request(
-            "set_group_kick", user_id=target, reject_add_request=op == "blacklist"
-        )
     if op in ("promote", "demote"):
         return await api.request(
             "set_group_admin", user_id=target, enable=op == "promote"

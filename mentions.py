@@ -3,7 +3,7 @@
 import re
 from collections.abc import Mapping
 
-from .operations import GROUP, MEMBER
+from .operations import GROUP, MEMBER, OPTIONAL_REASON
 from .rules import ACTIONS, commands
 from .stats_periods import short_command
 
@@ -86,6 +86,12 @@ def parse(parts, bot, config, *, manual=False):
             return None
         words[1] = target
     if action:
+        if not target and action in ("lock", "unlock") and len(words) > 1:
+            return [words[0], " ".join(words[1:])]
+        if action in OPTIONAL_REASON and len(words) >= 3 and (
+            target or re.fullmatch(r"[1-9][0-9]{4,11}", words[1])
+        ):
+            return [*words[:2], " ".join(words[2:])]
         if not target and action in GROUP:
             return [words[0], " ".join(words[1:])]
         if not target and action in MEMBER and len(words) >= 3:

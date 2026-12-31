@@ -185,15 +185,24 @@ class AdminReview(ReviewFixture):
         self.assertIn("自己的申诉", await self.reply(key, "处理申诉", USER))
         self.assertIn("已复核", await self.reply(key, "处理申诉"))
 
-    async def test_risk_review_still_requires_a_distinct_initiator_and_reviewer(self):
-        self.config["whole_ban_groups"] = [SCOPE]
-        await self.manager.handle(
-            self.call, self.config, BOT, GROUP, ADMIN, False, ["全群禁言", "维护"], 76
+    async def old_approval(self, op, content):
+        key = self.manager.approvals.create(
+            BOT, GROUP, ADMIN, op, content, f"aiocqhttp:{BOT}:{GROUP}:76"
         )
-        with self.store.db() as db:
-            key = db.execute("SELECT ticket FROM routes WHERE kind='risk'").fetchone()[
-                0
-            ]
+        await self.router.push(
+            self.call,
+            BOT,
+            GROUP,
+            key,
+            "risk",
+            {"QQ": str(ADMIN), "操作内容": "升级前的待办"},
+            op,
+        )
+        return key
+
+    async def test_pre_upgrade_lock_still_requires_distinct_people(self):
+        self.config["whole_ban_groups"] = [SCOPE]
+        key = await self.old_approval("lock", "维护")
         self.assertIn("自己的申请", await self.reply(key, "批准", ADMIN))
         self.assertFalse(self.actions("set_group_whole_ban"))
         await self.reply(key, "批准", ASTRO, mid=702)
@@ -205,20 +214,7 @@ class AdminReview(ReviewFixture):
         self,
     ):
         self.config["risk_permissions"] = [SCOPE + ":kick"]
-        await self.manager.handle(
-            self.call,
-            self.config,
-            BOT,
-            GROUP,
-            ADMIN,
-            False,
-            ["踢人", str(USER), "广告"],
-            80,
-        )
-        with self.store.db() as db:
-            key = db.execute("SELECT ticket FROM routes WHERE kind='risk'").fetchone()[
-                0
-            ]
+        key = await self.old_approval("kick", f'[{USER}, "广告", null]')
         await self.reply(key, "批准", USER)
         self.roles[ADMIN] = "member"
         await self.reply(key, "批准", ASTRO, mid=702)

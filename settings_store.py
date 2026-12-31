@@ -5,13 +5,15 @@ import re
 import time
 from pathlib import Path
 
-from .policy import SCOPE, group_scopes
+from .operations import RISK
+from .policy import SCOPE, config_list, group_scopes
 
 SCOPE_TABLES = {
     "enabled_groups": "scope_history",
     "semantic_groups": "model_scope_history",
     "auto_groups": "auto_scope_history",
     "message_groups": "message_scope_history",
+    "whole_ban_groups": "whole_ban_scope_history",
 }
 RUNTIME_FIELDS = {
     "emergency_stop",
@@ -22,6 +24,7 @@ RUNTIME_FIELDS = {
     "semantic_triggers",
 }
 GROUP_MODEL_FIELD = "group_providers"
+RISK_FIELD = "risk_permissions"
 
 
 def public_name(value):
@@ -44,6 +47,14 @@ def _backup(plugin, changes):
     for field, table in SCOPE_TABLES.items():
         if field in changes:
             snapshots.append((table, group_scopes(config, field)[0]))
+    if RISK_FIELD in changes:
+        entries = []
+        for row in config_list(config, RISK_FIELD):
+            if isinstance(row, str):
+                scope, _, op = row.rpartition(":")
+                if SCOPE.fullmatch(scope) and op in RISK:
+                    entries.append(row)
+        snapshots.append(("risk_scope_history", entries))
     if GROUP_MODEL_FIELD in changes:
         before = []
         for row in config.get(GROUP_MODEL_FIELD, []):
@@ -81,7 +92,8 @@ def _backup(plugin, changes):
 def save_settings(plugin, changes):
     """备份后一次保存，不替换原有配置对象。检查、更新、回读间均不让出事件循环。"""
     if not changes or changes.keys() - SCOPE_TABLES.keys() - RUNTIME_FIELDS - {
-        GROUP_MODEL_FIELD
+        GROUP_MODEL_FIELD,
+        RISK_FIELD,
     }:
         raise ValueError("设置字段无效")
     config = plugin.config

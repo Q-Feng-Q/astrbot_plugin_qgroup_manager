@@ -4,6 +4,8 @@ import hashlib
 import json
 import sqlite3
 
+from .kick_guard import COOLDOWN, LIMIT, WINDOW
+from .operations import RISK
 from .policy import (
     config_list,
     group_allowed,
@@ -15,6 +17,7 @@ from .policy import (
 from .semantics import provider_catalog, trigger_terms
 from .settings_store import (
     GROUP_MODEL_FIELD,
+    RISK_FIELD,
     RUNTIME_FIELDS,
     SCOPE_TABLES,
     public_name,
@@ -25,12 +28,14 @@ GRANTS = {
     "auto": "auto_groups",
     "semantic": "semantic_groups",
     "messages": "message_groups",
+    "whole_ban": "whole_ban_groups",
 }
+RISK_KEYS = {f"risk_{op}": op for op in RISK}
 GLOBAL = {"mode", "commands", "provider", "limit", "triggers"}
 REVISION_FIELDS = (
     RUNTIME_FIELDS
     | SCOPE_TABLES.keys()
-    | {"overrides", "max_seconds", GROUP_MODEL_FIELD}
+    | {"overrides", "max_seconds", GROUP_MODEL_FIELD, RISK_FIELD}
 )
 
 
@@ -117,11 +122,23 @@ class RuntimeSettings:
             triggers=visible,
         )
         counts = {}
+        kick_status = None
         if scope != "*":
             custom = bindings.get(scope, "") if bindings is not None else None
             values["group_provider"] = references.get(
                 custom, "" if custom == "" else "missing"
             )
+            entries = config_list(cfg, RISK_FIELD)
+            for key, op in RISK_KEYS.items():
+                values[key] = f"{scope}:{op}" in entries
+            used, left = p.manager.kicks.status(*map(int, scope.split(":")))
+            kick_status = {
+                "used": used,
+                "remaining": left,
+                "limit": LIMIT,
+                "window": WINDOW // 60,
+                "cooldown": COOLDOWN // 60,
+            }
         counts["custom"] = sum(bool((bindings or {}).get(key)) for key in groups)
         for key, field in GRANTS.items():
             allowed = set(group_scopes(cfg, field)[0])
@@ -135,6 +152,7 @@ class RuntimeSettings:
             writable=callable(getattr(cfg, "save_config", None)),
             groups=len(groups),
             counts=counts,
+            kick_status=kick_status,
             models=[dict(value=k, label=label) for k, (_, label) in models.items()],
             catalog_available=available,
             hidden_terms=len(terms) != len(visible),
@@ -146,7 +164,11 @@ class RuntimeSettings:
         if (
             not isinstance(patch, dict)
             or not patch
-            or patch.keys() - GLOBAL - GRANTS.keys() - {"group_provider"}
+            or patch.keys()
+            - GLOBAL
+            - GRANTS.keys()
+            - RISK_KEYS.keys()
+            - {"group_provider"}
         ):
             raise ValueError("请先选择要更改的运行设置")
         changes = {}
@@ -183,6 +205,32 @@ class RuntimeSettings:
             if any(not public_name(term) for term in trigger_terms(cfg)):
                 raise ValueError("当前含未展示的预筛词，请在插件配置中处理")
             changes["semantic_triggers"] = _triggers(patch["triggers"])
+        if patch.keys() & RISK_KEYS.keys():
+            original = cfg.get(RISK_FIELD, [])
+            if scope == "*" or not isinstance(original, list):
+                raise ValueError(
+                    "请在已管理群内设置高危指令，并检查插件配置中的授权范围"
+                )
+            entries = list(original)
+            for key, op in RISK_KEYS.items():
+                if key not in patch:
+                    continue
+                if type(patch[key]) is not bool:
+                    raise ValueError("高危指令开关无效")
+                entry = f"{scope}:{op}"
+                if patch[key]:
+                    if not resolve(
+                        dict(cfg, emergency_stop=False), *scope.split(":"), op
+                    ).enabled:
+                        raise ValueError(
+                            "管理范围存在冲突或配置异常，请先核对管理机器人"
+                        )
+                    if entry not in entries:
+                        entries.append(entry)
+                else:
+                    entries = [row for row in entries if row != entry]
+            if entries != original:
+                changes[RISK_FIELD] = entries
         for key, field in GRANTS.items():
             if key not in patch:
                 continue
@@ -238,7 +286,9 @@ class RuntimeSettings:
             }
         global_change = bool(changes.keys() & RUNTIME_FIELDS)
         affected = groups if global_change else [scope]
-        if semantic := getattr(p, "semantic", None):
+        if changes.keys() - {RISK_FIELD, "whole_ban_groups"} and (
+            semantic := getattr(p, "semantic", None)
+        ):
             # 仅更换默认模型时，不中断已独立选模的群规则，也不清空其判定缓存。
             bindings = group_providers(p.config) or {}
             default_only = changes.keys() & RUNTIME_FIELDS == {"fallback_provider"}
@@ -276,6 +326,8 @@ class RuntimeSettings:
                     else (
                         "update_group_model"
                         if GROUP_MODEL_FIELD in changes
+                        else "update_risk"
+                        if changes.keys() & {RISK_FIELD, "whole_ban_groups"}
                         else "update_access"
                     ),
                     "pass",

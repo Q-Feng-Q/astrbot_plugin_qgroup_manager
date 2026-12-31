@@ -47,7 +47,8 @@ async def check_group_management(ctx, request, legacy):
             AiocqhttpAdapter,
         )
 
-        sent = []
+        sent, removals = [], []
+        test_removals = False
 
         class Socket:
             def __init__(self, bot):
@@ -71,13 +72,38 @@ async def check_group_management(ctx, request, legacy):
                             card="联调管理员",
                         )
                     ]
+                    if test_removals:
+                        data.append(
+                            {
+                                "group_id": 12345,
+                                "user_id": 71113,
+                                "role": "owner",
+                                "card": "联调群主",
+                            }
+                        )
+                elif action == "set_group_kick":
+                    assert (
+                        test_removals
+                        and self.bot == 10001
+                        and params["group_id"] == 12345
+                    )
+                    removals.append(params)
+                    data = {}
                 elif action == "send_group_msg":
                     sent.append(params)
                     data = {"message_id": 123}
                 else:
                     assert action == "get_group_member_info"
                     assert params["group_id"] == 12345
-                    if params["user_id"] == 71111:
+                    if test_removals:
+                        uid = params["user_id"]
+                        data = dict(
+                            params,
+                            role={10001: "admin", 71111: "admin", 71113: "owner"}.get(
+                                uid, "member"
+                            ),
+                        )
+                    elif params["user_id"] == 71111:
                         data = dict(params, role="admin", card="联调管理员")
                     else:
                         assert params["user_id"] == self.bot
@@ -363,6 +389,50 @@ async def check_group_management(ctx, request, legacy):
         assert "请勿重复审核" in repeated[0].chain[0].text
         assert len(sent) == 3
     print("已通过 QQ 表情分段、原群引用、去重和正常放行检查")
+    test_removals = True
+    with patch.dict(
+        plugin.config,
+        {
+            "emergency_stop": False,
+            "dry_run": False,
+            "auto_groups": [],
+            "risk_permissions": [a + ":kick", a + ":blacklist"],
+        },
+    ):
+
+        def parts_for(cmd, uid=None):
+            chain = [
+                {"type": "at", "data": {"qq": "10001"}},
+                {"type": "text", "data": {"text": " " + cmd + " "}},
+            ]
+            if uid:
+                chain.append({"type": "at", "data": {"qq": str(uid)}})
+            return chain
+
+        for i in range(5):
+            replies = await group_message(
+                71111, 500 + i, parts_for("踢人" if i < 4 else "拉黑", 72000 + i)
+            )
+            assert "已执行" in replies[0].chain[0].text
+        assert [p["user_id"] for p in removals] == list(range(72000, 72005))
+        assert all(not p["reject_add_request"] for p in removals[:4])
+        assert removals[-1]["reject_add_request"]
+        assert len(sent) == 3
+        assert not await group_message(71111, 505, parts_for("踢人", 72005))
+        assert len(removals) == 5 and len(sent) == 4
+        assert sent[-1]["group_id"] == 12345 and sent[-1]["self_id"] == 10001
+        assert sent[-1]["message"][0] == {"type": "at", "data": {"qq": "71113"}}
+        assert "恢复踢人" in sent[-1]["message"][1]["data"]["text"]
+        denied = await group_message(71111, 506, parts_for("恢复踢人"))
+        assert "只有本群 QQ 群主" in denied[0].chain[0].text
+        unlocked = await group_message(71113, 507, parts_for("恢复踢人"))
+        assert "已解除" in unlocked[0].chain[0].text
+        assert not await group_message(71111, 505, parts_for("踢人", 72005))
+        assert len(removals) == 5
+        assert await group_message(71111, 508, parts_for("踢人", 72005))
+        assert len(removals) == 6 and len(sent) == 4
+    test_removals = False
+    print("已通过真实适配器的免理由移出、共用额度、群主提及、恢复和旧消息去重检查")
     other = await request(dict(action="manage", scope=b, enabled=True, role="member"))
     assert "error" in other["data"]
     adapter.bot._wsr_api_clients.clear()
@@ -500,6 +570,7 @@ async def check_runtime(ctx, pm, request, account):
     provider = data["models"][0]["value"]
     custom = data["models"][1]["value"]
     assert not data["values"]["group_provider"]
+    assert not data["values"]["risk_kick"] and not data["values"]["whole_ban"]
     if not os.getenv("QGM_TEST_DISCOVERY"):
         diagnosis = (await request(dict(action="group_health", scope=account)))["data"]
         assert diagnosis["connection"] == "offline" and diagnosis["plugin"] == "unknown"
@@ -514,6 +585,8 @@ async def check_runtime(ctx, pm, request, account):
         auto=True,
         messages=True,
         semantic=True,
+        whole_ban=True,
+        risk_kick=True,
     )
     assert (
         not state["stop"] and state["simulate"] and state["checks"]["provider_loaded"]
@@ -537,6 +610,11 @@ async def check_runtime(ctx, pm, request, account):
     )
     assert fresh["values"]["mode"] == "simulate" and fresh["values"]["limit"] == 15
     assert all(fresh["values"][key] for key in ("auto", "messages", "semantic"))
+    assert fresh["values"]["risk_kick"] and fresh["values"]["whole_ban"]
+    assert not fresh["values"]["risk_blacklist"]
+    assert ctx.get_registered_star(NAME).star_cls.config["risk_permissions"] == [
+        account + ":kick"
+    ]
     live = await save(fresh, mode="live")
     assert not live["stop"] and not live["simulate"]
     assert not live["groups"][account]["checks"]["join_simulated"]
@@ -552,6 +630,8 @@ async def check_runtime(ctx, pm, request, account):
         auto=False,
         messages=False,
         semantic=False,
+        whole_ban=False,
+        risk_kick=False,
     )
     assert recovered["stop"] and recovered["simulate"]
     assert dict(ctx.get_registered_star(NAME).star_cls.config) == original
