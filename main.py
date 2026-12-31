@@ -32,10 +32,13 @@ from .stats_service import speaker_name
 
 def _bot_call(event):
     """显式指定接收事件的 QQ，保证延时审核和定时任务仍走同一个连接。"""
-    return partial(event.bot.api.call_action, self_id=int(event.get_self_id()))
+    call = partial(event.bot.api.call_action, self_id=int(event.get_self_id()))
+    # 保留适配器实例 ID 以核对审核接收人。该属性不会作为 OneBot 请求参数发送。
+    call.qgm_platform_id = getattr(getattr(event, "platform_meta", None), "id", None)
+    return call
 
 
-@register(NAME, "Q-Feng-Q", "Q群管理工具", "v0.20.0")
+@register(NAME, "Q-Feng-Q", "Q群管理工具", "v0.20.1")
 class QGroupManager(Star):
     def __init__(self, context: Context, config=None):
         super().__init__(context)
@@ -228,11 +231,12 @@ class QGroupManager(Star):
             source = self.router.source(bot, 0, actor, args)
             reply = await self.router.handle(
                 _bot_call(event),
-                int(event.get_self_id()),
+                bot,
                 0,
-                int(event.get_sender_id()),
+                actor,
                 args,
                 getattr(event.message_obj, "message_id", None),
+                astrbot_admin=event.is_admin(),
             )
             if reply:
                 event.should_call_llm(False)
@@ -370,6 +374,7 @@ class QGroupManager(Star):
                 actor,
                 args,
                 getattr(event.message_obj, "message_id", None),
+                astrbot_admin=event.is_admin(),
             )
             if reply:
                 event.should_call_llm(False)

@@ -75,15 +75,15 @@ async def authorized(api, op, actor, bot, target, reviewer=None, superuser=False
             return False
         if reviewer is None:
             return True
-        rank = await api.rank(reviewer)
-        return reviewer not in (bot, actor) and (rank >= 2 if routed else superuser)
+        return reviewer not in (bot, actor) and (
+            superuser is True or (routed and await api.rank(reviewer) >= 2)
+        )
     if actor_rank < 2 or robot < 2:
         return False
     if reviewer is not None:
-        role = await api.rank(reviewer)
-        if reviewer in (actor, target, bot) or (
-            role < 2 if routed else (role != 3 and not superuser)
-        ):
+        if reviewer in (actor, target, bot):
+            return False
+        if superuser is not True and await api.rank(reviewer) < (2 if routed else 3):
             return False
     if op in MEMBER:
         if target in (actor, bot):

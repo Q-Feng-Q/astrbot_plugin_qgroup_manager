@@ -1,5 +1,7 @@
 """按机器人和群选择审核会话，统一标记插件实际发出的消息。"""
 
+from collections.abc import Mapping
+
 PLUGIN_LABEL = "【Q群管理工具】"
 TOOL_KEY = "astrbot_plugin_qgroup_manager.read_origin"
 MESSAGE_FIELDS = {
@@ -105,6 +107,32 @@ def destinations(cfg, bot, gid):
     elif mode == "custom" and cfg.get("review_group"):
         targets.add(-int(cfg["review_group"]))
     return targets
+
+
+def source_admin(context, platform_id, gid, uid):
+    """跨会话审核和私聊投递只认来源群的 AstrBot 管理员配置。"""
+    if not isinstance(platform_id, str) or not platform_id or ":" in platform_id:
+        return False
+    if type(uid) is not int or uid <= 0 or type(gid) is not int or gid <= 0:
+        return False
+    try:
+        origin = f"{platform_id}:GroupMessage:"
+        cfg = context.get_config(umo=origin + str(gid))
+        if not isinstance(cfg, Mapping):
+            return False
+        settings = cfg.get("platform_settings", {})
+        if not isinstance(settings, Mapping):
+            return False
+        if settings.get("unique_session"):
+            # 与 AstrBot 的 aiocqhttp 分成员会话规则一致。
+            cfg = context.get_config(umo=f"{origin}{uid}_{gid}")
+            if not isinstance(cfg, Mapping):
+                return False
+        admins = cfg.get("admins_id")
+        return isinstance(admins, list) and str(uid) in admins
+    except Exception:
+        # 无法确认平台或来源群配置时，仍可独立检查 QQ 群身份。
+        return False
 
 
 def debugging(store, bot, *groups):

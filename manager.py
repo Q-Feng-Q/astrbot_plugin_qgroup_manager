@@ -346,12 +346,12 @@ class Manager:
             if decision and actor == requester:
                 return finish("self_review", "reject", "blocked", "不能审批自己的申请")
             try:
-                role = await api.rank(actor)
-                allowed = (
-                    role >= 2
-                    if review_guard or not decision
-                    else (role == 3 or superuser)
-                )
+                # AstrBot 管理员可以作为第二位审核人，发起人的群权限仍须核验。
+                if decision and superuser is True:
+                    allowed = True
+                else:
+                    role = await api.rank(actor)
+                    allowed = role >= 2 if review_guard or not decision else role == 3
                 if not decision or decision == "approve":
                     allowed = allowed and await api.rank(bot) >= 2
                     if decision:

@@ -8,6 +8,7 @@ import time
 from collections.abc import Mapping
 from functools import partial
 
+from .delivery import source_admin
 from .health import routing_status
 from .onebot import RANK, OneBot
 from .policy import SCOPE, group_scopes, resolve
@@ -197,6 +198,8 @@ class Directory:
         """明确点击后只查询群列表和成员身份。实际投递仍独立复核。"""
         bot, gid = map(int, scope.split(":"))
         await self.discover(force=True)
+        platforms = self.platforms.get(scope, set())
+        platform_id = next(iter(platforms)) if len(platforms) == 1 else None
 
         async def check(dest):
             if bot not in self.bot_calls:
@@ -207,6 +210,10 @@ class Directory:
                 return "joined" if f"{bot}:{-dest}" in self.calls else "missing"
             if actor_rule(self.plugin.config, bot, gid, dest):
                 return "blocked"
+            if source_admin(
+                getattr(self.plugin, "context", None), platform_id, gid, dest
+            ):
+                return "astrbot_admin"
             return await self.member_role(scope, dest)
 
         return dict(

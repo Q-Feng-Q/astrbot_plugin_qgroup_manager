@@ -83,7 +83,7 @@ Object.assign(labels,{
 const sections=['入群规则','内容审核','审核通知','群管理']
 const modeOptions={current:'本群',custom:'指定群',none:'不发群聊'}
 choices.review_mode={...modeOptions,auto:'自动判断'}
-const hints={fuse_limit:'同群一分钟内最多 1 至 3 次消息处罚。超出后暂停消息撤回和禁言，并通知审核会话。',fuse_minutes:'1 至 60 分钟，到期自动恢复。',card_default:'放行只允许本次名片修改，仍须通过权限校验。',title_default:'放行只通过内容检查，不代替高风险审批。',appeal_default:'放行表示受理后转交管理员，不自动解禁。',command_default:'放行仅提示标准命令，不直接执行。',message_default:'拒绝会按处罚设置处理。',join_default:'放行会尝试同意申请，请谨慎设置。',llm_all:'关闭时仅检查含预筛词的群消息。开启后检查所有未命中硬规则的文本，可能增加模型费用与审核通知。',llm_rules:'每行一条，最多 12 条。允许则放行，拒绝按消息防护设置处理。',join_llm_rules:'仅规则优先模式生效。允许仍需满足等级门槛，拒绝将直接拒绝申请。',review_group:'请输入一个独立的管理群号，机器人需要加入该群。',review_users:'每行一个 QQ 号，最多 20 人。仅向原群群主和管理员私发。',builtin:'识别常见的引流与刷单广告',words:'每行一个，命中任意一项触发',exempt:'每行一个 QQ 号，跳过消息检查',flood:'窗口内达到此数量判定刷屏，0 关闭',window:'刷屏计数的时间范围，单位秒',night:'北京时间，支持跨日。留空关闭',punish:'需同时开放本群自动操作权限',join_mode:'优先匹配拒绝词，再核对通过回答',report_at:'北京时间，留空不推送',recall:'需单独开放消息管理权限'}
+const hints={fuse_limit:'同群一分钟内最多 1 至 3 次消息处罚。超出后暂停消息撤回和禁言，并通知审核会话。',fuse_minutes:'1 至 60 分钟，到期自动恢复。',card_default:'放行只允许本次名片修改，仍须通过权限校验。',title_default:'放行只通过内容检查，不代替高风险审批。',appeal_default:'放行表示受理后转交管理员，不自动解禁。',command_default:'放行仅提示标准命令，不直接执行。',message_default:'拒绝会按处罚设置处理。',join_default:'放行会尝试同意申请，请谨慎设置。',llm_all:'关闭时仅检查含预筛词的群消息。开启后检查所有未命中硬规则的文本，可能增加模型费用与审核通知。',llm_rules:'每行一条，最多 12 条。允许则放行，拒绝按消息防护设置处理。',join_llm_rules:'仅规则优先模式生效。允许仍需满足等级门槛，拒绝将直接拒绝申请。',review_group:'请输入一个独立的管理群号，机器人需要加入该群。',review_users:'每行一个 QQ 号，最多 20 人。只通知来源群群主、群管理员或 AstrBot 管理员。',builtin:'识别常见的引流与刷单广告',words:'每行一个，命中任意一项触发',exempt:'每行一个 QQ 号，跳过消息检查',flood:'窗口内达到此数量判定刷屏，0 关闭',window:'刷屏计数的时间范围，单位秒',night:'北京时间，支持跨日。留空关闭',punish:'需同时开放本群自动操作权限',join_mode:'优先匹配拒绝词，再核对通过回答',report_at:'北京时间，留空不推送',recall:'需单独开放消息管理权限'}
 const names={update_group_model:'更新本群模型',runtime_settings:'运行设置',update_runtime:'更新全局设置',update_access:'更新本群授权',paused:'处罚暂停中',tripped:'已触发熔断',repeated:'重复发言',confirmed:'已确认',content:'内容规则',default:'默认方式',selected:'已选择',unmatched:'规则未匹配',allow:'放行',deny:'拒绝',dismissed:'判定正常',notify:'审核通知',review_group:'审核群',review_user:'审核私聊',unconfigured:'未配置接收人',fixed:'硬规则',llm:'模型判断',human:'人工审批',mute:'禁言',release:'解禁',join:'入群审核',member:'查询成员',card:'修改名片',lock:'全群禁言',unlock:'解除全群禁言',kick:'踢出成员',blacklist:'拉黑',promote:'设管理员',demote:'取消管理员',notice:'发公告',everyone:'提醒全体',title:'设置头衔',query:'信息查询',review:'人工复核',authorized:'权限通过',hierarchy:'权限不足',verb:'指令识别',message:'消息分析',join_review:'入群审核',simulation:'模拟运行',waiting:'待审批',success:'已完成',simulated:'模拟通过',pending:'执行中',unconfirmed:'待核实',failed:'失败',ignored:'已忽略',expired:'已过期',skipped:'已跳过',blocked:'已拦截',rejected:'已拒绝',suggested:'已建议',observed:'仅记录',word:'命中违禁词',flood:'触发刷屏限制',clear:'未命中',night:'宵禁时段',builtin:'命中广告词',manual:'转人工审核',pass:'通过',reject:'拒绝',exempt:'免检',ignore:'忽略',limited:'已限流',counting:'累计中',protected:'受保护',semantic:'语义判断',no_match:'未匹配',invalid:'参数无效',disabled:'未启用',emergency:'急停',ambiguous:'成员重名',rename:'修改群名',upload:'上传群文件',cleanup:'清理成员',recall:'批量撤回',like:'点赞',poke:'戳一戳',unknown:'待核实'}
 Object.assign(names,{stats_switch:'群聊统计开关',stats_on:'开启统计',stats_off:'关闭统计',stats_share:'发送统计图',stats_image:'群聊统计图',model_access:'本群模型授权',grant_model:'授权本群',revoke_model:'撤销授权',management:'群聊管理',enable:'开启管理',disable:'关闭管理'})
 Object.assign(hints,{
@@ -782,7 +782,7 @@ function ruleDialog(rows,index,update,lockedScene){
  error.setAttribute('role','alert')
  function updateForm(){
   library.hidden=mode.value!=='template';value.hidden=!library.hidden
-  hint.textContent=({human:'转给 QQ 管理员处理，沿用群内的审核通知设置。',allow:'命中后放行，仍保留权限检查和必要审批。',deny:scene.value==='message'?'命中后按所在群的处罚设置处理，请先试跑。':'命中后拒绝，请核对匹配范围。'})[action.value]
+  hint.textContent=({human:'转给审核人处理，沿用本群的审核通知设置。',allow:'命中后放行，仍保留权限检查和必要审批。',deny:scene.value==='message'?'命中后按所在群的处罚设置处理，请先试跑。':'命中后拒绝，请核对匹配范围。'})[action.value]
   error.textContent=''
  }
  mode.onchange=action.onchange=scene.onchange=updateForm;updateForm()
@@ -1120,7 +1120,7 @@ function field(key,caption,tip,after){
   if(key==='report_at')el.type='time'
   if(large)el.rows=key==='group_rules'?6:Math.min(6,Math.max(key.endsWith('llm_rules')?3:2,v.length))
   if(key==='review_group')el.inputMode='numeric'
-  el.placeholder=({review_group:'输入群号',review_users:'填写群主或管理员 QQ，每行一个',night:'23:00-06:00',
+  el.placeholder=({review_group:'输入群号',review_users:'填写审核人 QQ，每行一个',night:'23:00-06:00',
    group_rules:'填写本群群规，欢迎语可通过 {群规} 引用',join_allow:'每行一个完整答案',join_deny:'每行一个拒绝词',join_block:'每行一个 QQ 号',
    words:'每行一个关键词',exempt:'每行一个 QQ 号'})[key]||(key.endsWith('llm_rules')?'允许：正常讨论和求助\n拒绝：发布刷单广告':list?'每行一条':'')
   el.value=list?v.join('\n'):v
@@ -1345,7 +1345,7 @@ function sectionFor(key,values=draft){
 function joinView(left,right){
  const modes={off:'关闭',manual:'人工审核',rules:'规则优先'}
  const explain={off:'申请留在 QQ 处理。可以先配置规则，欢迎语与退群提示独立生效。',
-  manual:'申请直接交给群主或管理员，拒绝名单和申请次数仍会限制批准。',
+  manual:'申请直接交给审核人，拒绝名单和申请次数仍会限制批准。',
   rules:'先查名单和回答，再匹配固定规则。未判定时按下方设置继续处理。'}
  const descript=hint(explain[setting('join_mode')])
  const policy=segment('join_mode',modes,setting('join_mode'),mode=>{
@@ -1483,11 +1483,11 @@ function modelSettings(){
 function receiverCheck(){
  const box=card('接收人检查','users'),action=button('检查接收人',()=>refresh(true),'link')
  const output=node('div','','recipient-list'),current=scope
- const statuses={offline:'机器人离线或无法查询',missing_source:'未找到来源群',missing:'未发现审核群',joined:'机器人已加入',owner:'来源群群主',admin:'来源群管理员',member:'普通成员，无法接收',unknown:'身份待核实',blocked:'操作人权限受限'}
+ const statuses={offline:'机器人离线或无法查询',missing_source:'未找到来源群',missing:'未发现审核群',joined:'机器人已加入',owner:'来源群群主',admin:'来源群管理员',astrbot_admin:'AstrBot 管理员',member:'无审核权限',unknown:'身份待核实',blocked:'操作人权限受限'}
  const results={success:'已发送',failed:'投递失败',blocked:'权限不足',unconfigured:'未配置'}
  let serial=0,timer
  box.querySelector('.config-head').append(action)
- box.append(hint('检查群成员身份，不发消息。最近结果来自投递记录，发送成功不代表对方已读。'),output)
+ box.append(hint('核对来源群的 QQ 和 AstrBot 管理员身份，不发消息。最近结果来自投递记录，发送成功不代表对方已读。'),output)
  function read(){
   const v=config(),mode=reviewMode(v)
   return {review_mode:mode,review_users:v.review_users,review_group:mode==='custom'?v.review_group:''}
@@ -1511,7 +1511,7 @@ function receiverCheck(){
     const desc=r.last?'最近 '+local(r.last[0])+' · '+(results[r.last[1]]||tr(r.last[1])):'暂无投递记录'
     const item=node('div','','recipient-row')
     item.append(pair(title,desc))
-    if(r.role)item.append(node('span',statuses[r.role]||'未知','pill '+(['joined','owner','admin'].includes(r.role)?'green':'amber')))
+    if(r.role)item.append(node('span',statuses[r.role]||'未知','pill '+(['joined','owner','admin','astrbot_admin'].includes(r.role)?'green':'amber')))
     output.append(item)
    }
   }catch{if(valid())output.replaceChildren(hint('暂时无法检查，请稍后重试。'))}
@@ -1531,7 +1531,7 @@ function routingView(left,right){
  const manual=field('review_group','审核群号','机器人需要已加入该群。',update)
  details.append(choose,manual)
  const target=segment('review_mode',modeOptions,mode,id=>{mode=id;update()})
- const people=field('review_users','私聊通知','留空不私聊。最多 20 个 QQ，仅向本群群主和管理员发送。',()=>{
+ const people=field('review_users','私聊通知','留空不私聊。最多 20 个 QQ，可填本群群主、群管理员或 AstrBot 管理员。',()=>{
   if(setting('review_mode')==='auto')put('review_mode',mode)
   update()
  })
@@ -1551,7 +1551,8 @@ function routingView(left,right){
   fold('异常处理','模型异常、投递失败与审核超时',
    field('failure_policy'),field('quota_policy'),field('sensitive_policy'),field('delivery_policy'),field('timeout_policy'))),
   card('在 QQ 中处理','chat',
-   hint('只有来源群的群主和管理员可以审核。高风险操作不能由发起人批准。'),
+   hint('来源群的群主、群管理员和 AstrBot 管理员均可审核。指定群与私聊也按来源群权限判断。'),
+   hint('只有 AstrBot 管理员能复核自己发的群消息，判定违规则按本群规则处理。高风险操作仍需另一人批准。'),
    hint('入群用「通过」「拒绝」「忽略」，群消息用「违规」「正常」「忽略」。按通知中的指令带编号回复，支持引用时也可直接引用。'),
    hint(state.checks?.review_recovery===false?'当前缺少稳定的加密密钥。服务重启后，入群等含凭据的旧申请需在 QQ 中核对。':'重启后可继续处理有效的待办，截止时间不变。处理失败时请到「操作审计」查看具体原因。'),
    button('编辑全局审核文案',()=>change('*','reviewTexts'),'link')))

@@ -92,6 +92,21 @@ class Discovery(unittest.IsolatedAsyncioTestCase):
             {"action": "group_health", "scope": self.scope, "force": force}
         )
 
+    async def test_check_review_qq_reports_astrbot_role_without_sending(self):
+        self.adapters[1].metadata.id = "qq-one"
+        self.context.get_config = lambda umo: {
+            "admins_id": ["10003"] if umo == "qq-one:GroupMessage:12345" else []
+        }
+        result = await self.panel.directory.review_roles(self.scope, [10003])
+        self.assertEqual(result, {10003: "astrbot_admin"})
+        self.assertNotIn(("get_group_member_info", 10001), self.calls)
+        self.config["actor_deny"] = [self.scope + ":10003"]
+        self.assertEqual(
+            await self.panel.directory.review_roles(self.scope, [10003]),
+            {10003: "blocked"},
+        )
+        self.assertFalse([k for k, _ in self.calls if k.startswith("send_")])
+
     async def test_health_checks_the_actual_platform_and_sends_nothing(self):
         self.adapters[1].metadata.id = "qq-one"
         profile = {

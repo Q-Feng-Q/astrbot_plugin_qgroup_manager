@@ -407,7 +407,7 @@ class Review:
                 0,
                 False,
                 decision,
-                guard=lambda: (
+                auto_guard=lambda: (
                     self.store.unchanged(scope, cfg)
                     and (item.layer != "llm" or model_authorized(self.config, scope))
                 ),
@@ -474,9 +474,10 @@ class Review:
         actor,
         admin,
         decision,
-        guard=None,
+        auto_guard=None,
         reply_dest=None,
         call=None,
+        route_issue=None,
     ):
         self.expire()
         item = self.pending.get(key)
@@ -488,8 +489,8 @@ class Review:
             )
         if decision not in ("pass", "reject", "ignore"):
             return "无效审核方式"
-        if actor < 0 or (actor > 0 and hasattr(self, "router") and not guard):
-            return "请由原群管理员在 QQ 审核"
+        if actor < 0 or (actor > 0 and hasattr(self, "router") and not route_issue):
+            return "请由来源群群主、群管理员或 AstrBot 管理员在 QQ 审核"
         if actor == item.uid and actor > 0:
             return Refusal(
                 "审核人是申请人", "不能审核自己的入群申请，请其他管理员处理。"
@@ -501,12 +502,12 @@ class Review:
                 "未连接到原机器人", "未连接到原机器人，请在 QQ 群通知中处理。", "failed"
             )
         queue = self.router.queue if actor > 0 and hasattr(self, "router") else None
-        if actor > 0:
+        if actor > 0 and admin is not True:
             try:
                 if await api.rank(actor) < 2:
                     return Refusal(
                         "审核人是普通成员",
-                        "你在来源群是普通成员，请由该群群主或管理员审核。",
+                        "你在来源群是普通成员，且未识别为该群的 AstrBot 管理员。请群主、群管理员或 AstrBot 管理员审核。",
                     )
             except Exception:
                 return Refusal(
@@ -545,9 +546,11 @@ class Review:
             return Refusal(
                 "入群限制禁止批准", f"命中{item.basis}，不能批准，可拒绝或忽略"
             )
-        if guard and not guard():
+        if route_issue and (problem := route_issue()):
+            return problem
+        if auto_guard and not auto_guard():
             return Refusal(
-                "接收会话已失效", "当前会话已无法处理这条申请，请查看最新的审核通知。"
+                "自动审批条件已变化", "自动审批条件已变化，未处理入群申请。", "stale"
             )
         if item.expires <= time.time():
             return unavailable("expired")

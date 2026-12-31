@@ -311,17 +311,24 @@ async def check_review_reload(ctx, pm, account):
     assert plugin is not fresh and before == calls
     assert queued[0] in fresh.review.pending and queued[1] in fresh.router.flags
     for i, word in enumerate(("通过", "违规")):
+        # 入群由群管理员处理。消息由仅有 AstrBot 管理员身份的原发言人自审。
+        reviewer = 10002 if i == 0 else 10007
         args = fresh.router.quoted(
-            bot, gid, 10002, [("reply", str(-901 - i)), ("text", word)]
+            bot, gid, reviewer, [("reply", str(-901 - i)), ("text", word)]
         )
         assert args == [word, queued[i]]
-        await fresh.router.handle(adapter, bot, gid, 10002, args, 500 + i)
+        if i:
+            denied = await fresh.router.handle(adapter, bot, gid, reviewer, args, 490)
+            assert "普通成员" in denied and "delete_msg" not in calls
+        await fresh.router.handle(
+            adapter, bot, gid, reviewer, args, 500 + i, astrbot_admin=bool(i)
+        )
         again = await fresh.router.handle(adapter, bot, gid, 10002, args, 600 + i)
         assert "重复" in again
     assert calls.count("delete_msg") == 1 and calls.count("set_group_add_request") == 1
     assert calls.count("send_group_msg") == 2
     fresh.store.save(account, fresh.store.current(account)[0], saved)
-    print("审核重载、引用、原群身份校验、入群和撤回单次执行通过")
+    print("审核重载、引用、原群管理员入群审核、AstrBot 管理员自审及单次撤回通过")
 
 
 async def check_runtime(ctx, pm, request, account):

@@ -136,6 +136,12 @@ class Framework(unittest.IsolatedAsyncioTestCase):
     async def test_group_review_real_mention_quote_and_delete_only_after_admin_reply(
         self,
     ):
+        await self._quoted_review(astrbot_admin=False)
+
+    async def test_astrbot_admin_can_quote_violation_on_own_group_message(self):
+        await self._quoted_review(astrbot_admin=True)
+
+    async def _quoted_review(self, *, astrbot_admin):
         scope = "10001:12345"
         self.cfg.update(dry_run=False, auto_groups=[scope], message_groups=[scope])
         self.plugin.store.save(
@@ -236,12 +242,73 @@ class Framework(unittest.IsolatedAsyncioTestCase):
         failure = [r async for r in self.plugin.assistant(unprivileged)]
         self.assertIn("普通成员", failure[0].chain[0].text)
         self.assertFalse(deleted)
-        admin = await incoming(10002, 527, parts)
+        admin = await incoming(10003 if astrbot_admin else 10002, 527, parts)
+        if astrbot_admin:
+            # 同一 QQ 在群里仅是普通成员，由 AstrBot 的事件身份赋予审核权。
+            admin.role = "admin"
+            self.assertTrue(admin.is_admin())
         self.assertTrue(any(type(x).__name__ == "Reply" for x in admin.get_messages()))
         reply = [r async for r in self.plugin.assistant(admin)]
         self.assertIn("已撤回原消息", reply[0].chain[0].text)
         self.assertTrue(admin.is_stopped())
         self.assertEqual(deleted, [dict(message_id=524, self_id=10001)])
+        duplicate = await incoming(10002, 528, parts)
+        duplicate_result = [r async for r in self.plugin.assistant(duplicate)]
+        self.assertIn("重复", duplicate_result[0].chain[0].text)
+        self.assertEqual(len(deleted), 1)
+        self.ctx.llm_generate.assert_not_called()
+
+    async def test_private_astrbot_admin_review_uses_source_profile(self):
+        scope = "10001:12345"
+        self.cfg.update(dry_run=False, auto_groups=[scope])
+        self.plugin.store.save(
+            scope,
+            0,
+            dict(join_mode="manual", review_mode="none", review_users=["10003"]),
+        )
+        allowed = ["10003"]
+        self.ctx.get_config.side_effect = lambda umo: {
+            "admins_id": allowed if umo == "local:GroupMessage:12345" else []
+        }
+        sent, joins = [], []
+
+        async def action(name, **kw):
+            if name == "send_private_msg":
+                sent.append(kw["user_id"])
+                return {"message_id": 710}
+            if name == "set_group_add_request":
+                joins.append(kw["approve"])
+                return {}
+            if name == "get_stranger_info":
+                return dict(user_id=10007, nickname="朋友")
+            return await self.call(name, **kw)
+
+        self.api.side_effect = action
+        await self.plugin.review.receive(
+            main._bot_call(self.event([])), 10001, 12345, 10007, "private-join", "申请"
+        )
+        self.assertEqual(sent, [10003])
+        key = next(iter(self.plugin.review.pending))
+
+        async def approve(mid):
+            event = self.event([])
+            event.message_obj.group_id = ""
+            event.message_obj.type = MessageType.FRIEND_MESSAGE
+            event.message_obj.raw_message["message_type"] = "private"
+            event.message_obj.sender.user_id = "10003"
+            event.message_obj.message_id = str(mid)
+            event.role = "admin"
+            event.message_str = "通过 " + key
+            replies = [r async for r in self.plugin.private_command(event)]
+            self.assertTrue(event.is_stopped())
+            return replies[0].chain[0].text
+
+        allowed.clear()
+        self.assertIn("普通成员", await approve(711))
+        self.assertFalse(joins)
+        allowed.append("10003")
+        self.assertIn("已通过", await approve(712))
+        self.assertEqual(joins, [True])
         self.ctx.llm_generate.assert_not_called()
 
     async def test_adapter_compose_manual_join_with_profile_and_comment(self):

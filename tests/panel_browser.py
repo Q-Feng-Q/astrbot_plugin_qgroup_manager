@@ -676,6 +676,9 @@ def exercise(folder):
             page.once("dialog", lambda d: d.accept())
             page.locator("#discard").click()
             tab("审核通知")
+            page.get_by_text(
+                "只有 AstrBot 管理员能复核自己发的群消息", exact=False
+            ).wait_for()
             press("检查接收人")
             page.locator(".recipient-list", has_text="机器人离线或无法查询").wait_for()
             tab("群管理")
