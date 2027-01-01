@@ -440,7 +440,7 @@ function onboarding(root){
  for(const [title,tip,example] of [
   ['选择机器人','在上方找到目标群，核对机器人 QQ 和群内身份，同一群只选一个账号。','开启管理'],
   ['检查机器人范围','确认目标机器人的插件列表允许使用本插件。点击顶栏「运行设置」选择模拟或正式运行。','运行设置'],
-  ['验证指令和规则','在 QQ 中实际选择机器人并发送状态指令，确认显示模拟。','@机器人 状态']
+  ['验证指令和规则','在 QQ 中提及机器人或使用已配置的文字唤醒词，发送状态指令，确认显示模拟。','@机器人 状态']
  ]){
   const step=node('li')
   step.append(node('b',title),node('p',tip),node('code',example));steps.append(step)
@@ -1595,6 +1595,10 @@ function routingView(left,right){
 }
 function groupManagement(left,right){
  const role=hint('');role.id='currentRobotRole'
+ const kick=state.groups[scope].checks?.kick_authorized
+ const risk=node('div','','actions')
+ risk.append(button('高危指令授权',()=>runtime.open(scope,'risk')),
+  node('span',kick?'踢人已授权':'踢人未授权','pill '+(kick?'green':'gray')))
  const rules=field('group_rules','公开群规','欢迎语可插入「群规」变量，最多 300 字。')
  const use=button('使用通用群规',()=>{
   const text=$('field-group_rules')
@@ -1611,15 +1615,16 @@ function groupManagement(left,right){
     field('milestone','每日里程碑间隔','填 0 关闭。'))
   ])))
  const activeScope=scope
- right.append(adminCard({node,button,card,pair,hint,icon,note,confirm:decisionDialog,
-  groupName:groupName(activeScope),scope:activeScope,post:body=>api.apiPost('action',body),
-  current:()=>scope===activeScope&&page==='settings'&&section===3,busy:()=>busy,lock:value=>{busy=value}
- }),modelSettings(),card('管理指令','settings',
-   button('高危指令授权',()=>runtime.open(scope,'risk'),'link'),
-   hint('踢人、拉黑和清理共用 10 分钟 5 人限额。超额后暂停并提醒群主。'),
+ right.append(card('管理指令','settings',
+   risk,
+   hint('发「@机器人 踢人状态」或「唤醒词，踢人状态」查看本群开关和限额。'),
    button('运行设置与本群授权',()=>runtime.open(scope,'access'),'link'),
   field('votes','投票门槛','填 0 关闭。'),
   fold('无法识别的管理指令','仅辅助识别，所有操作都要校验权限。',fallbackFields('command'))),
+  adminCard({node,button,card,pair,hint,icon,note,confirm:decisionDialog,
+   groupName:groupName(activeScope),scope:activeScope,post:body=>api.apiPost('action',body),
+   current:()=>scope===activeScope&&page==='settings'&&section===3,busy:()=>busy,lock:value=>{busy=value}
+  }),modelSettings(),
   card('机器人权限','users',role,
    button('查看权限与配置',()=>showChecks(scope),'link'),button('前往群聊管理',()=>change(scope,'directory'),'link')))
 }

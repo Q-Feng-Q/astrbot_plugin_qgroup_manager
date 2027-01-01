@@ -1,4 +1,4 @@
-"""群聊入口只接受真实的首位机器人提及。"""
+"""从原始消息段识别开头的真实 @机器人 或 AstrBot 已消费的文字唤醒词。"""
 
 import re
 from collections.abc import Mapping
@@ -36,31 +36,52 @@ def segments(event, at_type, plain_type):
             yield "invalid", ""
 
 
-def parse(parts, bot, config, *, manual=False):
-    addressed = False
+SEPARATORS = "，,：:、"
+
+
+def _after_wake(line, prefix):
+    """复核原始消息和唤醒词边界，不接受斜杠、手打 @ 或名字的局部匹配。"""
+    if (
+        not isinstance(prefix, str)
+        or not prefix
+        or prefix.startswith(("/", "@", "＠"))
+        or not any(c.isalpha() for c in prefix)
+        or not line.startswith(prefix)
+    ):
+        return ""
+    tail = line[len(prefix) :]
+    if tail and not any(c.isspace() or c in SEPARATORS for c in (prefix[-1], tail[0])):
+        return ""
+    return tail.lstrip()
+
+
+def parse(parts, bot, config, *, manual=False, wake_prefix=""):
+    mentioned = False
     target = None
     text = []
     for kind, value in parts:
-        if not addressed:
-            if kind == "text" and not value.strip():
-                continue
-            if kind != "at" or value != str(bot):
+        if kind == "text":
+            if "\x00" in value:
                 return None
-            addressed = True
-        elif kind == "text":
             text.append(value)
+        elif kind == "at" and value == str(bot):
+            if mentioned or target or "".join(text).strip():
+                return None
+            mentioned = True
         elif (
-            kind == "at"
-            and target is None
-            and value != str(bot)
-            and re.fullmatch(r"[1-9][0-9]{4,11}", value)
+            kind == "at" and target is None and re.fullmatch(r"[1-9][0-9]{4,11}", value)
         ):
             target = value
             text.append(" \x00 ")
         else:
             return None
-    words = "".join(text).split()
-    if not addressed or not words or words[0].startswith("/"):
+    line = "".join(text).lstrip()
+    if not mentioned:
+        line = _after_wake(line, wake_prefix)
+    if line and line[0] in SEPARATORS:
+        line = line[1:]
+    words = line.split()
+    if not words or words[0].startswith("/"):
         return None
     if len(words) == 1 and not target and (args := short_command(words[0])):
         return args
@@ -88,8 +109,10 @@ def parse(parts, bot, config, *, manual=False):
     if action:
         if not target and action in ("lock", "unlock") and len(words) > 1:
             return [words[0], " ".join(words[1:])]
-        if action in OPTIONAL_REASON and len(words) >= 3 and (
-            target or re.fullmatch(r"[1-9][0-9]{4,11}", words[1])
+        if (
+            action in OPTIONAL_REASON
+            and len(words) >= 3
+            and (target or re.fullmatch(r"[1-9][0-9]{4,11}", words[1]))
         ):
             return [*words[:2], " ".join(words[2:])]
         if not target and action in GROUP:
@@ -108,9 +131,10 @@ def parse(parts, bot, config, *, manual=False):
             if end != -1 or len(words) >= 3:
                 words = [words[0], " ".join(words[1:end]), *words[end:]]
         return words
-    # 普通 @ 对话交回 AstrBot。未知动词仅在明确指定成员时进入可选语义判断。
+    # 文字唤醒只匹配已知指令。未知动词须同时真实提及机器人和成员才进入语义判断。
     if (
-        target
+        mentioned
+        and target
         and (manual or config.get("fallback_provider"))
         and len(words) in (2, 3)
         and re.fullmatch(r"[一-鿿A-Za-z]{1,24}", words[0])

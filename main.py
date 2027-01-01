@@ -44,7 +44,7 @@ def _bot_call(event):
     return call
 
 
-@register(NAME, "Q-Feng-Q", "Q群管理工具", "v0.26.0")
+@register(NAME, "Q-Feng-Q", "Q群管理工具", "v0.27.0")
 class QGroupManager(Star):
     def __init__(self, context: Context, config=None):
         super().__init__(context)
@@ -368,14 +368,20 @@ class QGroupManager(Star):
 
     @filter.event_message_type(filter.EventMessageType.GROUP_MESSAGE, priority=2)
     async def assistant(self, event: AstrMessageEvent):
-        """群内直接 @机器人 后说指令"""
+        """群内真实提及机器人或使用当前会话的 AstrBot 唤醒词。"""
         if event.get_platform_name() != "aiocqhttp" or not event.get_group_id():
             return
         raw = getattr(event.message_obj, "raw_message", None)
         if isinstance(raw, Mapping) and raw.get("post_type", "message") != "message":
             return
         parts = list(segments(event, At, Plain))
-        args = parse(parts, event.get_self_id(), self.config)
+        # 唤醒阶段已经从 message_str 去除了前缀。原始段保留前缀、提及顺序和真实 QQ。
+        wake_prefix = (
+            event.get_extra("_consumed_wake_prefix")
+            if getattr(event, "is_at_or_wake_command", False) is True
+            else ""
+        )
+        args = parse(parts, event.get_self_id(), self.config, wake_prefix=wake_prefix)
         bot, gid, actor = (
             int(event.get_self_id()),
             int(event.get_group_id()),

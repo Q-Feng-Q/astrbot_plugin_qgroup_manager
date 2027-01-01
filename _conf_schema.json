@@ -68,7 +68,7 @@
   "risk_permissions": {
     "type": "list",
     "default": [],
-    "description": "高危指令授权。可在本群「群管理」中单独开启，每项 机器人QQ:群号:操作英文名。授权后管理员直接执行，踢人、拉黑和清理共用 10 分钟 5 人限额。"
+    "description": "高危指令授权。可在本群「群管理」中单独开启，每项 机器人QQ:群号:操作英文名。开启踢人后，本群内的 AstrBot 管理员也可移出普通成员。踢人、拉黑和清理共用 10 分钟 5 人限额。"
   },
   "interaction_groups": {
     "type": "list",
@@ -138,7 +138,7 @@
   "commands_enabled": {
     "type": "bool",
     "default": true,
-    "description": "群内管理指令入口，关闭后仍可独立运行已启用的统计和自动规则"
+    "description": "群内可真实 @机器人 或用「AstrBot 文字唤醒词，指令」。关闭指令后，统计和自动规则仍可独立运行。"
   },
   "friend_bots": {
     "type": "list",

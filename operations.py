@@ -78,6 +78,11 @@ async def authorization_issue(
     actor_rank = await rank_for(actor)
     if actor == bot:
         return "机器人不能向自己发起管理操作。"
+    # 旧审批中 superuser 属于审核人，不能转给原发起人。直接踢人仅可操作普通成员。
+    if op == "kick" and reviewer is None and actor_rank == 1:
+        if superuser is not True:
+            return "权限不足。踢人需要本群群主、群管理员、机器人管理员或 AstrBot 管理员身份。"
+        actor_rank = 2
     if op != "ask_title" and actor_rank < 2:
         if official:
             return "权限不足。只有 QQ 群主或 QQ 群管理员能发起官方管理员变更。"

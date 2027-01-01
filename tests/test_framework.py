@@ -64,6 +64,117 @@ class Framework(unittest.IsolatedAsyncioTestCase):
             SimpleNamespace(api=SimpleNamespace(call_action=self.api)),
         )
 
+    async def wake_event(self, parts, prefixes=("小七",)):
+        """从 OneBot 消息经过真实 AstrBot 唤醒阶段，不手工伪造唤醒标记。"""
+        from astrbot.core.pipeline.waking_check.stage import WakingCheckStage
+
+        adapter = object.__new__(AiocqhttpAdapter)
+        adapter.metadata = SimpleNamespace(name="aiocqhttp", id="local")
+        adapter.bot = SimpleNamespace(
+            api=SimpleNamespace(call_action=self.api),
+            call_action=AsyncMock(return_value={"card": "测试成员"}),
+        )
+        raw = Event(
+            dict(
+                post_type="message",
+                message_type="group",
+                self_id=10001,
+                group_id=12345,
+                user_id=10002,
+                sender=dict(user_id=10002, nickname="管理者"),
+                message_id=523,
+                message=parts,
+            )
+        )
+        event = adapter.create_event(await adapter.convert_message(raw))
+        ctx = MagicMock()
+        ctx.astrbot_config = {"platform_settings": {}, "admins_id": ["10002"]}
+        ctx.plugin_manager.context.get_config.return_value = {
+            "wake_prefix": list(prefixes),
+            "plugin_set": [main.NAME],
+        }
+        stage = WakingCheckStage()
+        await stage.initialize(ctx)
+        with patch.object(stage._umo_auto_name_recorder, "schedule"):
+            await stage.process(event)
+        return event
+
+    async def test_wake_word_kick_stays_with_the_plugin_even_when_closed(self):
+        self.cfg.update(dry_run=False, fallback_provider="demo")
+        parts = [
+            dict(type="text", data={"text": "小七，踢人 "}),
+            dict(type="at", data={"qq": "10003"}),
+        ]
+        event = await self.wake_event(parts, prefixes=("/", "小七"))
+        self.assertTrue(event.is_admin())
+        self.assertEqual(event.get_extra("_consumed_wake_prefix"), "小七")
+        replies = [r async for r in self.plugin.assistant(event)]
+        self.assertEqual(len(replies), 1)
+        self.assertIn("本群未开放「踢人」", replies[0].chain[0].text)
+        self.assertIn("高危指令授权", replies[0].chain[0].text)
+        self.assertTrue(event.is_stopped())
+        self.assertFalse(event.call_llm)
+        self.api.assert_not_awaited()
+        self.ctx.llm_generate.assert_not_called()
+
+    async def test_wake_word_mute_and_status_use_real_target_and_modes(self):
+        self.cfg.update(dry_run=False)
+        writes = []
+
+        async def call(action, **params):
+            if action == "set_group_ban":
+                writes.append(params)
+                return {}
+            return await self.call(action, **params)
+
+        self.api.side_effect = call
+        parts = [
+            dict(type="text", data={"text": "小七，禁言 "}),
+            dict(type="at", data={"qq": "10003"}),
+            dict(type="text", data={"text": " 2分钟"}),
+        ]
+        event = await self.wake_event(parts)
+        replies = [r async for r in self.plugin.assistant(event)]
+        self.assertTrue(replies)
+        self.assertFalse(event.call_llm)
+        self.assertEqual(
+            writes, [dict(self_id=10001, group_id=12345, user_id=10003, duration=120)]
+        )
+        state = await self.wake_event(
+            [dict(type="text", data={"text": "小七，踢人状态"})]
+        )
+        replies = [r async for r in self.plugin.assistant(state)]
+        self.assertIn("踢人 未开放", replies[0].chain[0].text)
+        self.assertFalse(state.call_llm)
+        self.assertEqual(len(writes), 1)
+        self.ctx.llm_generate.assert_not_called()
+
+    async def test_wake_word_preserves_plain_chat_and_other_robot_mentions(self):
+        self.cfg.update(
+            dry_run=False,
+            fallback_provider="demo",
+            risk_permissions=["10001:12345:kick"],
+        )
+        for text, prefix in (
+            ("小七，帮忙看看 ", "小七"),
+            ("小七，踢人 ", "小八"),
+            ("小七，踢人吗 ", "小七"),
+        ):
+            with self.subTest(text=text, prefix=prefix):
+                event = await self.wake_event(
+                    [
+                        dict(type="text", data={"text": text}),
+                        dict(type="at", data={"qq": "10003"}),
+                    ],
+                    prefixes=(prefix,),
+                )
+                original_llm = event.call_llm
+                replies = [r async for r in self.plugin.assistant(event)]
+                self.assertFalse(replies)
+                self.assertEqual(event.call_llm, original_llm)
+        self.api.assert_not_awaited()
+        self.ctx.llm_generate.assert_not_called()
+
     async def test_rule_book_is_public_text_only_and_needs_a_real_mention(self):
         self.plugin.store.save(
             "10001:12345",

@@ -18,6 +18,7 @@ from .fixed import ACTIONS, TEMPLATES, explain, first
 from .notices import DEFAULTS as NOTICE_DEFAULTS
 from .notices import PRESETS, VARIABLES
 from .policy import (
+    config_list,
     group_allowed,
     group_providers,
     group_scopes,
@@ -292,6 +293,11 @@ class Panel:
         groups = p.store.snapshot(scopes, include_history=False)
         # 急停期间也能发现配置冲突。只读计算，不向外暴露供应商或配置原文。
         check_config = {**p.config, "emergency_stop": False}
+        risk_grants = {
+            row
+            for row in config_list(p.config, "risk_permissions")
+            if isinstance(row, str)
+        }
         daily = p.config.get("model_daily", 30)
         _, model_invalid = group_scopes(p.config, "semantic_groups")
         _, auto_invalid = group_scopes(p.config, "auto_groups")
@@ -315,6 +321,7 @@ class Panel:
                 )
                 item["checks"] = dict(
                     policy=policy.reason,
+                    kick_authorized=f"{scope}:kick" in risk_grants,
                     auto=group_allowed(p.config, scope, "auto_groups"),
                     messages=group_allowed(p.config, scope, "message_groups"),
                     semantic=model_authorized(p.config, scope),

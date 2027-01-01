@@ -41,7 +41,7 @@ class KickCommands(unittest.IsolatedAsyncioTestCase):
         self.roles = {BOT: "admin", ADMIN: "admin", OWNER: "owner", OTHER: "admin"}
         self.people = [{"user_id": OWNER, "role": "owner", "group_id": GROUP}]
         self.moves, self.alerts, self.writes = [], [], []
-        self.fail, self.async_hook = None, None
+        self.kick_failure, self.async_hook = None, None
 
     async def call(self, action, **params):
         if self.async_hook:
@@ -55,9 +55,9 @@ class KickCommands(unittest.IsolatedAsyncioTestCase):
             return {"message_id": -2}
         if action == "set_group_kick":
             self.moves.append(params)
-            if self.fail == "rejected":
+            if self.kick_failure == "rejected":
                 return {"retcode": 100, "status": "failed"}
-            if self.fail == "timeout":
+            if self.kick_failure == "timeout":
                 raise TimeoutError
         self.writes.append((action, params))
         return {}
@@ -309,6 +309,74 @@ class KickCommands(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.moves)
         self.assertEqual(self.usage(), (0, 0))
 
+    async def test_astrbot_admin_can_only_kick_ordinary_members_in_authorized_group(
+        self,
+    ):
+        actor = 10009
+        self.roles[BOT] = "owner"
+        self.roles[actor] = "member"
+        self.config["risk_permissions"].extend([f"{SCOPE}:promote", f"{SCOPE}:demote"])
+
+        async def send(verb, target, admin=True):
+            return await self.command(verb, str(target), actor=actor, superuser=admin)
+
+        for identity in (False, "admin", 1):
+            self.assertIn("权限不足", await send("踢人", 20801, identity))
+        with patch.dict(self.config, {"risk_permissions": [f"{BOT}:98765:kick"]}):
+            self.assertIn("未开放", await send("踢人", 20801))
+        with patch.dict(self.config, {"action_deny": [f"{SCOPE}:{actor}:kick"]}):
+            self.assertIn("没有该操作权限", await send("踢人", 20801))
+        self.roles[BOT] = "member"
+        self.assertIn("机器人权限不足", await send("踢人", 20801))
+        self.roles[BOT] = "owner"
+        for protected in (BOT, actor, OWNER, ADMIN):
+            self.assertNotIn("已执行", await send("踢人", protected))
+        for verb, target in (
+            ("拉黑", 20801),
+            ("设管理员", 20801),
+            ("取消管理员", ADMIN),
+            ("清理不活跃", 30),
+        ):
+            self.assertIn("权限不足", await send(verb, target))
+        self.assertFalse(self.moves)
+        self.assertEqual(self.usage(), (0, 0))
+        self.assertIn("已执行", await send("踢出", 20801))
+        self.assertEqual([p["user_id"] for p in self.moves], [20801])
+        self.assertFalse(self.moves[0]["reject_add_request"])
+        await self.fill(4)
+        await send("踢人", 20802)
+        self.assertEqual(len(self.moves), 5)
+        self.assertEqual(self.usage(), (5, 600))
+        self.assertIn(
+            "只有本群 QQ 群主",
+            await self.command("恢复踢人", actor=actor, superuser=True),
+        )
+
+    async def test_astrbot_kick_permission_is_not_transferred_to_legacy_requester(self):
+        key = self.manager.approvals.create(
+            BOT, GROUP, 10009, "kick", '[20801, "", null]', "pre-upgrade"
+        )
+        result = await self.command("批准", key, actor=ADMIN, superuser=True)
+        self.assertIn("权限不足", result)
+        self.assertFalse(self.moves)
+
+    async def test_astrbot_admin_nickname_selection_rechecks_identity(self):
+        actor = 10009
+        self.people.extend(
+            dict(user_id=u, group_id=GROUP, card="小林") for u in (20801, 20802)
+        )
+        prompt = await self.command("踢人", "小林", actor=actor, superuser=True)
+        self.assertIn("2 位同名", prompt)
+        self.assertIn(
+            "权限", await self.command("选", "2", actor=actor, superuser=False)
+        )
+        self.assertFalse(self.moves)
+        await self.command("踢人", "小林", actor=actor, superuser=True)
+        self.assertIn(
+            "已执行", await self.command("选", "2", actor=actor, superuser=True)
+        )
+        self.assertEqual([p["user_id"] for p in self.moves], [20802])
+
     async def test_cleanup_stops_if_the_next_target_just_spoke(self):
         self.add_inactive()
 
@@ -419,10 +487,10 @@ class KickCommands(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.usage(), (1, 0))
 
     async def test_explicit_failure_is_refunded_timeout_is_not_retried(self):
-        self.fail = "rejected"
+        self.kick_failure = "rejected"
         await self.command("踢人", "20001")
         self.assertEqual(self.usage(), (0, 0))
-        self.fail = "timeout"
+        self.kick_failure = "timeout"
         self.assertIn("未确认", await self.command("踢人", "20002", mid=501))
         await self.command("踢人", "20002", mid=501)
         self.assertEqual(len(self.moves), 2)

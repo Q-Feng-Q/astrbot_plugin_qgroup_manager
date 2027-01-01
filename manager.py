@@ -14,7 +14,7 @@ from .policy import config_list, group_allowed, resolve
 from .rules import actor_rule, classify, commands
 
 HELP = (
-    "先在群里 @我，再说指令。@群友 可换成 QQ 号、昵称或群名片，重名时回复“选 序号”。\n"
+    "在群里 @我 或用「唤醒词，指令」。@群友 可换成 QQ 号、昵称或群名片，重名时回复“选 序号”。\n"
     "状态｜群规｜查成员 @群友｜改名片 @群友 新名片｜改自己名片 名片｜申请头衔 头衔\n"
     "禁言 @群友 10分钟｜禁言 10分钟 @群友｜解禁 @群友\n"
     "群主可用：添加机器人管理员 @群友｜移除机器人管理员 @群友｜机器人管理员列表\n"

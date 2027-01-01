@@ -16,7 +16,7 @@ const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b)
 const termsOf=text=>[...new Set(text.split(/\n/).map(x=>x.trim()).filter(Boolean))]
 const riskyCommands=[
  ['移出成员',[
-  ['risk_kick','踢人','移出群聊，允许重新申请加入。'],
+  ['risk_kick','踢人','允许重新申请加入。开启后，本群内的 AstrBot 管理员也可移出普通成员。'],
   ['risk_blacklist','拉黑','移出群聊并请求 QQ 拒绝再次入群。'],
   ['risk_cleanup','清理不活跃成员','至少 30 天未活跃，每次最多 3 人。']
  ]],
@@ -118,6 +118,7 @@ export function createRuntime({$,node,icon,button,dialog,showDialog,decisionDial
    if(busy()||submit.disabled)return
    const patch=changes(),lines=[target]
    for(const [key,on] of Object.entries(patch))lines.push((on?'开启':'关闭')+'「'+fields.get(key).label+'」')
+   if(patch.risk_kick)lines.push('本群内的 AstrBot 管理员也可踢出普通成员，共用本群踢人限额。')
    if(Object.values(patch).includes(true))lines.push('授权后，有权限的管理员可直接执行相关指令。成员申请头衔仍需审核。')
    if(!await decisionDialog('确认本群授权',lines,'确认保存')||!body.isConnected)return
    lock(true);dialog.inert=true;error.textContent=''

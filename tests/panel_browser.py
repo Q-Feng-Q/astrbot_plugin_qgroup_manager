@@ -541,6 +541,7 @@ def exercise(folder):
             panel.directory.platforms[a] = {"local"}
             tab("群管理")
             assert "友善交流" in page.locator("#field-group_rules").input_value()
+            page.get_by_text("踢人未授权", exact=True).wait_for()
             press("高危指令授权")
             editor.locator(".risk-summary").wait_for()
             assert "0 / 5" in editor.inner_text() and "恢复踢人" in editor.inner_text()
@@ -555,11 +556,13 @@ def exercise(folder):
             confirm_risk = page.locator("dialog[open]").last
             assert (
                 "开启「踢人」" in confirm_risk.inner_text()
+                and "AstrBot 管理员" in confirm_risk.inner_text()
                 and "12345" in confirm_risk.inner_text()
             )
             press("确认保存", confirm_risk)
             editor.wait_for(state="hidden")
             assert cfg["risk_permissions"] == [f"{a}:kick"]
+            page.get_by_text("踢人已授权", exact=True).wait_for()
             assert "友善交流" in page.locator("#field-group_rules").input_value()
             manager.kicks.reserve(10001, 12345, "test-batch", 5)
             manager.kicks.reserve(10001, 12345, "test-block", 1)
@@ -575,6 +578,7 @@ def exercise(folder):
             press("确认保存", page.locator("dialog[open]").last)
             editor.wait_for(state="hidden")
             assert cfg["risk_permissions"] == []
+            page.get_by_text("踢人未授权", exact=True).wait_for()
             assert manager.kicks.resume(10001, 12345)
             box = page.locator("#pluginAdmins")
             box.locator("summary").click()

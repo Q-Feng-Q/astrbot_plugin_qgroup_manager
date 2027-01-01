@@ -95,6 +95,9 @@ class RuntimeTest(unittest.TestCase):
         self.cfg.save_config()
         before = self.options()
         self.assertFalse(before["values"]["risk_kick"])
+        groups = self.panel.state()["groups"]
+        self.assertFalse(groups[A]["checks"]["kick_authorized"])
+        self.assertTrue(groups[B]["checks"]["kick_authorized"])
         self.assertTrue(before["values"]["risk_notice"])
         self.assertNotIn("risk_kick", self.options("*")["values"])
         self.assertIn("error", self.apply({"risk_kick": True}, "*"))

@@ -106,6 +106,7 @@ async def check_group_management(ctx, request, legacy):
                         uid = params["user_id"]
                         data = dict(
                             params,
+                            card="联调成员",
                             role={10001: "admin", 71111: "admin", 71113: "owner"}.get(
                                 uid, "member"
                             ),
@@ -342,7 +343,7 @@ async def check_group_management(ctx, request, legacy):
     print("已通过统计指令从群消息到 OneBot 原群单张图片的完整检查")
 
     # 同一条 OneBot 消息的文字可被表情分段。按真实转换结果送审，不能提前撤回。
-    async def group_message(uid, mid, parts):
+    async def group_message(uid, mid, parts, *, wake=False):
         raw = Event(
             dict(
                 post_type="message",
@@ -356,7 +357,24 @@ async def check_group_management(ctx, request, legacy):
             )
         )
         event = adapter.create_event(await adapter.convert_message(raw))
-        return [response async for response in plugin.assistant(event)]
+        if wake:
+            from astrbot.core.pipeline.waking_check.stage import WakingCheckStage
+
+            stage = WakingCheckStage()
+            pipeline = MagicMock()
+            pipeline.astrbot_config = dict(platform_settings={}, admins_id=["71115"])
+            pipeline.plugin_manager.context.get_config.return_value = dict(
+                wake_prefix=["/", "小七"], plugin_set=[NAME]
+            )
+            await stage.initialize(pipeline)
+            with patch.object(stage._umo_auto_name_recorder, "schedule"):
+                await stage.process(event)
+            assert event.get_extra("_consumed_wake_prefix") == "小七"
+            assert event.is_admin() == (uid == 71115)
+        replies = [response async for response in plugin.assistant(event)]
+        if wake:
+            assert event.is_stopped() and event.call_llm is False
+        return replies
 
     with patch.dict(
         plugin.config, dict(emergency_stop=False, dry_run=False, auto_groups=[a])
@@ -416,16 +434,32 @@ async def check_group_management(ctx, request, legacy):
                 chain.append({"type": "at", "data": {"qq": str(uid)}})
             return chain
 
+        def named_kick(uid):
+            return [
+                dict(type="text", data={"text": "小七，踢人 "}),
+                dict(type="at", data={"qq": str(uid)}),
+            ]
+
+        with patch.dict(plugin.config, risk_permissions=[]):
+            denied = await group_message(71115, 499, named_kick(72000), wake=True)
+            assert "本群未开放「踢人」" in denied[0].chain[0].text and not removals
+        denied = await group_message(71116, 498, named_kick(72000), wake=True)
+        assert "权限不足" in denied[0].chain[0].text and not removals
         for i in range(5):
             replies = await group_message(
-                71111, 500 + i, parts_for("踢人" if i < 4 else "拉黑", 72000 + i)
+                71115 if i == 0 else 71111,
+                500 + i,
+                named_kick(72000)
+                if i == 0
+                else parts_for("踢人" if i < 4 else "拉黑", 72000 + i),
+                wake=i == 0,
             )
             assert "已执行" in replies[0].chain[0].text
         assert [p["user_id"] for p in removals] == list(range(72000, 72005))
         assert all(not p["reject_add_request"] for p in removals[:4])
         assert removals[-1]["reject_add_request"]
         assert len(sent) == 3
-        assert not await group_message(71111, 505, parts_for("踢人", 72005))
+        assert not await group_message(71111, 505, named_kick(72005), wake=True)
         assert len(removals) == 5 and len(sent) == 4
         assert sent[-1]["group_id"] == 12345 and sent[-1]["self_id"] == 10001
         assert sent[-1]["message"][0] == {"type": "at", "data": {"qq": "71113"}}
@@ -439,6 +473,7 @@ async def check_group_management(ctx, request, legacy):
         assert await group_message(71111, 508, parts_for("踢人", 72005))
         assert len(removals) == 6 and len(sent) == 4
     test_removals = False
+    print("AstrBot 管理员文字唤醒和 QQ 管理员真实提及共用授权、限额和去重检查通过")
     print("已通过真实适配器的免理由移出、共用额度、群主提及、恢复和旧消息去重检查")
     rev, original = plugin.store.current(a)
     plugin.store.save(
