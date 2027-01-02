@@ -18,6 +18,7 @@ from .monitor import ReminderLog
 from .onebot import OneBot
 from .operations import safe
 from .policy import Policy, group_allowed, model_authorized, resolve
+from .review import applicant
 from .review_queue import RECEIPT_TTL, Refusal, ReviewQueue, fingerprint, unavailable
 from .rules import action_denied, actor_rule
 
@@ -920,7 +921,18 @@ class Router:
         templates = review_texts.active(self.store)
         # 非本群接收人看不到真实提及。仅在事件没有携带昵称、模板又需要它时查一次。
         template = templates.get(kind, review_texts.SCENES[kind].text)
-        if (
+        if kind == "join_result" and isinstance(body, dict):
+            # 不设等级门槛时先确认审批成功，再按回执需要补查资料。拒绝后申请人也不是群成员。
+            if (
+                dests
+                and "昵称" not in body
+                and any(token in template for token in ("{昵称}", "{等级}", "{性别}"))
+                and self.p.review.enabled(bot, gid)
+                and self.store.unchanged(f"{bot}:{gid}", snapshot)
+            ):
+                profile = await applicant(api, int(body["QQ"]))
+                body = {**body, **profile.fields()}
+        elif (
             isinstance(body, dict)
             and "QQ" in body
             and not body.get("昵称")

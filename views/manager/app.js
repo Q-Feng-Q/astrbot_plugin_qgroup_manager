@@ -838,7 +838,8 @@ function appendRuleRows(root,rules,indexes,scene,update,commit){
   const edit=button('',()=>ruleDialog(rules,i,update,scene),'rule-name')
   edit.setAttribute('aria-label','编辑'+name)
   const source=scene?sourceLabel(r):''
-  edit.append(node('b',name),node('small',(scene?'':fixedScenes[r.scene]+' · ')+fixedModes[r.mode]+(source?' · '+source:'')))
+  const prefix=scene==='join'?'第 '+(pos+1)+' 条 · ':scene?'':fixedScenes[r.scene]+' · '
+  edit.append(node('b',name),node('small',prefix+fixedModes[r.mode]+(source?' · '+source:'')))
   edit.title=r.mode==='template'?state.templates[r.value][2]:name
   const move=(offset,title)=>{
    const to=indexes[pos+offset]
@@ -1401,7 +1402,7 @@ function joinView(left,right){
  right.append(card('入群与退群通知','notices',noticeEditor('welcome'),
   field('newcomer','新人禁言时长','单位为秒，填 0 关闭。'),
   noticeEditor('newcomer_notice'),noticeEditor('farewell'),
-  field('join_result_notice','审核结果回执','按审核通知的去向推送处理结果。')))
+  field('join_result_notice','审核结果回执','按审核去向发送申请人资料、申请摘要和判定结果。选择本群时，全群可见。')))
 }
 function contentView(left,right){
  const exempt=fold('免检名单','',field('exempt','免检 QQ','每行一个 QQ 号。'))

@@ -106,7 +106,7 @@ class Panel:
         p = self.plugin
         count, _, left = p.store.join_facts(scope, uid)
         rule = hard_join(cfg, uid, text, count + 1, left)
-        label = rule.basis
+        label = f"命中硬规则{rule.hit}" if rule.hit else rule.basis
         if cfg["join_attempts"] and scope != "*" and cfg["join_mode"] != "off":
             label += (
                 f" · 本次为 24 小时内第 {count + 1} 次，上限 {cfg['join_attempts']} 次"

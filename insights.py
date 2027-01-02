@@ -6,7 +6,7 @@ from collections.abc import Mapping
 from datetime import datetime, timedelta, timezone
 
 from .discipline import BEHAVIOR
-from .fixed import TEMPLATES
+from .fixed import TEMPLATES, position
 from .policy import model_authorized, model_provider, resolve
 
 TZ = timezone(timedelta(hours=8))
@@ -37,7 +37,7 @@ def fixed_label(cfg, index):
         name = TEMPLATES[row["value"]][0]
     else:
         name = "精确匹配" if row["mode"] == "exact" else "包含文字"
-    return f"固定规则 {index} · {name}"
+    return f"固定规则 {position(cfg, row['scene'], index)} · {name}"
 
 
 def message_label(cfg, reason):

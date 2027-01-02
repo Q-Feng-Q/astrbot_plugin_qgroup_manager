@@ -67,6 +67,7 @@
 .copy-actions-link{margin-top:18px}
 .copy-display{display:flex;flex-direction:column}
 .copy-row select{font-size:13px;padding:6px 9px;min-width:103px}
+.copy-example{width:100%;margin:0 0 12px;padding:8px 10px;font-size:13px}
 .copy-chat{
  background:linear-gradient(165deg,#ebf2ff 0%,#f1f6fc 65%,#e9f0fa 100%);
  border:1px solid #e2ebfa;border-radius:14px;flex:1;min-height:322px;padding:20px;

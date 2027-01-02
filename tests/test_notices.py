@@ -372,11 +372,17 @@ class NoticesTest(unittest.IsolatedAsyncioTestCase):
                 params.get("group_id") or params.get("user_id"), (88888, 10002)
             )
             body = params["message"]
-            self.assertIn("已通过入群" if index < 2 else "已拒绝入群", body)
+            self.assertIn("路人（QQ ", body)
             self.assertIn(
-                "通过名单" if index < 2 else "LLM 第 1 条 · 拒绝：商业引流", body
+                "入群申请　" + ("同意群规" if index < 2 else "申请测试"), body
             )
-            for excluded in ("request-", "批准", "申请测试", "同意群规"):
+            self.assertIn(
+                "命中硬规则「通过回答」第 1 条\n已通过入群。"
+                if index < 2
+                else "群助手判断拒绝。",
+                body,
+            )
+            for excluded in ("request-", "批准", "商业引流", "LLM", "15 分钟"):
                 self.assertNotIn(excluded, body)
         with self.store.db() as db:
             self.assertFalse(db.execute("SELECT 1 FROM routes").fetchone())
@@ -402,6 +408,8 @@ class NoticesTest(unittest.IsolatedAsyncioTestCase):
             [k for k, _ in self.calls], ["set_group_add_request", "send_private_msg"]
         )
         self.assertIn("人工复核", self.calls[-1][1]["message"])
+        self.assertIn("路人（QQ 10003）", self.calls[-1][1]["message"])
+        self.assertIn("入群申请　请通过", self.calls[-1][1]["message"])
 
     async def test_unconfirmed_join_does_not_report_success(self):
         self.configure(

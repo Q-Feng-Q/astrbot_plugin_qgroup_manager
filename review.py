@@ -9,12 +9,12 @@ from dataclasses import dataclass, field
 
 from . import insights, review_texts
 from .community import resolve_fallback
-from .fixed import first, match_word, review_label
+from .fixed import TEMPLATES, first, match_word, position
 from .onebot import OneBot, event_time
 from .policy import group_allowed, model_authorized, resolve
 from .review_queue import Refusal, fingerprint, unavailable
 from .rules import actor_rule
-from .semantics import LABELS, excerpt
+from .semantics import LABELS
 
 log = logging.getLogger(__name__)
 
@@ -36,6 +36,9 @@ class Entry:
     requested_at: int = 0
     joined: bool = False
     queued: bool = False
+    details: dict = field(default_factory=dict, repr=False)
+    hit: str = ""
+    level_issue: str = ""
 
 
 @dataclass(frozen=True)
@@ -45,6 +48,7 @@ class JoinRule:
     forced: bool = False
     blocked: bool = False
     index: int | None = None
+    hit: str = ""
 
 
 def join_policy(cfg):
@@ -65,14 +69,23 @@ def join_policy(cfg):
     } | {"fixed_rules": [row for row in cfg["fixed_rules"] if row["scene"] == "join"]}
 
 
-def classify(cfg, text):
+def answer_rule(cfg, text):
     if cfg["join_mode"] != "rules":
-        return "manual"
-    if match_word(cfg["join_deny"], text):
-        return "reject"
-    if any(word.casefold() == text.strip().casefold() for word in cfg["join_allow"]):
-        return "pass"
-    return "manual"
+        return JoinRule("manual", "仅人工审核", forced=True)
+    if word := match_word(cfg["join_deny"], text):
+        number = cfg["join_deny"].index(word) + 1
+        return JoinRule("reject", "入群回答命中拒绝词", hit=f"「拒绝词」第 {number} 条")
+    answer = text.strip().casefold()
+    for number, word in enumerate(cfg["join_allow"], 1):
+        if word.casefold() == answer:
+            return JoinRule(
+                "pass", "入群回答符合通过名单", hit=f"「通过回答」第 {number} 条"
+            )
+    return JoinRule("manual", "硬规则未匹配")
+
+
+def classify(cfg, text):
+    return answer_rule(cfg, text).decision
 
 
 def hard_join(cfg, uid, text, attempts, left):
@@ -82,34 +95,40 @@ def hard_join(cfg, uid, text, attempts, left):
         return JoinRule("off", "入群审核未开启")
     blocked = str(uid) in cfg["join_block"]
     if blocked or (cfg["join_attempts"] and attempts > cfg["join_attempts"]):
+        basis = "入群拒绝名单" if blocked else "24 小时内申请次数超限"
         return JoinRule(
             "reject" if mode == "rules" else "manual",
-            "入群拒绝名单" if blocked else "24 小时内申请次数超限",
+            basis,
             forced=True,
             blocked=True,
+            hit=f"「{basis}」",
         )
+    result = answer_rule(cfg, text)
     if mode == "manual":
-        return JoinRule("manual", "仅人工审核", forced=True)
-    decision = classify(cfg, text)
-    result = JoinRule(
-        decision,
-        {
-            "pass": "入群回答符合通过名单",
-            "reject": "入群回答命中拒绝词",
-            "manual": "硬规则未匹配",
-        }[decision],
-    )
-    if decision == "manual" and (match := first(cfg, "join", text)):
+        return result
+    if result.decision == "manual" and (match := first(cfg, "join", text)):
         index, row = match
         action = row["action"]
+        number = position(cfg, "join", index)
+        name = (
+            TEMPLATES[row["value"]][0]
+            if row["mode"] == "template"
+            else "精确匹配"
+            if row["mode"] == "exact"
+            else "包含关键词"
+        )
+        label = f"「{name}」（固定规则第 {number} 条）"
         result = JoinRule(
             {"allow": "pass", "deny": "reject", "human": "manual"}[action],
-            review_label(index, row),
+            label,
             forced=action == "human",
             index=index,
+            hit=label,
         )
     if result.decision != "reject" and left and cfg["leave_review"]:
-        return JoinRule("manual", "退群后重新申请", forced=True)
+        return JoinRule(
+            "manual", "退群后重新申请", forced=True, hit="「退群后重新申请」"
+        )
     return result
 
 
@@ -135,6 +154,9 @@ class Applicant:
         if self.hidden:
             return "已隐藏"
         return f"{self.level} 级" if self.level is not None else "未获取"
+
+    def fields(self):
+        return {"昵称": self.nickname, "等级": self.grade, "性别": self.sex}
 
 
 async def applicant(api, uid):
@@ -183,27 +205,25 @@ async def applicant(api, uid):
         return Applicant(issue="QQ 资料查询失败")
 
 
-def manual_reason(rule, cfg, hint, profile, grade_check):
-    if grade_check:
-        minimum = cfg["join_level"]
-        if profile.level is None:
-            reason = (
-                "申请人隐藏了等级"
-                if profile.hidden
-                else (
-                    f"未能获取 QQ 等级（{profile.issue}）"
-                    if profile.issue
-                    else "未能获取 QQ 等级"
-                )
-            )
-            return f"{reason}，无法核实是否达到 {minimum} 级。请管理员审核。"
-        return f"未达到自动通过所需的 {minimum} 级，请管理员审核。"
+def level_reason(profile, minimum):
+    if profile.level is not None:
+        return f"未达到自动通过所需的 {minimum} 级"
+    reason = "申请人隐藏了等级" if profile.hidden else "未能获取 QQ 等级"
+    if profile.issue:
+        reason += f"（{profile.issue}）"
+    return f"{reason}，无法核实是否达到 {minimum} 级"
+
+
+def manual_reason(rule, cfg, hint, level_issue):
+    if level_issue:
+        matched = f"命中硬规则{rule.hit}，但" if rule.hit else ""
+        return f"{matched}{level_issue}。请管理员审核。"
     if rule.blocked:
         return f"该申请命中{rule.basis}，只能拒绝或忽略。"
     if rule.forced:
         if cfg["join_mode"] == "manual":
             return "本群采用人工审核，请管理员决定是否通过。"
-        return f"{rule.basis}，按群规需要管理员审核。"
+        return f"命中硬规则{rule.hit}，按群规需要管理员审核。"
     if hint == "uncertain":
         reason = "硬规则和模型均未匹配"
     elif hint == "disabled":
@@ -241,6 +261,9 @@ class Review:
             blocked=data["blocked"],
             requested_at=int(data.get("requested_at", expires - 900)),
             queued=True,
+            details=data.get("details", {}),
+            hit=data.get("hit", ""),
+            level_issue=data.get("level_issue", ""),
         )
         return True
 
@@ -408,7 +431,7 @@ class Review:
         item.policy = join_policy(cfg)
         rule = hard_join(cfg, uid, text, attempts, left)
         decision, forced = rule.decision, rule.forced
-        item.basis, item.blocked = rule.basis, rule.blocked
+        item.basis, item.blocked, item.hit = rule.basis, rule.blocked, rule.hit
         if cfg["join_mode"] == "rules" and (rule.forced or rule.decision != "manual"):
             label = insights.fixed_label(cfg, rule.index) if rule.index else rule.basis
             action = {"pass": "allow", "reject": "deny", "manual": "human"}[
@@ -431,7 +454,6 @@ class Review:
                     self.router.queue.discard(previous, "superseded")
                 self.audit(old, 0, "ignore", "superseded")
         hint = "disabled"
-        label = item.basis
         if (
             decision == "manual"
             and not forced
@@ -439,19 +461,11 @@ class Review:
             and cfg["join_model"]
             and hasattr(self, "semantic")
         ):
-            hint, number = await self.semantic.match_rule(
+            hint, _ = await self.semantic.match_rule(
                 scope, uid, "join", text, cfg["join_llm_rules"]
             )
             if hint == "stale" or not self.current(item):
                 return
-            label = LABELS[hint]
-            if number is not None:
-                # 先按模型输入的标准脱敏，仅在中文回执里恢复规则前缀的全角标点。
-                matched = excerpt(cfg["join_llm_rules"][number - 1]).replace(
-                    ":", "：", 1
-                )
-                label = f"LLM 第 {number} 条 · {matched}"
-            item.basis = label
             if hint in ("allow", "deny"):
                 if not model_authorized(self.config, scope):
                     return
@@ -464,7 +478,6 @@ class Review:
         )
         if decision == "manual" and default != "human":
             item.layer = "default"
-            item.basis = "按默认策略处理 · " + label
             decision = {"allow": "pass", "deny": "reject", "ignore": "ignore"}[default]
         grade_check = decision == "pass" and bool(cfg["join_level"])
         profile = Applicant()
@@ -472,18 +485,23 @@ class Review:
             profile = await applicant(item.api, uid)
             if not self.current(item) or item.expires <= time.time():
                 return
+            item.details.update(profile.fields())
         if grade_check and (profile.level is None or profile.level < cfg["join_level"]):
             decision = (
                 "manual"
                 if default == "human"
                 else ("reject" if default == "deny" else "ignore")
             )
-            item.basis = manual_reason(rule, cfg, hint, profile, True)
+            item.level_issue = level_reason(profile, cfg["join_level"])
         if not self.current(item) or item.expires <= time.time():
             return
         if decision == "ignore":
             self.audit(item, 0, "ignore", "ignored")
             return
+        if decision == "manual" or cfg["join_result_notice"]:
+            item.details.update(
+                申请内容=review_texts.snippet(text), 申请次数=str(attempts)
+            )
         self.evaluating.pop((bot, gid, uid), None)
         self.pending[key] = item
         if decision != "manual":
@@ -500,18 +518,10 @@ class Review:
                 ),
             )
         self.audit(item, 0, "undecided", "waiting")
-        reason = manual_reason(rule, cfg, hint, profile, grade_check)
+        reason = manual_reason(rule, cfg, hint, item.level_issue)
         if not grade_check and profile.issue:
             reason = f"{profile.issue}。{reason}"
-        fields = dict(
-            QQ=str(uid),
-            昵称=profile.nickname,
-            等级=profile.grade,
-            性别=profile.sex,
-            申请内容=review_texts.snippet(text),
-            申请次数=str(attempts),
-            原因=reason,
-        )
+        fields = dict(item.details, QQ=str(uid), 原因=reason)
         if hasattr(self, "router"):
             self.router.queue.add(
                 key,
@@ -529,6 +539,10 @@ class Review:
                     requested_at=item.requested_at,
                     left=item.left,
                     blocked=item.blocked,
+                    hit=item.hit,
+                    level_issue=item.level_issue,
+                    # 仅在启用回执时随待办短期加密保留展示字段，认领或过期即清除。
+                    details=item.details if cfg["join_result_notice"] else {},
                 ),
             )
             item.queued = True
@@ -681,14 +695,18 @@ class Review:
         self.audit(item, actor, decision, "success")
         result = "已通过入群" if decision == "pass" else "已拒绝入群"
         if snapshot["join_result_notice"] and hasattr(self, "router"):
-            method = "人工复核" if actor else "自动审核"
-            body = dict(
-                QQ=str(item.uid),
-                审核结果=result,
-                审核方式=method,
-                审核依据=review_texts.field(item.basis, 160),
-            )
             try:
+                # 旧版待办没有申请摘要，不猜测当时填写的内容。
+                body = {"申请内容": "请查看原申请", "申请次数": "未记录"}
+                body.update(item.details, QQ=str(item.uid))
+                body.update(
+                    review_texts.join_verdict(
+                        decision,
+                        "human" if actor else item.layer,
+                        item.hit,
+                        item.level_issue,
+                    )
+                )
                 await self.router.push(
                     api.call,
                     bot,
@@ -699,7 +717,6 @@ class Review:
                     "join",
                     skip_dest=reply_dest,
                     snapshot=snapshot,
-                    public_body={"审核依据": ""},
                 )
             except Exception as exc:
                 log.warning("入群回执投递失败 %s", type(exc).__name__)

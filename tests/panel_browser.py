@@ -156,7 +156,41 @@ def exercise(folder):
             assert "32 级" in bubble.inner_text() and "山茶" in bubble.inner_text()
             assert "性别　女" in bubble.inner_text() and "{性别}" in area.input_value()
             sizes("copy-join")
+            press("入群审核结果", copy)
+            result_sample = copy.get_by_label("预览入群判定")
+            bubble.filter(has_text="命中硬规则「通过回答」第 2 条").wait_for()
+            for word in (
+                "山茶",
+                "10002345",
+                "32 级",
+                "性别　女",
+                "朋友推荐",
+                "已通过入群",
+            ):
+                assert word in bubble.inner_text()
+            assert "{审核结论}" in area.input_value()
+            assert "15 分钟" not in bubble.inner_text()
+            sizes("copy-result")
+            for value, text in (
+                ("template", "「刷单返利」（固定规则第 3 条）"),
+                ("assistant", "群助手判断通过。"),
+                ("denied", "群助手判断拒绝。"),
+                ("human", "人工复核"),
+                ("default", "本群默认设置"),
+            ):
+                result_sample.select_option(value)
+                bubble.filter(has_text=text).wait_for()
+                assert "LLM" not in bubble.inner_text()
+                assert copy.locator("#saveReviewTexts").is_disabled()
+                if (destination := os.getenv("QGM_SCREENSHOTS")) and value in (
+                    "template",
+                    "assistant",
+                ):
+                    copy.locator(".copy-chat").screenshot(
+                        path=Path(destination) / f"join-result-{value}.png"
+                    )
             press("群消息复核", copy)
+            assert not result_sample.count()
             copy.locator(".copy-mention").wait_for()
             image = bubble.locator(".copy-card")
             image.wait_for()

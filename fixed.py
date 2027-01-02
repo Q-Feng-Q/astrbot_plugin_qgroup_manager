@@ -181,9 +181,16 @@ def review_label(index, row):
     return label
 
 
+def position(cfg, scene, index):
+    """入群设置单独列出规则，编号包含本页停用项，不计入其他场景。"""
+    if scene != "join":
+        return index
+    return sum(row["scene"] == scene for row in cfg["fixed_rules"][:index])
+
+
 def explain(cfg, scene, text):
     return [
-        f"第 {i} 条 · "
+        f"第 {position(cfg, scene, i)} 条 · "
         + (TEMPLATES[r["value"]][0] if r["mode"] == "template" else r["value"])
         + " · "
         + ACTIONS[r["action"]]

@@ -231,7 +231,7 @@ class Semantic:
         return verdict
 
     async def match_rule(self, scope, actor, purpose, text, rules=(), *, preview=False):
-        """返回判定和本次匹配的编号，供审核回执使用，不保留模型原文。"""
+        """返回判定和本次匹配的编号，不保留模型原文。"""
         provider = self._provider(scope, purpose)
         if not provider or self.config.get("emergency_stop", True) is not False:
             return ("ignore" if purpose == "verb" else "disabled"), None

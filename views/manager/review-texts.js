@@ -11,7 +11,7 @@ export function createReviewTexts({$,node,button,icon,note,post,active,busy,lock
   appeal:'在原群隐藏申诉理由，审核群和私聊里可以查看脱敏后的摘要。',
   risk:'用于成员头衔申请、头衔内容复核和升级前的待办。在原群隐藏操作参数。',
   response:'只回复发起审核操作的人所在的会话。保留「处理结果」可以显示成功状态或未执行的具体原因。',
-  join_result:'只在群内开启了审核结果回执时发送。原群不展示内部判定依据。',
+  join_result:'在「入群规则」开启审核结果回执后发送。{审核结论} 会说明命中的硬规则，模型判定只显示群助手的结论。发到本群时，全群都能看到申请资料和摘要。',
  }
  const hasActions=id=>['join','message','appeal','card','command','risk'].includes(id)
  const value=id=>drafts.get(id)?.text??items.get(id)?.text
@@ -133,6 +133,13 @@ export function createReviewTexts({$,node,button,icon,note,post,active,busy,lock
   modes.onchange=()=>{target=modes.value;preview()}
   previewTitle.append(modes)
   const stage=node('div','','copy-chat')
+  const example=node('select','','copy-example')
+  if(selected==='join_result'){
+   example.setAttribute('aria-label','预览入群判定')
+   for(const [key,title] of [['fixed','硬规则 · 通过回答'],['template','硬规则 · 模板拒绝'],['assistant','群助手 · 通过'],['denied','群助手 · 拒绝'],['human','人工复核 · 通过'],['default','默认处理 · 拒绝']])example.add(new Option(title,key))
+   example.onchange=()=>preview()
+   display.append(previewTitle,example)
+  }else display.append(previewTitle)
   const brand=node('img');brand.src='./logo.png';brand.alt=''
   const bot=node('div','','copy-bot')
   bot.append(brand,node('b','小七'),node('span','机器人'))
@@ -149,7 +156,7 @@ export function createReviewTexts({$,node,button,icon,note,post,active,busy,lock
   audience.append(debugLabel,numberLabel,node('span','示例数据，不会发送'))
   const fallback=node('p','当前环境无法绘制卡片，已显示备用文字。请检查 Pillow 和中文字体。','copy-hint')
   fallback.hidden=true
-  display.append(previewTitle,stage,fallback,audience)
+  display.append(stage,fallback,audience)
   const tools=node('div','','copy-tools'),status=node('span','','copy-status')
   const discard=button('撤销本项',()=>{drafts.delete(selected);paint()})
   const save=button('保存全局文案',commit,'primary');save.id='saveReviewTexts'
@@ -203,6 +210,7 @@ export function createReviewTexts({$,node,button,icon,note,post,active,busy,lock
     try{
      const data=await request('review_template_preview',{
       kind:selected,text:input.value,actions:related?input.value:value('actions'),
+       ...(selected==='join_result'?{example:example.value}:{}),
        ...(related||isMessage?{layout:layout(),message:value('message')}:{}),
       target:modes.value,debug:!friend&&debug,numbered:!numberLabel.hidden&&numbered
      })

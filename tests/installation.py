@@ -47,7 +47,7 @@ async def check_group_management(ctx, request, legacy):
             AiocqhttpAdapter,
         )
 
-        sent, removals = [], []
+        sent, removals, join_actions = [], [], []
         test_removals = False
 
         class Socket:
@@ -63,10 +63,16 @@ async def check_group_management(ctx, request, legacy):
                 elif action == "get_stranger_info":
                     assert self.bot == 10001 and params["user_id"] == 71114
                     assert params["no_cache"] is True and "group_id" not in params
+                    join_actions.append(action)
                     # 外层请求成功，内层 status 由 NapCat 填写 QQ 在线状态。
                     data = dict(
                         user_id=71114, nickname="青石", status=10, sex="male", qqLevel=7
                     )
+                elif action == "set_group_add_request":
+                    assert self.bot == 10001 and params["flag"] == "test-join-result"
+                    assert params["approve"] and params["sub_type"] == "add"
+                    join_actions.append(action)
+                    data = {}
                 elif action == "get_group_list":
                     data = [{"group_id": 12345, "group_name": "联调群"}]
                 elif action == "get_group_member_list":
@@ -509,8 +515,57 @@ async def check_group_management(ctx, request, legacy):
         for s in ("青石", "7 级", "性别　男", "联调申请", "未达到自动通过所需的 8 级")
     )
     assert "test-join-profile" not in notification
+    assert "命中硬规则「通过回答」第 1 条" in notification
     plugin.review.joined(10001, 12345, 71114, {})
     assert not plugin.review.pending
+    join_actions.clear()
+    plugin.store.save(
+        a,
+        plugin.store.current(a)[0],
+        original
+        | {
+            "join_mode": "rules",
+            "join_allow": ["联调申请"],
+            "join_level": 7,
+            "join_result_notice": True,
+        },
+    )
+    auto = Event(
+        {
+            "post_type": "request",
+            "request_type": "group",
+            "sub_type": "add",
+            "self_id": 10001,
+            "group_id": 12345,
+            "user_id": 71114,
+            "comment": "联调申请",
+            "flag": "test-join-result",
+        }
+    )
+    with patch.dict(
+        plugin.config, {"emergency_stop": False, "dry_run": False, "auto_groups": [a]}
+    ):
+        event = adapter.create_event(await adapter.convert_message(auto))
+        await plugin.notices(event)
+        await plugin.notices(event)
+    assert join_actions == ["get_stranger_info", "set_group_add_request"]
+    assert len(sent) == 6 and sent[-1]["group_id"] == 12345
+    result = sent[-1]["message"]
+    assert all(
+        part in result
+        for part in (
+            "【入群审核结果】",
+            "青石（QQ 71114）",
+            "7 级",
+            "性别　男",
+            "入群申请　联调申请",
+            "命中硬规则「通过回答」第 1 条",
+            "已通过入群",
+        )
+    )
+    assert not any(s in result for s in ("test-join-result", "15 分钟", "自动审核"))
+    assert not plugin.review.pending
+    print("入群结果复用申请人资料、硬规则命中条目和重复事件去重检查通过")
     plugin.store.save(a, plugin.store.current(a)[0], original)
     print(
         "已通过真实 aiocqhttp 入群事件、NapCat 数字在线状态、昵称等级性别和 8 级门槛检查"
@@ -1100,6 +1155,22 @@ async def verify(root):
             message = next(x for x in entries if x["kind"] == "message")
             join = next(x for x in entries if x["kind"] == "join")
             assert "{性别}" in join["default"]
+            receipt = next(x for x in entries if x["kind"] == "join_result")
+            assert "{审核结论}" in receipt["text"] and "{申请内容}" in receipt["text"]
+            example = (
+                await request(
+                    {
+                        "action": "review_template_preview",
+                        "scope": "*",
+                        "kind": "join_result",
+                        "target": "current",
+                        "text": receipt["text"],
+                        "example": "assistant",
+                    }
+                )
+            )["data"]["parts"][0]["text"]
+            assert "山茶" in example and example.endswith("群助手判断通过。")
+            assert "LLM" not in example and "命中硬规则" not in example
             if compact_join:
                 assert join["rev"] == 2 and join["text"] == join["default"].replace(
                     "\n\n", "\n"

@@ -141,6 +141,56 @@ class Recovery(flow.ReviewFixture):
         self.assertEqual(len(self.actions("set_group_add_request")), 1)
         self.assertNotIn(request, str(self.audit()))
 
+    async def test_restored_join_uses_encrypted_snapshot_without_new_lookup(self):
+        self.configure(
+            join_mode="rules",
+            join_allow=["玩家交流"],
+            join_level=40,
+            join_result_notice=True,
+            review_mode="current",
+            review_users=[str(OWNER)],
+        )
+        await self.join("玩家交流")
+        key = next(iter(self.review.pending))
+        task = self.task(key)
+        self.assertNotIn("小雪".encode(), task[2])
+        self.assertNotIn("玩家交流".encode(), task[2])
+        self.assertIn("命中硬规则「通过回答」第 1 条", self.sends()[0])
+        self.reload()
+        self.profile.update(nickname="新昵称", qqLevel=50)
+        self.calls.clear()
+        self.assertEqual(await self.handle(key, "通过"), "已通过入群")
+        self.assertFalse(self.actions("get_stranger_info"))
+        self.assertEqual(len(self.sends()), 1)
+        self.assertEqual(self.actions("send_private_msg")[0]["user_id"], OWNER)
+        msg = self.sends()[0]
+        for part in (
+            "小雪",
+            "35 级",
+            "玩家交流",
+            "通过回答",
+            "40 级",
+            "经人工复核，已通过入群",
+        ):
+            self.assertIn(part, msg)
+        for part in ("新昵称", "50 级", "请管理员审核", "群助手判断", key):
+            self.assertNotIn(part, msg)
+        self.assertEqual(self.task(key), ("done", task[1], None))
+        self.assertNotIn("玩家交流", str(self.audit()))
+
+    async def test_pending_without_saved_details_can_still_be_reviewed(self):
+        self.configure(review_mode="current", review_users=[str(OWNER)])
+        await self.join("之前提交的说明")
+        key = next(iter(self.review.pending))
+        self.configure(join_result_notice=True)
+        self.reload()
+        self.calls.clear()
+        self.assertEqual(await self.handle(key, "拒绝"), "已拒绝入群")
+        self.assertEqual(len(self.sends()), 1)
+        self.assertIn("小雪", self.sends()[0])
+        self.assertIn("请查看原申请", self.sends()[0])
+        self.assertIn("经人工复核，已拒绝入群", self.sends()[0])
+
     async def test_restored_review_checks_roles_permissions_and_policy(self):
         key = await self.flag(mid=-412)
         original_expiry = self.task(key)[1]

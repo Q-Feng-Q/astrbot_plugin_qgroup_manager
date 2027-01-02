@@ -1,7 +1,7 @@
 """只读规则检查。按执行顺序解释确定的重叠，不调用模型或协议端。"""
 
 from .community import BUILTIN_WORDS, CONTENT
-from .fixed import ACTIONS, TEMPLATES, match_word, normalize
+from .fixed import ACTIONS, TEMPLATES, match_word, normalize, position
 
 SCENES = {
     "join": "入群",
@@ -52,6 +52,7 @@ def conflict_hints(cfg):
         for i, row in enumerate(cfg["fixed_rules"], 1):
             if not row["enabled"] or row["scene"] != scene or row["mode"] == "template":
                 continue
+            i = position(cfg, scene, i)
             name = rule_title(row)
             term = normalize(name).strip()
             label = f"固定规则第 {i} 条「{name}」设为{action_text(row)}"

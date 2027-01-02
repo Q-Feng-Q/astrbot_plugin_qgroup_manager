@@ -44,7 +44,7 @@ def _bot_call(event):
     return call
 
 
-@register(NAME, "Q-Feng-Q", "Q群管理工具", "v0.27.0")
+@register(NAME, "Q-Feng-Q", "Q群管理工具", "v0.28.0")
 class QGroupManager(Star):
     def __init__(self, context: Context, config=None):
         super().__init__(context)

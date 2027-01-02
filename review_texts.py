@@ -38,12 +38,16 @@ class Scene:
 TASK = "待审核通知"
 NOTICE = "结果与提醒"
 MEMBER = ("昵称", "群号", "机器人")
+APPLICANT = (
+    "申请人　{昵称}（QQ {QQ}）\nQQ 等级　{等级}　·　性别　{性别}\n入群申请　{申请内容}"
+)
+JOIN_EXTRA = ("申请次数", "群号", "机器人")
 SCENES = {
     "join": Scene(
         "入群申请",
         TASK,
-        "【入群审核】\n申请人　{昵称}（QQ {QQ}）\nQQ 等级　{等级}　·　性别　{性别}\n入群申请　{申请内容}\n\n{原因}",
-        ("申请次数", "群号", "机器人"),
+        "【入群审核】\n" + APPLICANT + "\n\n{原因}",
+        JOIN_EXTRA,
     ),
     "message": Scene(
         "群消息复核",
@@ -87,8 +91,8 @@ SCENES = {
     "join_result": Scene(
         "入群审核结果",
         NOTICE,
-        "【入群审核结果】\n申请人　QQ {QQ}\n{审核结果} · {审核方式}\n{审核依据}",
-        ("群号", "机器人"),
+        "【入群审核结果】\n" + APPLICANT + "\n\n{审核结论}",
+        ("审核结果", "审核方式", "审核依据", *JOIN_EXTRA),
     ),
     "reminder": Scene(
         "审核到期提醒",
@@ -158,6 +162,32 @@ def snippet(value, limit=160, *, empty="未填写"):
     text = re.sub(r"[\w.+-]+＠[\w.-]+\.[\w-]+", "（邮箱已隐藏）", text)
     text = re.sub(r"\d(?:[ -]?\d){4,}", "（数字已隐藏）", text)
     return field(text, limit) or empty
+
+
+def join_verdict(decision, layer, hit="", level_issue=""):
+    """实发和预览共用。只描述最后生效的判定，不显示模型规则和内部回答。"""
+    result = "已通过入群" if decision == "pass" else "已拒绝入群"
+    details = [f"命中硬规则{hit}"] if hit else []
+    if level_issue:
+        details.append(level_issue)
+    if layer == "human":
+        method = "人工复核"
+        conclusion = f"经人工复核，{result}。"
+    elif layer == "default" or level_issue:
+        method = "默认策略"
+        conclusion = f"按本群默认设置，{result}。"
+    elif layer == "llm":
+        method = "群助手"
+        conclusion = "群助手判断通过。" if decision == "pass" else "群助手判断拒绝。"
+    else:
+        method = "硬规则"
+        conclusion = result + "。"
+    return {
+        "审核结论": "\n".join([*details, conclusion]),
+        "审核结果": result,
+        "审核方式": method,
+        "审核依据": "，".join(details) or conclusion.rstrip("。"),
+    }
 
 
 def validate(kind, value):
@@ -424,14 +454,28 @@ def save(store, changes):
         return catalog(latest(db))
 
 
+SAMPLE_APPLICANT = {
+    "昵称": "山茶",
+    "QQ": "10002345",
+    "等级": "32 级",
+    "性别": "女",
+    "申请内容": "朋友推荐，想一起交流游戏攻略。",
+    "申请次数": "1",
+}
+JOIN_EXAMPLES = {
+    "fixed": join_verdict("pass", "fixed", "「通过回答」第 2 条"),
+    "template": dict(
+        join_verdict("reject", "fixed", "「刷单返利」（固定规则第 3 条）"),
+        申请内容="做单日结赚佣金",
+    ),
+    "assistant": join_verdict("pass", "llm"),
+    "denied": dict(join_verdict("reject", "llm"), 申请内容="想来群里招人做推广。"),
+    "human": join_verdict("pass", "human"),
+    "default": join_verdict("reject", "default"),
+}
 SAMPLES = {
     "join": dict(
-        昵称="山茶",
-        QQ="10002345",
-        等级="32 级",
-        性别="女",
-        申请内容="朋友推荐，想一起交流游戏攻略。",
-        申请次数="1",
+        SAMPLE_APPLICANT,
         原因="硬规则和模型均未匹配，我无法自主判断。请管理员审核。",
     ),
     "message": dict(
@@ -453,12 +497,7 @@ SAMPLES = {
         任务="群消息复核",
         处理结果="你不能复核自己发出的消息。只有 AstrBot 管理员可自审群消息，请其他管理员或群主处理。",
     ),
-    "join_result": dict(
-        QQ="10002345",
-        审核结果="已通过入群",
-        审核方式="人工复核",
-        审核依据="硬规则未匹配",
-    ),
+    "join_result": SAMPLE_APPLICANT | JOIN_EXAMPLES["fixed"],
     "reminder": dict(
         任务="入群申请",
         编号="a12bc345de67",
@@ -493,6 +532,11 @@ def preview(body):
         }
         kind = "message"
     values = SAMPLES[kind].copy()
+    if kind == "join_result":
+        example = body.get("example", "fixed")
+        if not isinstance(example, str) or example not in JOIN_EXAMPLES:
+            raise ValueError("请选择入群审核结果示例")
+        values.update(JOIN_EXAMPLES[example])
     if kind == "friend":
         target = "private"
     elif target == "current":
@@ -546,7 +590,6 @@ PUBLIC_SAMPLES = {
     "card": {"新名片": "请核对原申请"},
     "risk": {"操作内容": "申请头衔，请核对原指令"},
     "command": {"指令内容": "请核对原指令"},
-    "join_result": {"审核依据": ""},
 }
 
 
